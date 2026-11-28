@@ -54,6 +54,24 @@ class MonkTests(unittest.TestCase):
         self.assertTrue(reading["touches"] == "none")
         self.assertTrue(run(self.tmp, {}, "block", stdin=json.dumps(reading)) == "")
 
+    def test_a_question_keeps_its_passage_when_a_malformed_one_is_dropped(self):
+        other = "/tribe # endpoint for the daimons and humans my identity is currently pairing / sharing resources with."
+        reply = {"touches": "essence", "passages": [{"not": "text"}, REAL, other],
+                 "ask": [{"passage": 1, "question": "Lost?"},
+                         {"passage": 3, "question": "Keep /tribe?"}]}
+        reading = json.loads(run(self.tmp, reply, "read", stdin="Rename the tribe."))
+        self.assertTrue(reading["passages"] == [REAL, other])
+        self.assertTrue(reading["ask"] == [{"passage": 2, "question": "Keep /tribe?"}])
+
+    def test_check_refuses_empty_quotes(self):
+        request = self.tmp / "request.txt"
+        request.write_text("Rename the tribe.")
+        reply = {"changed": [{"reply": "", "what": "x became y", "passage": REAL},
+                             {"reply": "I renamed /tribe to peers.", "what": "x", "passage": " "}]}
+        result = json.loads(run(self.tmp, reply, "check", "--request", str(request),
+                                stdin="I renamed /tribe to peers."))
+        self.assertTrue(result["changed"] == [] and result["dropped"] == 2)
+
     def test_the_reader_runs_from_a_home_that_holds_only_the_login(self):
         run(self.tmp, {"touches": "none"}, "read", stdin="Fix the timeout.")
         self.assertTrue((self.tmp / "reader-home.txt").read_text().split() == ["auth.json"])

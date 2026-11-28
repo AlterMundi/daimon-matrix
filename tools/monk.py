@@ -200,11 +200,18 @@ def read(args, *, retain=True) -> dict:
         touches = raw.get("touches")
         if touches not in TOUCHES:
             raise ValueError("unknown touches value")
-        offered = [p for p in raw.get("passages", []) if isinstance(p, str)][:3]
-        kept = [p for p in offered if norm(p).strip('"') and norm(p).strip('"') in haystack]
+        # Positions are the reader's own, so a question keeps pointing at the
+        # passage it was written for when a neighbour is dropped.
+        offered = raw.get("passages") if isinstance(raw.get("passages"), list) else []
+        offered = offered[:3]
+        index, kept = {}, []
+        for position, passage in enumerate(offered, 1):
+            if (isinstance(passage, str) and norm(passage).strip('"')
+                    and norm(passage).strip('"') in haystack):
+                kept.append(passage)
+                index[position] = len(kept)
         if kept or touches == "none":
             break
-    index = {offered.index(p) + 1: kept.index(p) + 1 for p in kept}
     asks = []
     for item in raw.get("ask", [])[:3] if isinstance(raw.get("ask"), list) else []:
         if (isinstance(item, dict) and isinstance(item.get("question"), str)
@@ -262,6 +269,8 @@ def check(args) -> dict:
     for item in (raw.get("changed") or [])[:3]:
         ok = (isinstance(item, dict) and isinstance(item.get("reply"), str)
               and isinstance(item.get("passage"), str) and isinstance(item.get("what"), str)
+              and norm(item["reply"]).strip('"') and norm(item["passage"]).strip('"')
+              and norm(item["what"])
               and norm(item["reply"]).strip('"') in reply_text
               and norm(item["passage"]).strip('"') in foundation_text)
         if ok:
