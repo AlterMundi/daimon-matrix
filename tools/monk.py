@@ -315,7 +315,7 @@ def main() -> None:
     parser.add_argument("--codex", default=os.environ.get("MONK_CODEX", "codex"))
     parser.add_argument("--codex-login", default=os.environ.get("MONK_CODEX_LOGIN", str(
         Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "auth.json")))
-    parser.add_argument("--timeout", type=int, default=90)
+    parser.add_argument("--timeout", type=int, default=int(os.environ.get("MONK_TIMEOUT", "60")))
     parser.add_argument("--human", default=os.environ.get("MONK_HUMAN", "your paired human"))
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("read")
@@ -334,7 +334,9 @@ def main() -> None:
     if args.command == "read":
         print(json.dumps(read(args), ensure_ascii=False, indent=1))
     elif args.command == "prelude":
-        args.timeout = min(args.timeout, 11)
+        # One reader attempt gets half the caller's budget, so the second look
+        # still fits inside it.
+        args.timeout = max(5, min(args.timeout, 60) // 2)
         sys.stdout.write(block(read(args, retain=False), args.human))
     elif args.command == "block":
         sys.stdout.write(block(json.load(sys.stdin), args.human))

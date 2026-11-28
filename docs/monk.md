@@ -104,16 +104,23 @@ Three readings per request with GPT-6 Luna from the clean home.
 Low effort stays silent on a request that joins the memories of distinct
 beings. High effort speaks on routine work. Medium is the default.
 
-## Gateway integration
+## Beside a turn
 
-`tools/monk.py prelude` reads one original from standard input and emits
-the rendered reading on standard output. Empty output means no reading applies.
-The command reads confirmed cases but does not write a reading or confirmation.
-Gateway bounds this foreground operation independently of the reader's CLI
-timeout. The reader, foundation files and provider account are selected by the
-operator of the canary. The gateway path uses the pre-turn reading only.
+`tools/monk.py prelude` reads one original from standard input and emits the
+rendered reading on standard output. Empty output means no reading applies.
+The command reads confirmed cases and writes nothing.
 
-Gateway waits for the reading before sending the original to the topic's
-harness. The current startup limit is 12 seconds, including Codex startup.
-A confirmed case skips Codex. The optional reply check can run after a response
-has been delivered and is outside this Gateway path.
+The reading runs beside the turn. The caller starts the daimon's turn and the
+reader together and waits for neither.
+
+- Silence is the usual result, and then nothing else happens.
+- A reading that arrives while the turn is active goes to that turn as context
+  authored by the monk, through the harness's own way of adding context to an
+  active turn.
+- A reading that arrives after the turn has finished opens no new turn. It is
+  kept with the original and shown to the human under the reply.
+- A reader error or timeout changes nothing in the turn and is recorded.
+
+`MONK_TIMEOUT` (60 seconds by default) bounds the whole command, including a
+second look. A confirmed case answers without the reader. `check` and `note`
+run after a reply has been delivered and never hold it.
