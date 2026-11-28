@@ -77,9 +77,11 @@ needs a similarity measure and enough confirmed cases to trust it.
   owner only. It contains request hashes, readings and confirmations.
 - `MONK_FOUNDATION` selects the directory holding the two texts. The default is
   this repository's `docs/foundation`.
-- `MONK_MODEL`, `MONK_CHECK_MODEL` and `MONK_CLAUDE` select the models and the
-  Claude CLI. The check runs after the turn and defaults to a larger model.
-  The reader runs with no tools, settings, MCP servers or session.
+- `MONK_CODEX` selects the Codex CLI. Use the operator-selected ChatGPT login.
+  The reader defaults to GPT-6 Luna at low reasoning effort. `MONK_MODEL`,
+  `MONK_CHECK_MODEL` and `MONK_REASONING_EFFORT` configure the two operations.
+  Codex runs in a temporary workspace with ephemeral history, local tools,
+  hooks, plugins and user configuration disabled.
 - `MONK_HUMAN` is the name used in the rendered text.
 - A failed or slow reading must never hold a turn. The caller proceeds without
   a block and records the failure.
@@ -99,3 +101,8 @@ The command reads confirmed cases but does not write a reading or confirmation.
 Gateway bounds this foreground operation independently of the reader's CLI
 timeout. The reader, foundation files and provider account are selected by the
 operator of the canary. The gateway path uses the pre-turn reading only.
+
+Gateway waits for the reading before sending the original to the topic's
+harness. The current startup limit is 12 seconds, including Codex startup.
+A confirmed case skips Codex. The optional reply check can run after a response
+has been delivered and is outside this Gateway path.

@@ -17,9 +17,14 @@ REAL = "We are the tribe that remembered."
 
 def run(tmp_path: Path, reply: dict, *argv: str, stdin: str = "") -> str:
     stub = tmp_path / "model"
-    stub.write_text("#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n" + json.dumps(reply) + "\nEOF\n")
+    event = {"type": "item.completed", "item": {"type": "agent_message", "text": json.dumps(reply)}}
+    stub.write_text(
+        "#!/bin/sh\n"
+        'test "$1" = exec || exit 2\n'
+        "cat >/dev/null\ncat <<'EOF'\n" + json.dumps(event) + "\nEOF\n"
+    )
     stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
-    env = {**os.environ, "MONK_STATE": str(tmp_path / "state"), "MONK_CLAUDE": str(stub),
+    env = {**os.environ, "MONK_STATE": str(tmp_path / "state"), "MONK_CODEX": str(stub),
            "MONK_HUMAN": "Ana"}
     done = subprocess.run([sys.executable, str(MONK), *argv], input=stdin, env=env,
                           capture_output=True, text=True, check=True)

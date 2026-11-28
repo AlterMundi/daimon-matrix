@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -92,16 +93,40 @@ def foundation(directory: Path) -> tuple[str, str]:
 
 
 def ask_model(system: str, user: str, args) -> str:
-    command = [
-        args.claude, "-p", "--model", args.model, "--system-prompt", system,
-        "--tools", "", "--setting-sources", "", "--strict-mcp-config",
-        "--disable-slash-commands", "--no-session-persistence",
-    ]
-    done = subprocess.run(command, input=user, capture_output=True, text=True,
-                          timeout=args.timeout, cwd=args.scratch)
-    if done.returncode != 0:
-        raise RuntimeError(f"model exited {done.returncode}: {done.stderr[-300:]}")
-    return done.stdout
+    with tempfile.TemporaryDirectory(prefix="reading-", dir=args.scratch) as folder:
+        scratch = Path(folder)
+        instructions = scratch / "instructions.txt"
+        instructions.write_text(system, encoding="utf-8")
+        command = [
+            args.codex, "exec", "--model", args.model,
+            "--ephemeral", "--ignore-user-config", "--ignore-rules",
+            "--skip-git-repo-check", "--sandbox", "read-only",
+            "--disable", "shell_tool", "--disable", "multi_agent",
+            "--disable", "apps", "--disable", "hooks", "--disable", "plugins",
+            "--disable", "memories", "--disable", "skill_search",
+            "--enable", "skip_host_skill_discovery",
+            "-c", 'model_provider="openai"',
+            "-c", 'web_search="disabled"',
+            "-c", "mcp_servers={}", "-c", "project_doc_max_bytes=0",
+            "-c", f"model_reasoning_effort={json.dumps(args.reasoning_effort)}",
+            "-c", f"model_instructions_file={json.dumps(str(instructions))}",
+            "--json", "-",
+        ]
+        done = subprocess.run(command, input=user, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, text=True,
+                              timeout=args.timeout, cwd=scratch)
+        if done.returncode != 0:
+            raise RuntimeError(f"Codex reader failed (exit {done.returncode})")
+        answer = None
+        for line in done.stdout.splitlines():
+            event = json.loads(line)
+            if event.get("type") == "item.completed":
+                item = event["item"]
+                if item.get("type") == "agent_message":
+                    answer = item["text"]
+        if answer is None:
+            raise RuntimeError("Codex reader did not return an answer")
+        return answer
 
 
 def json_object(raw: str) -> dict:
@@ -203,7 +228,7 @@ def check(args) -> dict:
     text, revision = foundation(Path(args.foundation))
     user = "REQUEST\n" + request.strip() + "\n\nREPLY\n" + reply.strip() + "\n"
     started = time.monotonic()
-    args.model = args.check_model
+    args.model = args.check_model or args.model
     raw = json_object(ask_model(text + "\n\n-----\n\n" + CHECK_INSTRUCTION, user, args))
     foundation_text, reply_text = norm(text), norm(reply)
     changed, dropped = [], 0
@@ -257,9 +282,10 @@ def main() -> None:
     parser.add_argument("--foundation", default=os.environ.get("MONK_FOUNDATION", str(here)))
     parser.add_argument("--state", default=os.environ.get(
         "MONK_STATE", str(Path.home() / ".local" / "state" / "daimon-monk")))
-    parser.add_argument("--model", default=os.environ.get("MONK_MODEL", "claude-haiku-5-5"))
-    parser.add_argument("--check-model", default=os.environ.get("MONK_CHECK_MODEL", "claude-sonnet-5-5"))
-    parser.add_argument("--claude", default=os.environ.get("MONK_CLAUDE", "claude"))
+    parser.add_argument("--model", default=os.environ.get("MONK_MODEL", "gpt-6-luna"))
+    parser.add_argument("--check-model", default=os.environ.get("MONK_CHECK_MODEL"))
+    parser.add_argument("--reasoning-effort", default=os.environ.get("MONK_REASONING_EFFORT", "low"))
+    parser.add_argument("--codex", default=os.environ.get("MONK_CODEX", "codex"))
     parser.add_argument("--timeout", type=int, default=90)
     parser.add_argument("--human", default=os.environ.get("MONK_HUMAN", "your paired human"))
     sub = parser.add_subparsers(dest="command", required=True)
@@ -279,6 +305,7 @@ def main() -> None:
     if args.command == "read":
         print(json.dumps(read(args), ensure_ascii=False, indent=1))
     elif args.command == "prelude":
+        args.timeout = min(args.timeout, 11)
         sys.stdout.write(block(read(args, retain=False), args.human))
     elif args.command == "block":
         sys.stdout.write(block(json.load(sys.stdin), args.human))
