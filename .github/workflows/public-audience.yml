@@ -1,0 +1,55 @@
+name: public audience
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  audience:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The workflow, wrapper and allowlist are trusted. Never check out or
+      # execute PR files in this job, which receives an owner-held term list.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: AlterMundi/Skills
+          ref: 97f23f270330e33b9849a2014cc5f9d82dadb827
+          path: audience-skills
+          persist-credentials: false
+      - name: Fetch the exact objects under review
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+          if ! git cat-file -e "$PR_HEAD^{commit}"; then
+            git fetch --no-tags origin "$PR_HEAD"
+          fi
+          git cat-file -e "$PR_BASE^{commit}"
+      - name: Scan the candidate and PR description
+        env:
+          DAIMON_AUDIENCE_SKILLS: ${{ github.workspace }}/audience-skills
+          DAIMON_PRIVATE_TERMS: ${{ secrets.DAIMON_PRIVATE_TERMS }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [[ -z "$DAIMON_PRIVATE_TERMS" ]]; then
+            echo "::warning::DAIMON_PRIVATE_TERMS is unavailable. Running shape checks only."
+          fi
+          # Even file paths can identify private entities. Keep the raw
+          # checker output in the runner and give public logs a generic result.
+          if ! sh tools/check_public_audience.sh "$PR_BASE" "$PR_HEAD" "$GITHUB_EVENT_PATH" >"$RUNNER_TEMP/audience-result" 2>&1; then
+            echo "::error::Public audience check failed. Reproduce locally with the owner-held terms."
+            exit 1
+          fi
