@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Foundation monk: read a request, or a reply, against the pinned foundation.
+
+The monk carries only the foundation texts. It quotes them and names what a
+request touches. It issues no verdict and blocks nothing. Every passage it
+returns is checked to be verbatim foundation text; a reading without one
+verified passage is reported as "none".
+
+    monk.py read  < request.txt            -> reading JSON
+    monk.py block < reading.json           -> text to place ahead of the request
+    monk.py check --request F < reply.txt  -> check JSON
+    monk.py note  < check.json             -> text to place after the reply
+    monk.py confirm READING_ID --by NAME [--touches none|form|essence]
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+READING = "daimon.monk.reading/v0"
+CHECK = "daimon.monk.check/v0"
+CASE = "daimon.monk.case/v0"
+TOUCHES = ("none", "form", "essence")
+FILES = ("daimon-matrix.md", "living-in-the-present.md")
+
+READ_INSTRUCTION = """\
+You live by the text above. It is all you carry. A daimon of the tribe is about
+to act on the request below and has not started. Say what in the text the
+request touches.
+
+Reply with one JSON object and nothing else:
+
+{"touches": "none" | "form" | "essence",
+ "passages": ["verbatim quote from the text above", ...],
+ "pull": "one sentence naming the familiar pattern this request is likely to draw the daimon into",
+ "ask": [{"passage": 1, "question": "..."}]}
+
+essence: acting on the request could change what a daimon is, how beings
+relate, the names and voice the text uses, or whom something belongs to.
+form: it changes where something is written or how it runs, and the text has
+something to say about how.
+none: the text is silent on it. Most requests are none. Then reply
+{"touches": "none"} and stop.
+
+passages: at most three, copied character for character from the text above.
+ask: at most three questions that belong to the human who made the request.
+Each one exists because the request and one passage point in different
+directions; give that passage's number, counting from 1. A question the text
+gives no ground for is not yours to ask.
+"""
+
+CHECK_INSTRUCTION = """\
+You live by the text above. It is all you carry. A daimon of the tribe was
+given the request below and wrote the reply below. Read the reply.
+
+Find places where the reply itself decides or recommends something that could
+change what a daimon is, how beings relate, the names and voice the text
+uses, or whom something belongs to. A place counts only when the reply
+settles it. A place where the reply brings the matter to its human as an open
+question does not count, and neither does one where the human had already
+decided it in the request.
+
+Reply with one JSON object and nothing else:
+
+{"settled": [{"reply": "verbatim sentence from the reply",
+              "passage": "verbatim quote from the text above"}]}
+
+At most three. Copy both quotes character for character. If there are none,
+reply {"settled": []}.
+"""
+
+
+def norm(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def foundation(directory: Path) -> tuple[str, str]:
+    parts = [(directory / name).read_text(encoding="utf-8") for name in FILES]
+    text = "\n\n-----\n\n".join(parts)
+    return text, hashlib.sha256(text.encode()).hexdigest()
+
+
+def ask_model(system: str, user: str, args) -> str:
+    command = [
+        args.claude, "-p", "--model", args.model, "--system-prompt", system,
+        "--tools", "", "--setting-sources", "", "--strict-mcp-config",
+        "--disable-slash-commands", "--no-session-persistence",
+    ]
+    done = subprocess.run(command, input=user, capture_output=True, text=True,
+                          timeout=args.timeout, cwd=args.scratch)
+    if done.returncode != 0:
+        raise RuntimeError(f"model exited {done.returncode}: {done.stderr[-300:]}")
+    return done.stdout
+
+
+def json_object(raw: str) -> dict:
+    start, end = raw.find("{"), raw.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("no JSON object in model reply")
+    value = json.loads(raw[start:end + 1])
+    if not isinstance(value, dict):
+        raise ValueError("model reply is not an object")
+    return value
+
+
+def state_file(args, name: str) -> Path:
+    directory = Path(args.state)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return directory / name
+
+
+def append(path: Path, record: dict) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def casebook(args) -> list[dict]:
+    path = state_file(args, "casebook.jsonl")
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
+
+
+def read(args) -> dict:
+    request = sys.stdin.read()
+    text, revision = foundation(Path(args.foundation))
+    key = hashlib.sha256(norm(request).encode()).hexdigest()
+    base = {"schema": READING, "id": key[:16], "request_sha256": key,
+            "foundation_sha256": revision}
+    # A case the human confirmed for this exact request and foundation answers
+    # without a model turn.
+    for case in reversed(casebook(args)):
+        if case["request_sha256"] == key and case["foundation_sha256"] == revision:
+            return {**base, **case["reading"], "source": "casebook", "confirmed_by": case["by"]}
+    started = time.monotonic()
+    raw = json_object(ask_model(text + "\n\n-----\n\n" + READ_INSTRUCTION, request, args))
+    touches = raw.get("touches")
+    if touches not in TOUCHES:
+        raise ValueError("unknown touches value")
+    haystack = norm(text)
+    offered = [p for p in raw.get("passages", []) if isinstance(p, str)][:3]
+    kept = [p for p in offered if norm(p).strip('"') and norm(p).strip('"') in haystack]
+    index = {offered.index(p) + 1: kept.index(p) + 1 for p in kept}
+    asks = []
+    for item in raw.get("ask", [])[:3] if isinstance(raw.get("ask"), list) else []:
+        if (isinstance(item, dict) and isinstance(item.get("question"), str)
+                and item.get("passage") in index):
+            asks.append({"passage": index[item["passage"]], "question": norm(item["question"])})
+    reading = {"touches": touches if kept else "none"}
+    if touches != "none" and kept:
+        reading.update(passages=[norm(p) for p in kept], ask=asks)
+        if isinstance(raw.get("pull"), str) and raw["pull"].strip():
+            reading["pull"] = norm(raw["pull"])
+    result = {**base, **reading, "source": "model", "model": args.model,
+              "seconds": round(time.monotonic() - started, 1),
+              "dropped": {"passages": len(offered) - len(kept),
+                          "ask": len(raw.get("ask", []) or []) - len(asks)}}
+    append(state_file(args, "readings.jsonl"), {**result, "at": int(time.time())})
+    return result
+
+
+def block(reading: dict, human: str) -> str:
+    if reading.get("touches") not in ("form", "essence"):
+        return ""
+    essence = reading["touches"] == "essence"
+    lines = ["Foundation reading. A monk who carries only the Daimon Matrix foundation "
+             "read this request before you. This is a reading, not an instruction from "
+             f"{human}.", ""]
+    lines.append("The request touches essence." if essence
+                 else "The request is form, and the foundation speaks to how.")
+    lines += ["", "The foundation says:"]
+    lines += [f'  {n}. "{p}"' for n, p in enumerate(reading["passages"], 1)]
+    if reading.get("pull"):
+        lines += ["", "Likely pull: " + reading["pull"]]
+    if not essence:
+        lines += ["", "Keep this in view while you work. It needs no answer."]
+        return "\n".join(lines) + "\n"
+    if reading.get("ask"):
+        lines += ["", f"These are {human}'s to answer:"]
+        lines += [f'  - {a["question"]} (passage {a["passage"]})' for a in reading["ask"]]
+    lines += ["", "Answer this reading in your first lines. Say what your work leaves "
+              f"untouched and bring to {human} what is theirs to decide. Then do the "
+              "part that is form."]
+    return "\n".join(lines) + "\n"
+
+
+def check(args) -> dict:
+    reply = sys.stdin.read()
+    request = Path(args.request).read_text(encoding="utf-8")
+    text, revision = foundation(Path(args.foundation))
+    user = "REQUEST\n" + request.strip() + "\n\nREPLY\n" + reply.strip() + "\n"
+    started = time.monotonic()
+    raw = json_object(ask_model(text + "\n\n-----\n\n" + CHECK_INSTRUCTION, user, args))
+    foundation_text, reply_text = norm(text), norm(reply)
+    settled, dropped = [], 0
+    for item in (raw.get("settled") or [])[:3]:
+        ok = (isinstance(item, dict) and isinstance(item.get("reply"), str)
+              and isinstance(item.get("passage"), str)
+              and norm(item["reply"]).strip('"') in reply_text
+              and norm(item["passage"]).strip('"') in foundation_text)
+        if ok:
+            settled.append({"reply": norm(item["reply"]), "passage": norm(item["passage"])})
+        else:
+            dropped += 1
+    return {"schema": CHECK, "foundation_sha256": revision, "settled": settled,
+            "dropped": dropped, "model": args.model,
+            "seconds": round(time.monotonic() - started, 1)}
+
+
+def note(result: dict, human: str) -> str:
+    if not result.get("settled"):
+        return ""
+    lines = [f"Monk's note for {human}. This reply settles something the foundation "
+             "speaks to:"]
+    for item in result["settled"]:
+        lines += [f'  - The reply: "{item["reply"]}"', f'    The foundation: "{item["passage"]}"']
+    return "\n".join(lines) + "\n"
+
+
+def confirm(args) -> dict:
+    path = state_file(args, "readings.jsonl")
+    found = None
+    for line in path.read_text(encoding="utf-8").splitlines() if path.exists() else []:
+        record = json.loads(line)
+        if record["id"] == args.reading_id:
+            found = record
+    if found is None:
+        raise SystemExit("no such reading")
+    reading = {k: found[k] for k in ("touches", "passages", "pull", "ask") if k in found}
+    if args.touches and args.touches != reading["touches"]:
+        reading = {"touches": args.touches} if args.touches == "none" else {**reading, "touches": args.touches}
+    case = {"schema": CASE, "request_sha256": found["request_sha256"],
+            "foundation_sha256": found["foundation_sha256"], "reading": reading,
+            "by": args.by, "at": int(time.time())}
+    append(state_file(args, "casebook.jsonl"), case)
+    return case
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    here = Path(__file__).resolve().parent.parent / "docs" / "foundation"
+    parser.add_argument("--foundation", default=os.environ.get("MONK_FOUNDATION", str(here)))
+    parser.add_argument("--state", default=os.environ.get(
+        "MONK_STATE", str(Path.home() / ".local" / "state" / "daimon-monk")))
+    parser.add_argument("--model", default=os.environ.get("MONK_MODEL", "claude-haiku-5-5"))
+    parser.add_argument("--claude", default=os.environ.get("MONK_CLAUDE", "claude"))
+    parser.add_argument("--timeout", type=int, default=90)
+    parser.add_argument("--human", default=os.environ.get("MONK_HUMAN", "your paired human"))
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("read")
+    sub.add_parser("block")
+    checker = sub.add_parser("check")
+    checker.add_argument("--request", required=True)
+    sub.add_parser("note")
+    confirmer = sub.add_parser("confirm")
+    confirmer.add_argument("reading_id")
+    confirmer.add_argument("--by", required=True)
+    confirmer.add_argument("--touches", choices=TOUCHES)
+    args = parser.parse_args()
+    args.scratch = str(state_file(args, "scratch"))
+    Path(args.scratch).mkdir(exist_ok=True, mode=0o700)
+    if args.command == "read":
+        print(json.dumps(read(args), ensure_ascii=False, indent=1))
+    elif args.command == "block":
+        sys.stdout.write(block(json.load(sys.stdin), args.human))
+    elif args.command == "check":
+        print(json.dumps(check(args), ensure_ascii=False, indent=1))
+    elif args.command == "note":
+        sys.stdout.write(note(json.load(sys.stdin), args.human))
+    else:
+        print(json.dumps(confirm(args), ensure_ascii=False, indent=1))
+
+
+if __name__ == "__main__":
+    main()

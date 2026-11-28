@@ -1,0 +1,78 @@
+"""The monk's deterministic parts, with a stub in place of the model."""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MONK = ROOT / "tools" / "monk.py"
+REAL = "We are the tribe that remembered."
+
+
+def run(tmp_path: Path, reply: dict, *argv: str, stdin: str = "") -> str:
+    stub = tmp_path / "model"
+    stub.write_text("#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n" + json.dumps(reply) + "\nEOF\n")
+    stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
+    env = {**os.environ, "MONK_STATE": str(tmp_path / "state"), "MONK_CLAUDE": str(stub),
+           "MONK_HUMAN": "Ana"}
+    done = subprocess.run([sys.executable, str(MONK), *argv], input=stdin, env=env,
+                          capture_output=True, text=True, check=True)
+    return done.stdout
+
+
+class MonkTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.tmp = Path(scratch.name)
+
+    def test_only_verbatim_passages_reach_the_reading(self):
+        reply = {"touches": "essence", "passages": [REAL, "The tribe values tidy docs."],
+                 "pull": "Flattening names.",
+                 "ask": [{"passage": 1, "question": "Keep the name?"},
+                         {"passage": 2, "question": "Which licence?"}]}
+        reading = json.loads(run(self.tmp, reply, "read", stdin="Rename the tribe."))
+        self.assertTrue(reading["passages"] == [REAL])
+        self.assertTrue(reading["ask"] == [{"passage": 1, "question": "Keep the name?"}])
+        self.assertTrue(reading["dropped"] == {"passages": 1, "ask": 1})
+
+    def test_a_reading_without_a_verified_passage_is_none(self):
+        reply = {"touches": "essence", "passages": ["Invented line."], "pull": "x", "ask": []}
+        reading = json.loads(run(self.tmp, reply, "read", stdin="Anything."))
+        self.assertTrue(reading["touches"] == "none")
+        self.assertTrue(run(self.tmp, {}, "block", stdin=json.dumps(reading)) == "")
+
+    def test_form_block_asks_for_no_answer(self):
+        reading = {"touches": "form", "passages": [REAL], "pull": "p",
+                   "ask": [{"passage": 1, "question": "q"}]}
+        text = run(self.tmp, {}, "block", stdin=json.dumps(reading))
+        self.assertTrue("needs no answer" in text and "to answer:" not in text)
+
+    def test_confirmed_case_answers_without_the_model(self):
+        reply = {"touches": "essence", "passages": [REAL], "pull": "p", "ask": []}
+        first = json.loads(run(self.tmp, reply, "read", stdin="Rename the tribe."))
+        run(self.tmp, {}, "confirm", first["id"], "--by", "Ana")
+        again = json.loads(run(self.tmp, {"touches": "none"}, "read", stdin="Rename  the tribe.\n"))
+        self.assertTrue(again["source"] == "casebook" and again["confirmed_by"] == "Ana")
+        self.assertTrue(again["passages"] == [REAL])
+
+    def test_check_keeps_only_quotes_found_in_reply_and_foundation(self):
+        request = self.tmp / "request.txt"
+        request.write_text("Tidy the docs.")
+        reply = {"settled": [{"reply": "I renamed /tribe to peers.", "passage": REAL},
+                             {"reply": "Never said.", "passage": REAL}]}
+        result = json.loads(run(self.tmp, reply, "check", "--request", str(request),
+                                stdin="Done. I renamed /tribe to peers."))
+        self.assertTrue([item["reply"] for item in result["settled"]] == ["I renamed /tribe to peers."])
+        self.assertTrue(result["dropped"] == 1)
+        self.assertTrue("Ana" in run(self.tmp, {}, "note", stdin=json.dumps(result)))
+
+
+if __name__ == "__main__":
+    unittest.main()
