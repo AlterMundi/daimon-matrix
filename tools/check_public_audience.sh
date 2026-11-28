@@ -11,7 +11,11 @@ trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 
 # Reuse an existing Skills checkout. CI checks out this same pinned source.
 skills=${DAIMON_AUDIENCE_SKILLS:-"$HOME/Projects/Skills"}
-git -C "$skills" show "$SKILLS_REVISION:scripts/audience_check.py" >"$scratch/check.py"
+(
+    # Git exports the current repository's location to pre-push hooks.
+    unset $(git rev-parse --local-env-vars)
+    git -C "$skills" show "$SKILLS_REVISION:scripts/audience_check.py"
+) >"$scratch/check.py"
 
 # The audit context has candidate objects but reads allowlist policy from base.
 # An unmerged change therefore cannot exempt its own findings.
