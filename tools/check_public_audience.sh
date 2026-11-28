@@ -1,21 +1,22 @@
 #!/bin/sh
-# Run the pinned Skills checker against an exact candidate, without checkout.
+# Run the audience checker against an exact candidate, without checkout.
 set -eu
 
-SKILLS_REVISION=97f23f270330e33b9849a2014cc5f9d82dadb827
 base=$(git rev-parse --verify "$1^{commit}")
 head=$(git rev-parse --verify "$2^{commit}")
 objects=$(git rev-parse --path-format=absolute --git-path objects)
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT HUP INT TERM
 
-# Reuse an existing Skills checkout. CI checks out this same pinned source.
-skills=${DAIMON_AUDIENCE_SKILLS:-"$HOME/Projects/Skills"}
-(
-    # Git exports the current repository's location to pre-push hooks.
-    unset $(git rev-parse --local-env-vars)
-    git -C "$skills" show "$SKILLS_REVISION:scripts/audience_check.py"
-) >"$scratch/check.py"
+# tools/audience_check.py is a copy of scripts/audience_check.py from the
+# Skills commons at 97f23f270330e33b9849a2014cc5f9d82dadb827. Skills is a
+# private repository, so hosted CI cannot fetch it. The checker is read from
+# base, like the allowlist: an unmerged change cannot weaken its own check.
+if git cat-file -e "$base:tools/audience_check.py" 2>/dev/null; then
+    git show "$base:tools/audience_check.py" >"$scratch/check.py"
+else
+    cp "$(dirname "$0")/audience_check.py" "$scratch/check.py"
+fi
 
 # The audit context has candidate objects but reads allowlist policy from base.
 # An unmerged change therefore cannot exempt its own findings.
