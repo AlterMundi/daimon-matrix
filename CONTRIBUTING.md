@@ -99,3 +99,18 @@ work; it does not restart design or erase previously verified evidence.
 GitHub is the durable development coordination channel. Do not require Tribe
 delivery or a new identity/custody ceremony merely to develop its replacement.
 This does not change runtime identity, consent, or disclosure requirements.
+
+### Public audience check
+
+Pre-push scans the exact outgoing commit against the remote main branch,
+including commit messages. It uses the pinned checker from the existing Skills
+checkout. Set `DAIMON_AUDIENCE_SKILLS` when the checkout lives elsewhere.
+Use the owner-held `DAIMON_PRIVATE_TERMS_FILE` or its default in the operator
+configuration. To reproduce a PR check locally, run
+`sh tools/check_public_audience.sh origin/main HEAD`.
+
+The PR check fetches candidate objects without running candidate files. It
+reads the reviewed base allowlist and uses the `DAIMON_PRIVATE_TERMS` Actions
+secret. If the secret is unavailable, CI warns and checks address and credential
+patterns. Public logs omit the findings. Only exact reviewed synthetic examples
+belong in the allowlist.
