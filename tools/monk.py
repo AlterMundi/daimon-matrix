@@ -92,7 +92,28 @@ def foundation(directory: Path) -> tuple[str, str]:
     return text, hashlib.sha256(text.encode()).hexdigest()
 
 
+def reader_home(args) -> Path:
+    """A Codex home that holds the operator's login and nothing else.
+
+    Codex adds the AGENTS.md of its home to every session, whatever the
+    configuration flags say. Run from the operator's home, the reader would
+    carry that whole guidance next to the foundation and quote from it. This
+    home links the login and refuses to run if any guidance has appeared.
+    """
+    home = state_file(args, "reader-home")
+    home.mkdir(exist_ok=True, mode=0o700)
+    link, login = home / "auth.json", Path(args.codex_login).expanduser()
+    if not link.is_symlink() or Path(os.readlink(link)) != login:
+        link.unlink(missing_ok=True)
+        link.symlink_to(login)
+    carried = sorted(p.name for p in home.iterdir() if p.name.lower().startswith("agents"))
+    if carried:
+        raise RuntimeError(f"reader home carries guidance: {', '.join(carried)}")
+    return home
+
+
 def ask_model(system: str, user: str, args) -> str:
+    home = reader_home(args)
     with tempfile.TemporaryDirectory(prefix="reading-", dir=args.scratch) as folder:
         scratch = Path(folder)
         instructions = scratch / "instructions.txt"
@@ -114,7 +135,8 @@ def ask_model(system: str, user: str, args) -> str:
         ]
         done = subprocess.run(command, input=user, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, text=True,
-                              timeout=args.timeout, cwd=scratch)
+                              timeout=args.timeout, cwd=scratch,
+                              env={**os.environ, "CODEX_HOME": str(home)})
         if done.returncode != 0:
             raise RuntimeError(f"Codex reader failed (exit {done.returncode})")
         answer = None
@@ -170,13 +192,18 @@ def read(args, *, retain=True) -> dict:
         if case["request_sha256"] == key and case["foundation_sha256"] == revision:
             return {**base, **case["reading"], "source": "casebook", "confirmed_by": case["by"]}
     started = time.monotonic()
-    raw = json_object(ask_model(text + "\n\n-----\n\n" + READ_INSTRUCTION, request, args))
-    touches = raw.get("touches")
-    if touches not in TOUCHES:
-        raise ValueError("unknown touches value")
     haystack = norm(text)
-    offered = [p for p in raw.get("passages", []) if isinstance(p, str)][:3]
-    kept = [p for p in offered if norm(p).strip('"') and norm(p).strip('"') in haystack]
+    # A reading that names something and quotes nothing from the foundation is
+    # read once more before it is reported as silence.
+    for attempt in (1, 2):
+        raw = json_object(ask_model(text + "\n\n-----\n\n" + READ_INSTRUCTION, request, args))
+        touches = raw.get("touches")
+        if touches not in TOUCHES:
+            raise ValueError("unknown touches value")
+        offered = [p for p in raw.get("passages", []) if isinstance(p, str)][:3]
+        kept = [p for p in offered if norm(p).strip('"') and norm(p).strip('"') in haystack]
+        if kept or touches == "none":
+            break
     index = {offered.index(p) + 1: kept.index(p) + 1 for p in kept}
     asks = []
     for item in raw.get("ask", [])[:3] if isinstance(raw.get("ask"), list) else []:
@@ -189,7 +216,7 @@ def read(args, *, retain=True) -> dict:
         if isinstance(raw.get("pull"), str) and raw["pull"].strip():
             reading["pull"] = norm(raw["pull"])
     result = {**base, **reading, "source": "model", "model": args.model,
-              "seconds": round(time.monotonic() - started, 1),
+              "seconds": round(time.monotonic() - started, 1), "attempts": attempt,
               "dropped": {"passages": len(offered) - len(kept),
                           "ask": len(raw.get("ask", []) or []) - len(asks)}}
     if retain:
@@ -284,8 +311,10 @@ def main() -> None:
         "MONK_STATE", str(Path.home() / ".local" / "state" / "daimon-monk")))
     parser.add_argument("--model", default=os.environ.get("MONK_MODEL", "gpt-6-luna"))
     parser.add_argument("--check-model", default=os.environ.get("MONK_CHECK_MODEL"))
-    parser.add_argument("--reasoning-effort", default=os.environ.get("MONK_REASONING_EFFORT", "low"))
+    parser.add_argument("--reasoning-effort", default=os.environ.get("MONK_REASONING_EFFORT", "medium"))
     parser.add_argument("--codex", default=os.environ.get("MONK_CODEX", "codex"))
+    parser.add_argument("--codex-login", default=os.environ.get("MONK_CODEX_LOGIN", str(
+        Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "auth.json")))
     parser.add_argument("--timeout", type=int, default=90)
     parser.add_argument("--human", default=os.environ.get("MONK_HUMAN", "your paired human"))
     sub = parser.add_subparsers(dest="command", required=True)

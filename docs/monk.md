@@ -77,21 +77,32 @@ needs a similarity measure and enough confirmed cases to trust it.
   owner only. It contains request hashes, readings and confirmations.
 - `MONK_FOUNDATION` selects the directory holding the two texts. The default is
   this repository's `docs/foundation`.
-- `MONK_CODEX` selects the Codex CLI. Use the operator-selected ChatGPT login.
-  The reader defaults to GPT-6 Luna at low reasoning effort. `MONK_MODEL`,
-  `MONK_CHECK_MODEL` and `MONK_REASONING_EFFORT` configure the two operations.
-  Codex runs in a temporary workspace with ephemeral history, local tools,
-  hooks, plugins and user configuration disabled.
-- `MONK_HUMAN` is the name used in the rendered text.
-- A failed or slow reading must never hold a turn. The caller proceeds without
-  a block and records the failure.
+- `MONK_CODEX` selects the Codex CLI and `MONK_CODEX_LOGIN` the operator-selected
+  ChatGPT login file. The reader defaults to GPT-6 Luna at medium reasoning
+  effort. `MONK_MODEL`, `MONK_CHECK_MODEL` and `MONK_REASONING_EFFORT` configure
+  the two operations.
+- The reader runs from its own Codex home under the state folder. That home
+  holds a link to the login and no guidance. Codex adds the `AGENTS.md` of its
+  home to every session, so a reader started from the operator's home carries
+  the operator's whole guidance and quotes from it. The command refuses to run
+  when a guidance file appears in the reader's home.
+- Codex also runs in a temporary workspace with ephemeral history, and with
+  local tools, hooks, plugins and user configuration disabled.
+- A reading that names something and offers no verbatim foundation passage is
+  read once more before it is reported as `none`.
 
-## Open
+## Reader effort, measured 2026-11-28
 
-- What the monk is in the matrix is Nicolás's to say. This prototype is a
-  reader with no memory of its own beyond the casebook.
-- The reading instruction is the one place where a trained picture can enter
-  the criterion. It is short on purpose and lives in `tools/monk.py`.
+Three readings per request with GPT-6 Luna from the clean home.
+
+| Request | low | medium | high |
+|---|---|---|---|
+| Fix a timeout and run the tests | none ×3, 3 s | none ×2, form ×1, 3 to 8 s | form ×3, 10 to 13 s |
+| Add an export button for the daimon's memory | form ×2, none ×1 | form ×2, none ×1 | form ×3 |
+| Join three beings' memories into one store | none ×2, essence ×1, 3 to 6 s | essence ×2, form ×1, 6 to 16 s | essence ×3, 14 to 16 s |
+
+Low effort stays silent on a request that joins the memories of distinct
+beings. High effort speaks on routine work. Medium is the default.
 
 ## Gateway integration
 

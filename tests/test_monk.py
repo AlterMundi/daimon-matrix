@@ -21,11 +21,12 @@ def run(tmp_path: Path, reply: dict, *argv: str, stdin: str = "") -> str:
     stub.write_text(
         "#!/bin/sh\n"
         'test "$1" = exec || exit 2\n'
+        'ls -A "$CODEX_HOME" > "$(dirname "$0")/reader-home.txt"\n'
         "cat >/dev/null\ncat <<'EOF'\n" + json.dumps(event) + "\nEOF\n"
     )
     stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
     env = {**os.environ, "MONK_STATE": str(tmp_path / "state"), "MONK_CODEX": str(stub),
-           "MONK_HUMAN": "Ana"}
+           "MONK_HUMAN": "Ana", "MONK_CODEX_LOGIN": str(tmp_path / "login.json")}
     done = subprocess.run([sys.executable, str(MONK), *argv], input=stdin, env=env,
                           capture_output=True, text=True, check=True)
     return done.stdout
@@ -52,6 +53,13 @@ class MonkTests(unittest.TestCase):
         reading = json.loads(run(self.tmp, reply, "read", stdin="Anything."))
         self.assertTrue(reading["touches"] == "none")
         self.assertTrue(run(self.tmp, {}, "block", stdin=json.dumps(reading)) == "")
+
+    def test_the_reader_runs_from_a_home_that_holds_only_the_login(self):
+        run(self.tmp, {"touches": "none"}, "read", stdin="Fix the timeout.")
+        self.assertTrue((self.tmp / "reader-home.txt").read_text().split() == ["auth.json"])
+        (self.tmp / "state" / "reader-home" / "AGENTS.md").write_text("Owner guidance.")
+        with self.assertRaises(subprocess.CalledProcessError):
+            run(self.tmp, {"touches": "none"}, "read", stdin="Fix the timeout.")
 
     def test_gateway_prelude_emits_only_verified_reading_without_retaining_it(self):
         proposal = {"touches": "essence", "passages": [REAL, "Invented line."]}
