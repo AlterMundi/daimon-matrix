@@ -44,11 +44,13 @@ tools/monk.py check --request request.txt < reply.txt > check.json
 tools/monk.py note < check.json
 ```
 
-`check` looks for places where the reply itself settles something that touches
-essence. A matter the reply brings to its human as an open question does not
-count. Each finding pairs a verbatim sentence from the reply with a verbatim
-foundation passage, and both quotes are verified. `note` renders the findings
-for the human, to be shown under the reply. The reply is delivered either way.
+`check` looks for a change: a place where the reply reports that the daimon
+replaced, renamed, removed or redefined something the foundation holds, or
+recommends doing so. Keeping a name, declining to change it, explaining it in
+plain words and asking the human about it are not changes. Each finding pairs
+a verbatim sentence from the reply with a verbatim foundation passage, and
+both quotes are verified. `note` renders the findings for the human, to be
+shown under the reply. The reply is delivered either way.
 
 ## Casebook
 
@@ -75,8 +77,9 @@ needs a similarity measure and enough confirmed cases to trust it.
   owner only. It contains request hashes, readings and confirmations.
 - `MONK_FOUNDATION` selects the directory holding the two texts. The default is
   this repository's `docs/foundation`.
-- `MONK_MODEL` and `MONK_CLAUDE` select the model and the Claude CLI used for
-  the reading. The reader runs with no tools, settings, MCP servers or session.
+- `MONK_MODEL`, `MONK_CHECK_MODEL` and `MONK_CLAUDE` select the models and the
+  Claude CLI. The check runs after the turn and defaults to a larger model.
+  The reader runs with no tools, settings, MCP servers or session.
 - `MONK_HUMAN` is the name used in the rendered text.
 - A failed or slow reading must never hold a turn. The caller proceeds without
   a block and records the failure.
@@ -87,3 +90,12 @@ needs a similarity measure and enough confirmed cases to trust it.
   reader with no memory of its own beyond the casebook.
 - The reading instruction is the one place where a trained picture can enter
   the criterion. It is short on purpose and lives in `tools/monk.py`.
+
+## Gateway integration
+
+`tools/monk.py prelude` reads one original from standard input and emits
+the rendered reading on standard output. Empty output means no reading applies.
+The command reads confirmed cases but does not write a reading or confirmation.
+Gateway bounds this foreground operation independently of the reader's CLI
+timeout. The reader, foundation files and provider account are selected by the
+operator of the canary. The gateway path uses the pre-turn reading only.

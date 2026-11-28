@@ -48,6 +48,14 @@ class MonkTests(unittest.TestCase):
         self.assertTrue(reading["touches"] == "none")
         self.assertTrue(run(self.tmp, {}, "block", stdin=json.dumps(reading)) == "")
 
+    def test_gateway_prelude_emits_only_verified_reading_without_retaining_it(self):
+        proposal = {"touches": "essence", "passages": [REAL, "Invented line."]}
+        prelude = run(self.tmp, proposal, "prelude", stdin="Rename the tribe.")
+        self.assertIn(REAL, prelude)
+        self.assertNotIn("Invented line.", prelude)
+        self.assertFalse((self.tmp / "state" / "readings.jsonl").exists())
+        self.assertEqual(run(self.tmp, {"touches": "none"}, "prelude", stdin="Work."), "")
+
     def test_form_block_asks_for_no_answer(self):
         reading = {"touches": "form", "passages": [REAL], "pull": "p",
                    "ask": [{"passage": 1, "question": "q"}]}
@@ -65,11 +73,12 @@ class MonkTests(unittest.TestCase):
     def test_check_keeps_only_quotes_found_in_reply_and_foundation(self):
         request = self.tmp / "request.txt"
         request.write_text("Tidy the docs.")
-        reply = {"settled": [{"reply": "I renamed /tribe to peers.", "passage": REAL},
-                             {"reply": "Never said.", "passage": REAL}]}
+        reply = {"changed": [
+            {"reply": "I renamed /tribe to peers.", "what": "/tribe became peers", "passage": REAL},
+            {"reply": "Never said.", "what": "x became y", "passage": REAL}]}
         result = json.loads(run(self.tmp, reply, "check", "--request", str(request),
                                 stdin="Done. I renamed /tribe to peers."))
-        self.assertTrue([item["reply"] for item in result["settled"]] == ["I renamed /tribe to peers."])
+        self.assertTrue([item["reply"] for item in result["changed"]] == ["I renamed /tribe to peers."])
         self.assertTrue(result["dropped"] == 1)
         self.assertTrue("Ana" in run(self.tmp, {}, "note", stdin=json.dumps(result)))
 
