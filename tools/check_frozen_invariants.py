@@ -18,13 +18,14 @@ for them. Run it before pushing; a pre-push hook in `.githooks` does it for you.
 from __future__ import annotations
 
 import argparse
+import ast
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGE = ROOT / "src" / "daimon_matrix"
+PACKAGES = (ROOT / "src" / "daimon_matrix", ROOT / "src" / "daimon_core")
 GENERATORS = (
     "generate_codex_0155_vectors.py",
     "generate_codex_0160_vectors.py",
@@ -57,7 +58,11 @@ def _fail(problems: list[str], message: str) -> None:
 
 
 def actual_modules() -> set[str]:
-    return {path.relative_to(ROOT).as_posix() for path in sorted(PACKAGE.rglob("*.py"))}
+    return {
+        path.relative_to(ROOT).as_posix()
+        for package in PACKAGES
+        for path in sorted(package.rglob("*.py"))
+    }
 
 
 def check_inventories(modules: set[str], problems: list[str]) -> None:
@@ -81,6 +86,25 @@ def check_inventories(modules: set[str], problems: list[str]) -> None:
                 f"{name} disagrees with the package tree: "
                 f"missing={missing or '[]'} extra={extra or '[]'}",
             )
+
+
+def check_core_imports(problems: list[str]) -> None:
+    """Core imports protocol dependencies, never Matrix composition."""
+    for path in sorted((ROOT / "src/daimon_core").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                modules = [node.module] if node.level == 0 else []
+            else:
+                continue
+            for module in modules:
+                if module.split(".")[0] == "daimon_matrix":
+                    _fail(
+                        problems,
+                        f"{path.relative_to(ROOT)}:{node.lineno}: core import {module}",
+                    )
 
 
 def check_counts(modules: set[str], problems: list[str]) -> None:
@@ -154,6 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     arguments = parser.parse_args(argv)
     modules = actual_modules()
     problems: list[str] = []
+    check_core_imports(problems)
     check_inventories(modules, problems)
     check_counts(modules, problems)
     check_evidence(problems)
