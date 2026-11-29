@@ -191,8 +191,13 @@ class ArtifactBoundaryTests(unittest.TestCase):
                 )
 
     def test_real_artifacts_bind_all_package_bytes_to_source(self) -> None:
-        modules = tuple(
-            sorted(path.stem for path in (ROOT / "src/daimon_matrix").glob("*.py"))
+        modules = tuple(sorted(path for path in WHEEL_FILES if path.endswith(".py")))
+        imports = sorted(
+            {
+                path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+                for path in modules
+                if f"{path.rsplit('/', 1)[0]}/__init__.py" in WHEEL_FILES
+            }
         )
         with tempfile.TemporaryDirectory(prefix="dm020-artifact-") as directory:
             workspace = Path(directory)
@@ -213,13 +218,12 @@ class ArtifactBoundaryTests(unittest.TestCase):
                     "-c",
                     "import importlib, sys; sys.path.insert(0, sys.argv[1]); "
                     "names = sys.argv[2:]; "
-                    "loaded = [importlib.import_module('daimon_matrix.' + n) "
+                    "loaded = [importlib.import_module(n) "
                     "for n in names]; "
                     "assert all(m.__file__.startswith(sys.argv[1] + '/') "
                     "for m in loaded)",
                     str(wheel),
-                    "mcp_server",
-                    *modules,
+                    *imports,
                 ],
                 cwd=workspace,
                 capture_output=True,
@@ -240,7 +244,7 @@ class ArtifactBoundaryTests(unittest.TestCase):
             changed.mkdir()
             for module in modules:
                 with self.subTest(module=module, kind="wheel"):
-                    member = f"daimon_matrix/{module}.py"
+                    member = module
                     payloads = {info.filename: data for info, data in wheel_members}
                     payloads[member] += b"\n# distribution drift probe\n"
                     record = f"{DIST_INFO}/RECORD"
@@ -262,7 +266,7 @@ class ArtifactBoundaryTests(unittest.TestCase):
                     ):
                         inspect_wheel(mutated, source)
                 with self.subTest(module=module, kind="sdist"):
-                    member = f"src/daimon_matrix/{module}.py"
+                    member = f"src/{module}"
                     mutated = changed / SDIST_NAME
                     with (
                         mutated.open("wb") as raw,
