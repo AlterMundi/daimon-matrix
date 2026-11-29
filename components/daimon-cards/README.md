@@ -109,3 +109,28 @@ Live acceptance requires a real project with a reachable Git remote, the
 existing signed host identity and grants, and the human and daimon views
 attached to this same writer. Holodeck is the planned receiving projection
 for a game or place under the project contract.
+
+### DAC v0 reference surface
+
+`createCardsDac` in `dac.mjs` mounts the manifest and four DAC routes below
+an app base. Supply an async owner-side `resolveAccess(request, ref)` that
+returns the current project grant and authenticated actor, or HTTP 401/403.
+Supply `invoke` backed by the existing Cards process adapter and SQLite store.
+The reference surface reads the title and status and permits `card.edit_title`
+for an authorized writer. The surface, direct HTTP calls and native tools
+all use the same Cards writer. A retained operation remains subject to
+current write permission. The revision feed reads the writer's committed
+history and closes when the current grant no longer authorizes the read.
+
+The loopback test uses disposable SQLite, synthetic identities and the
+[Proyección conformance suite](https://github.com/AlterMundi/proyeccion/pull/47).
+Set `DAIMON_CARDS_BIN` to the built binary and `DAIMON_CARDS_PROYECCION`
+to a Proyección checkout with dependencies installed. Set
+`PROYECCION_CHROMIUM` to include the web mount and revocation journey.
+Run `node --test components/daimon-cards/tests/dac_reference.mjs` from the root.
+The browser journey requires the checkout with
+[the DAC web mount](https://github.com/AlterMundi/proyeccion/pull/48).
+
+A receiving host provides real authentication and current grants. Registry
+binding, publication through Gateway, and Holodeck placement are part of the
+receiving integration.

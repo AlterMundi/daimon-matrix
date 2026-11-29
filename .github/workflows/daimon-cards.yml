@@ -27,3 +27,22 @@ jobs:
       - run: cargo +1.95.0 fmt --check
       - run: cargo +1.95.0 test --locked
       - run: cargo +1.95.0 clippy --locked --all-targets -- -D warnings
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: AlterMundi/proyeccion
+          ref: f53f8729c09714f27711bfabb1e7f61e1627a1a2
+          path: .upstream/proyeccion
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: .upstream/proyeccion/package-lock.json
+      - name: Verify Cards DAC and the Basic Catalog web host
+        run: |
+          npm --prefix "$GITHUB_WORKSPACE/.upstream/proyeccion" ci
+          cargo +1.95.0 build --locked
+          export DAIMON_CARDS_PROYECCION="$GITHUB_WORKSPACE/.upstream/proyeccion"
+          export DAIMON_CARDS_BIN="$PWD/target/debug/daimon-cards"
+          export PROYECCION_CHROMIUM="$(command -v google-chrome)"
+          node --test tests/dac_reference.mjs
