@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           repository: AlterMundi/proyeccion
-          ref: 7e123976a9d84c890cd65b1940c8421e45060784
+          ref: ac16e4f7df06ebbb183dc8f8e62fe1b5d56bedee
           path: .upstream/proyeccion
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
