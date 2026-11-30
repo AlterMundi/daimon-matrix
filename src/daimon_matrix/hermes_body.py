@@ -545,6 +545,10 @@ def matrix_package_evidence() -> dict[str, Any]:
     """Bind every executable Python module in the loaded Matrix package."""
 
     root = Path(__file__).parent
+    return _matrix_package_evidence((root, root.with_name("daimon_core")))
+
+
+def _matrix_package_members(root: Path, prefix: str) -> list[dict[str, str]]:
     _verify_ancestors(
         root / "sentinel",
         "matrix_package_untrusted",
@@ -578,7 +582,7 @@ def matrix_package_evidence() -> dict[str, Any]:
         if stat.S_ISREG(info.st_mode) and candidate.suffix == ".py":
             modules.append(
                 {
-                    "name": relative,
+                    "name": prefix + relative,
                     "sha256": _file_hash(
                         candidate,
                         "matrix_package_untrusted",
@@ -587,7 +591,16 @@ def matrix_package_evidence() -> dict[str, Any]:
                     ),
                 }
             )
-    modules.sort(key=lambda item: item["name"])
+    return modules
+
+
+def _matrix_package_evidence(roots: tuple[Path, Path]) -> dict[str, Any]:
+    matrix, core_root = roots
+    modules = sorted(
+        _matrix_package_members(matrix, "")
+        + _matrix_package_members(core_root, "daimon_core/"),
+        key=lambda item: item["name"],
+    )
     if not modules or len(modules) > 256:
         raise HermesBodyError("matrix_package_untrusted")
     core = {

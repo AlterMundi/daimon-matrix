@@ -53,10 +53,10 @@ reproducible = true
 skip-excluded-dirs = true
 
 [tool.hatch.build.targets.sdist]
-only-include = ["src/daimon_matrix"]
+only-include = ["src/daimon_matrix", "src/daimon_core"]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/daimon_matrix"]
+packages = ["src/daimon_matrix", "src/daimon_core"]
 
 [tool.ruff]
 target-version = "py311"

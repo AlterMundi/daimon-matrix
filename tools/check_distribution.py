@@ -36,6 +36,14 @@ SDIST_FILES: Final = frozenset(
         "PKG-INFO",
         "README.md",
         "pyproject.toml",
+        "src/daimon_core/__init__.py",
+        "src/daimon_core/canonical.py",
+        "src/daimon_core/identity.py",
+        "src/daimon_core/py.typed",
+        "src/daimon_matrix/lineage/__init__.py",
+        "src/daimon_matrix/lineage/sources.py",
+        "src/daimon_matrix/lineage/species.py",
+        "src/daimon_matrix/lineage/species_runner.py",
         "src/daimon_matrix/__init__.py",
         "src/daimon_matrix/agent_chat.py",
         "src/daimon_matrix/agent_chat_assets/hermes_plugin.py",
@@ -135,6 +143,14 @@ SDIST_FILES: Final = frozenset(
 )
 WHEEL_FILES: Final = frozenset(
     {
+        "daimon_core/__init__.py",
+        "daimon_core/canonical.py",
+        "daimon_core/identity.py",
+        "daimon_core/py.typed",
+        "daimon_matrix/lineage/__init__.py",
+        "daimon_matrix/lineage/sources.py",
+        "daimon_matrix/lineage/species.py",
+        "daimon_matrix/lineage/species_runner.py",
         "daimon_matrix/__init__.py",
         "daimon_matrix/agent_chat.py",
         "daimon_matrix/agent_chat_assets/hermes_plugin.py",
@@ -402,7 +418,7 @@ def inspect_sdist(path: Path, source_root: Path) -> dict[str, object]:
     _assert_exact(set(files), SDIST_FILES, "sdist")
     _check_metadata(files["PKG-INFO"], "sdist PKG-INFO")
     for relative in sorted(SDIST_FILES):
-        if relative.startswith("src/daimon_matrix/"):
+        if relative.startswith(("src/daimon_matrix/", "src/daimon_core/")):
             _assert_source_parity(files, source_root, {relative: relative}, "sdist")
     return {
         "filename": path.name,
@@ -499,7 +515,7 @@ def inspect_wheel(path: Path, source_root: Path) -> dict[str, object]:
     source_map = {
         relative: f"src/{relative}"
         for relative in sorted(WHEEL_FILES)
-        if relative.startswith("daimon_matrix/")
+        if relative.startswith(("daimon_matrix/", "daimon_core/"))
     }
     _assert_source_parity(files, source_root, source_map, "wheel")
     return {

@@ -157,9 +157,10 @@ class ArtifactBoundaryTests(unittest.TestCase):
         # Discovery is an assertion only, never permission to ship arbitrary files.
         modules = {
             path.relative_to(ROOT).as_posix()
-            for path in (ROOT / "src/daimon_matrix").rglob("*.py")
+            for package in ("daimon_matrix", "daimon_core")
+            for path in (ROOT / "src" / package).rglob("*.py")
         }
-        self.assertEqual(len(modules), 90)
+        self.assertEqual(len(modules), 97)
         self.assertIn("src/daimon_matrix/operator_runtime_upgrade.py", modules)
         self.assertTrue(
             {
@@ -190,8 +191,13 @@ class ArtifactBoundaryTests(unittest.TestCase):
                 )
 
     def test_real_artifacts_bind_all_package_bytes_to_source(self) -> None:
-        modules = tuple(
-            sorted(path.stem for path in (ROOT / "src/daimon_matrix").glob("*.py"))
+        modules = tuple(sorted(path for path in WHEEL_FILES if path.endswith(".py")))
+        imports = sorted(
+            {
+                path.removesuffix(".py").removesuffix("/__init__").replace("/", ".")
+                for path in modules
+                if f"{path.rsplit('/', 1)[0]}/__init__.py" in WHEEL_FILES
+            }
         )
         with tempfile.TemporaryDirectory(prefix="dm020-artifact-") as directory:
             workspace = Path(directory)
@@ -212,13 +218,12 @@ class ArtifactBoundaryTests(unittest.TestCase):
                     "-c",
                     "import importlib, sys; sys.path.insert(0, sys.argv[1]); "
                     "names = sys.argv[2:]; "
-                    "loaded = [importlib.import_module('daimon_matrix.' + n) "
+                    "loaded = [importlib.import_module(n) "
                     "for n in names]; "
                     "assert all(m.__file__.startswith(sys.argv[1] + '/') "
                     "for m in loaded)",
                     str(wheel),
-                    "mcp_server",
-                    *modules,
+                    *imports,
                 ],
                 cwd=workspace,
                 capture_output=True,
@@ -239,7 +244,7 @@ class ArtifactBoundaryTests(unittest.TestCase):
             changed.mkdir()
             for module in modules:
                 with self.subTest(module=module, kind="wheel"):
-                    member = f"daimon_matrix/{module}.py"
+                    member = module
                     payloads = {info.filename: data for info, data in wheel_members}
                     payloads[member] += b"\n# distribution drift probe\n"
                     record = f"{DIST_INFO}/RECORD"
@@ -261,7 +266,7 @@ class ArtifactBoundaryTests(unittest.TestCase):
                     ):
                         inspect_wheel(mutated, source)
                 with self.subTest(module=module, kind="sdist"):
-                    member = f"src/daimon_matrix/{module}.py"
+                    member = f"src/{module}"
                     mutated = changed / SDIST_NAME
                     with (
                         mutated.open("wb") as raw,
@@ -284,13 +289,15 @@ class ArtifactBoundaryTests(unittest.TestCase):
 
     def test_reproducible_build_inputs_match_sdist_sources(self) -> None:
         expected_sources = {
-            Path(path) for path in SDIST_FILES if path.startswith("src/daimon_matrix/")
+            Path(path)
+            for path in SDIST_FILES
+            if path.startswith(("src/daimon_matrix/", "src/daimon_core/"))
         }
         self.assertEqual(
             {
                 path
                 for path in BUILD_INPUTS
-                if path.parts[:2] == ("src", "daimon_matrix")
+                if path.parts[:2] in {("src", "daimon_matrix"), ("src", "daimon_core")}
             },
             expected_sources,
         )
@@ -304,6 +311,14 @@ class ArtifactBoundaryTests(unittest.TestCase):
                 "PKG-INFO",
                 "README.md",
                 "pyproject.toml",
+                "src/daimon_core/__init__.py",
+                "src/daimon_core/canonical.py",
+                "src/daimon_core/identity.py",
+                "src/daimon_core/py.typed",
+                "src/daimon_matrix/lineage/__init__.py",
+                "src/daimon_matrix/lineage/sources.py",
+                "src/daimon_matrix/lineage/species.py",
+                "src/daimon_matrix/lineage/species_runner.py",
                 "src/daimon_matrix/__init__.py",
                 "src/daimon_matrix/agent_chat.py",
                 "src/daimon_matrix/agent_chat_assets/hermes_plugin.py",
@@ -404,6 +419,14 @@ class ArtifactBoundaryTests(unittest.TestCase):
         self.assertEqual(
             WHEEL_FILES,
             {
+                "daimon_core/__init__.py",
+                "daimon_core/canonical.py",
+                "daimon_core/identity.py",
+                "daimon_core/py.typed",
+                "daimon_matrix/lineage/__init__.py",
+                "daimon_matrix/lineage/sources.py",
+                "daimon_matrix/lineage/species.py",
+                "daimon_matrix/lineage/species_runner.py",
                 "daimon_matrix/__init__.py",
                 "daimon_matrix/agent_chat.py",
                 "daimon_matrix/agent_chat_assets/hermes_plugin.py",
