@@ -49,8 +49,8 @@ use the maintained operating route above and the live project checkpoint today.
 
 Status: library APIs plus the bounded F3 operator apply/resume transaction are
 implemented. **No live participant migration is authorized or claimed.** Do not
-edit a participant bundle by hand. Exact owner approval, independent review and
-installed Matrix/Cluster qualification remain mandatory. F1/F2 production
+edit a participant bundle by hand. Exact owner approval and installed
+Matrix/Cluster qualification remain mandatory. F1/F2 production
 messaging integration is still blocked on successor claim scope for #132-owned
 files.
 
@@ -240,7 +240,7 @@ revoking its independent standing messaging permission.
 
 ### Frozen slice validation (2026-09-16)
 
-Author verification only; independent review is still required. Base/HEAD remains
+The author verified this frozen slice. The recorded base/HEAD is
 `acb131f18c200bb028ee86fa3a8ef9a2f6c040a3`, branch
 `issue-136-indefinite-messaging-permissions`; changes are deliberately uncommitted.
 

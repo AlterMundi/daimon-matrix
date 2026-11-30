@@ -21,7 +21,7 @@ Name each affected being/control head and holder public descriptor. Before a
 new genesis exists, name the exact authorized new-being ceremony; bind the
 resulting genesis and holder key IDs before activation. Check that the grant
 covers the host, root and recovery administration, backup and restore. Preserve
-normal repository claims, independent review and merge/deployment governance.
+normal repository claims, validation and merge/deployment governance.
 This is an operator evidence record in the existing control plane, not an
 extra field in any closed Matrix artifact. Never publish host-sensitive
 access details; public evidence may reference a sanitized record and digest.

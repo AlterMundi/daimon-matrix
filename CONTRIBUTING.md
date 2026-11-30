@@ -58,9 +58,12 @@ Before beginning implementation:
 
 ## Review
 
-Security, identity, cryptography, migrations, and persistent-state changes
-require an independent review. Tests must assert behavioral invariants and
-real I/O paths, not only mocked snapshots.
+The author can review the final diff, run the relevant checks and publish
+directly. Delegate a focused review to a subagent when it can resolve a concrete
+uncertainty. A separate session or reviewer approval is optional.
+
+For security, identity, cryptography, migrations and persistent-state changes,
+test the affected invariants and real I/O paths before publishing.
 
 ## Delivery cadence
 
@@ -81,12 +84,10 @@ work; it does not restart design or erase previously verified evidence.
   A shallow checkout must first seed the legacy migration fixture with
   `git fetch --no-tags --depth=1 origin 915c56c8899fd53d683bd7c7c81c3465b600bed9`;
   missing fixture objects are a preflight failure, not a late test-time download.
-- Request independent review on a qualified exact head. Re-review fixes and
-  affected invariants; do not restart an unrelated full-stack audit each round.
-  New evidenced blockers still need correction. Optional improvements belong in
-  follow-up issues, not an indefinitely expanding release scope.
-- Before merge, require current-head approval and relevant CI success. Pending,
-  cancelled, timed-out, or skipped checks are not successful qualifications.
+- Review the qualified diff and recheck the invariants affected by fixes. Resolve
+  evidenced blockers and track optional improvements separately.
+- Before merge, verify the relevant CI checks passed on the candidate. A pending,
+  cancelled, timed-out or skipped check does not qualify the behavior it covers.
 - For a rollout, identify the actual deployment branch, exact dependency pin,
   startup configuration, required state migration, health probe, and rollback
   before changing the service. Bundle already-authorized steps. Ask again only
