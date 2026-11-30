@@ -102,7 +102,7 @@ continue implementation while another finished branch waits for CI. Another
 session remains excluded, including one using the same GitHub login/principal;
 another principal is also excluded even if it reuses the key. Unknown ownership
 still fails closed. Issue-specific ownership, leases, predecessor receipts,
-branch/PR binding and required review/CI remain unchanged. These development
+branch/PR binding and required CI remain unchanged. See CONTRIBUTING.md for review. These development
 claims never replace runtime service/resource fences or authorize deployment.
 
 ## Creating a command

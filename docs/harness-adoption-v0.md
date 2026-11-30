@@ -247,8 +247,8 @@ channel, auto-update/migration behavior, configuration precedence, default
 feature, tool inventory, transport, memory/history behavior, sandbox, approval
 mode, hook schema or profile storage change invalidates the evidence. Re-audit
 official source, create a successor profile, regenerate reports, run a clean
-no-model startup smoke and obtain the review required for any identity, secret
-or persistent-state boundary. Never widen an old profile to make a new version
+no-model startup smoke and verify any affected identity, secret or persistent-state
+boundary under CONTRIBUTING.md. Never widen an old profile to make a new version
 pass. Unknown behavior fails closed.
 
 Only `live-supported` may appear in an operator support statement. A

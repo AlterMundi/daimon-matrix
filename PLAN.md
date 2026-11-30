@@ -34,8 +34,8 @@ dual-run. This plan neither authorizes live removal nor claims it occurred.
    and native recovery/rollback instructions, never a return to Bridge. The
    historical three-repository RC manifest/tool is not a stable input; this
    plan does not claim the successor manifest/tool is already implemented.
-8. Obtain independent review for each exact final candidate and merge through
-   normal repository protection.
+8. Review and qualify each exact final candidate under CONTRIBUTING.md. The
+   author can publish after the applicable checks pass.
 9. Prepare native continuity, physical and cross-being canary plans. Stop at
    their scoped custody and consent gates ([#40](https://github.com/AlterMundi/daimon-matrix/issues/40)).
    Live Bridge removal requires its own reviewed exact deletion inventory and
