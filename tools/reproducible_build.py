@@ -32,6 +32,8 @@ BUILD_INPUTS: Final = (
     Path("src/daimon_core/__init__.py"),
     Path("src/daimon_core/canonical.py"),
     Path("src/daimon_core/identity.py"),
+    Path("src/daimon_core/ledger.py"),
+    Path("src/daimon_core/weave.py"),
     Path("src/daimon_core/py.typed"),
     Path("src/daimon_matrix/lineage/__init__.py"),
     Path("src/daimon_matrix/lineage/sources.py"),
