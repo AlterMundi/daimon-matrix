@@ -16,7 +16,24 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
-from .canonical import CanonicalError, b64url, canonical_bytes, unb64url
+from daimon_core.weave import (
+    MAX_PAGE_BYTES as MAX_PAGE_BYTES,
+)
+from daimon_core.weave import (
+    MAX_PAGE_EVENTS as MAX_PAGE_EVENTS,
+)
+from daimon_core.weave import (
+    Event as Event,
+)
+from daimon_core.weave import (
+    WeaveProtocolError as WeaveProtocolError,
+)
+from daimon_core.weave import canonical_event_bytes as _canonical
+from daimon_core.weave import (
+    page_bytes as page_bytes,
+)
+
+from .canonical import CanonicalError, b64url, unb64url
 from .cluster import (
     ClusterEvidenceError,
     validate_observed_postcondition,
@@ -39,13 +56,10 @@ from .relationships import (
 from .sources import SOURCE_EVENT_KINDS, SourceError, validate_source_event_payload
 
 Artifact = Mapping[str, Any]
-Event = dict[str, Any]
 
 PROTOCOL: Final = "dm.we.v1"
 EVENT_DOMAIN: Final = b"daimon/weave/event/v1\x00"
 MAX_EVENT_BYTES: Final = 256 * 1024
-MAX_PAGE_BYTES: Final = 1024 * 1024
-MAX_PAGE_EVENTS: Final = 256
 MAX_CAUSAL_PARENTS: Final = 64
 MAX_PAYLOAD_DEPTH: Final = 16
 MAX_PAYLOAD_NODES: Final = 4096
@@ -87,17 +101,6 @@ _SECRET_NAMES: Final = re.compile(
 )
 _PRIVATE_VALUE: Final = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 _SCOPED_ID: Final = re.compile(r"^[A-Za-z0-9._:-]{1,240}$")
-
-
-class WeaveProtocolError(ValueError):
-    """Stable fail-closed protocol error."""
-
-
-def _canonical(value: Any) -> bytes:
-    try:
-        return canonical_bytes(value)
-    except CanonicalError as exception:
-        raise WeaveProtocolError("invalid_canonical_value") from exception
 
 
 def _closed(value: Any, fields: set[str], error: str) -> Mapping[str, Any]:
@@ -1131,10 +1134,6 @@ def verify_event(event: Any, authority: EventAuthority) -> Event:
     except (CanonicalError, InvalidSignature, VerificationError) as exception:
         raise WeaveProtocolError("invalid_signature") from exception
     return copy.deepcopy(dict(value))
-
-
-def page_bytes(events: Sequence[Mapping[str, Any]]) -> bytes:
-    return _canonical({"events": list(events)})
 
 
 __all__ = [
