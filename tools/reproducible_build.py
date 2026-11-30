@@ -33,6 +33,7 @@ BUILD_INPUTS: Final = (
     Path("src/daimon_core/canonical.py"),
     Path("src/daimon_core/identity.py"),
     Path("src/daimon_core/ledger.py"),
+    Path("src/daimon_core/scopes.py"),
     Path("src/daimon_core/sealed.py"),
     Path("src/daimon_core/sync.py"),
     Path("src/daimon_core/weave.py"),
