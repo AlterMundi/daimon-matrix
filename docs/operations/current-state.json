@@ -1,0 +1,27 @@
+{
+  "sections": [
+    {
+      "title": "Foundation and receiving",
+      "entries": [
+        "The [foundation](docs/foundation/daimon-matrix.md) defines the names, scopes and lineage.",
+        "[Foundation receiving coverage and outstanding work](https://github.com/AlterMundi/daimon-matrix/issues/437#issuecomment-6597923440) records the dated evidence. Use the private operations register and authenticated receiving readback for the current fleet selection.",
+        "[Receiver-compatible authority updates](docs/runbooks/receiver-compatible-authority-updates.md) describes the supported rollout. Maintain existing holds and exact uncertain effects."
+      ]
+    },
+    {
+      "title": "Portability and projects",
+      "entries": [
+        "Use [Portability](https://github.com/AlterMundi/daimon-matrix/issues/497) for per-harness receiving evidence and [the project contract and roadmap](https://github.com/AlterMundi/daimon-matrix/pull/571) for topic and project work.",
+        "See [portable visibility](https://github.com/AlterMundi/daimon-matrix/issues/496) for actual publication and recipient acceptance. Each original retains its selected audience and obligations."
+      ]
+    },
+    {
+      "title": "Operations and history",
+      "entries": [
+        "Use [current architecture](docs/current-architecture.md) for component boundaries and [the group-admission runbook](docs/runbooks/group-admission.md) for membership publication.",
+        "Use the current owner selection for each lane, resource contract and native goal. Prepared artifacts, authenticated running processes and end-to-end outcomes are tracked separately.",
+        "[Archive of the previous receiving record](https://github.com/AlterMundi/daimon-matrix/blob/f0f455405ab4ae98344c60b0e3b36a72f9e983a5/CURRENT-STATE.md) retains the earlier dated guidance and exact historical source pointers."
+      ]
+    }
+  ]
+}
