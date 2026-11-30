@@ -253,6 +253,9 @@ class Ledger(Generic[AuthorityT, SignerT]):
     def _busy_timeout_ms(self) -> int:
         return BUSY_TIMEOUT_MS
 
+    def _conversation_evidence_limits(self) -> tuple[int, int]:
+        return CONVERSATION_EVIDENCE_MAX_EVENTS, CONVERSATION_EVIDENCE_MAX_BYTES
+
     def _connect(self) -> sqlite3.Connection:
         _prepare_path(self.path)
         busy_timeout_ms = self._busy_timeout_ms()
@@ -1378,10 +1381,8 @@ class Ledger(Generic[AuthorityT, SignerT]):
                             "FROM conversation_evidence"
                         ).fetchone()
                         raw = canonical_bytes(event)
-                        if (
-                            count >= CONVERSATION_EVIDENCE_MAX_EVENTS
-                            or size + len(raw) > CONVERSATION_EVIDENCE_MAX_BYTES
-                        ):
+                        max_events, max_bytes = self._conversation_evidence_limits()
+                        if count >= max_events or size + len(raw) > max_bytes:
                             raise LedgerError("conversation_evidence_capacity")
                         database.execute(
                             "INSERT INTO conversation_evidence VALUES (?, ?, ?, ?, ?)",

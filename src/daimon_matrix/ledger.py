@@ -9,8 +9,15 @@ from typing import Any
 
 from daimon_core.ledger import BUSY_TIMEOUT_MS as BUSY_TIMEOUT_MS
 from daimon_core.ledger import (
+    CONVERSATION_EVIDENCE_MAX_BYTES as CONVERSATION_EVIDENCE_MAX_BYTES,
+)
+from daimon_core.ledger import (
+    CONVERSATION_EVIDENCE_MAX_EVENTS as CONVERSATION_EVIDENCE_MAX_EVENTS,
+)
+from daimon_core.ledger import (
     SCHEMA_VERSION as SCHEMA_VERSION,
 )
+from daimon_core.ledger import STATE_DOMAIN as STATE_DOMAIN
 from daimon_core.ledger import (
     Clock as Clock,
 )
@@ -38,15 +45,15 @@ from daimon_core.ledger import (
 from daimon_core.ledger import (
     Preview as Preview,
 )
-from daimon_core.ledger import (
-    UUIDFactory,
-    _now_ms,
-)
+from daimon_core.ledger import UUIDFactory as UUIDFactory
 from daimon_core.ledger import (
     _assert_owner_directory as _assert_owner_directory,
 )
 from daimon_core.ledger import (
     _assert_owner_file as _assert_owner_file,
+)
+from daimon_core.ledger import (
+    _now_ms,
 )
 
 from .weave import EventAuthority, EventSigner, create_event, verify_event
@@ -76,6 +83,9 @@ class Ledger(CoreLedger[EventAuthority, EventSigner]):
 
     def _busy_timeout_ms(self) -> int:
         return BUSY_TIMEOUT_MS
+
+    def _conversation_evidence_limits(self) -> tuple[int, int]:
+        return CONVERSATION_EVIDENCE_MAX_EVENTS, CONVERSATION_EVIDENCE_MAX_BYTES
 
     def diff(
         self, *, kind: str | None = None, subject: str | None = None
