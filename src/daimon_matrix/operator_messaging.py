@@ -1749,6 +1749,127 @@ def republish(
         os.close(descriptor)
 
 
+def configure_group_mailbox(
+    runtime: HostedRuntime,
+    app_directory: Path | str,
+    mailbox: Mapping[str, Any] | None,
+    *,
+    expected_application_sha256: str,
+    installation: Path | None = None,
+) -> dict[str, Any]:
+    """Publish a group generation that adds, changes or removes its mailbox.
+
+    Same discipline as route maintenance: the caller holds the runtime writer
+    with the old sender quiesced; membership, authorities, roster, client,
+    keys and stores are unchanged; the previous generation stays retained for
+    rollback, and a lost selection acknowledgement recovers the same signed
+    generation. `mailbox=None` removes the block (back to reader-gated).
+    """
+    import fcntl
+
+    from .messaging_config import APPLICATION_SCHEMA_V3
+
+    conflict = "messaging_group_mailbox_conflict"
+    root = _directory(app_directory)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if re.fullmatch(r"[0-9a-f]{64}", expected_application_sha256) is None:
+            raise MessagingConfigError(conflict)
+        selected, metadata = read_publication(runtime, root)
+        previous = selected
+        already_selected = config_digest(selected) != expected_application_sha256
+        if already_selected:
+            publication = read_document(root / "publication.json")
+            if publication["body"]["predecessor_sha256"] != expected_application_sha256:
+                raise MessagingConfigError(conflict)
+            previous = read_document(metadata / "predecessor.json")
+            verify_binding(
+                runtime, previous, read_document(metadata / "predecessor-binding.json")
+            )
+        if (
+            previous["schema"] != APPLICATION_SCHEMA_V3
+            or config_digest(previous) != expected_application_sha256
+        ):
+            raise MessagingConfigError(conflict)
+        candidate = copy.deepcopy(previous)
+        candidate.pop("mailbox", None)
+        if mailbox is not None:
+            candidate["mailbox"] = copy.deepcopy(dict(mailbox))
+        validate_shape(candidate)
+        if already_selected and selected != candidate:
+            raise MessagingConfigError(conflict)
+        generation = (
+            "generation-"
+            + config_digest(
+                {
+                    "predecessor": expected_application_sha256,
+                    "successor": config_digest(candidate),
+                }
+            )[:32]
+        )
+        if candidate == previous:
+            generation = metadata.name
+        else:
+            destination = root / generation
+            if already_selected and destination != metadata:
+                raise MessagingConfigError(conflict)
+            destination.mkdir(mode=0o700, exist_ok=True)
+            _directory(destination)
+            entries = {
+                "predecessor.json": canonical_bytes(previous),
+                "predecessor-binding.json": canonical_bytes(
+                    create_binding(runtime, previous)
+                ),
+                "application.json": canonical_bytes(candidate),
+                "binding.json": canonical_bytes(create_binding(runtime, candidate)),
+                "client.json": protected_read(metadata / "client.json"),
+                "successor.json": _publication(
+                    runtime, candidate, generation, expected_application_sha256
+                ),
+            }
+            for name, raw in entries.items():
+                _publish_retained_entry(destination, name, raw, error_code=conflict)
+            # The ordinary compositor must accept the candidate, mailbox included.
+            _compose(runtime, root, candidate, metadata_root=destination)
+            _sync(destination)
+            if not already_selected:
+                temporary = "select-" + generation + ".json"
+                _publish_retained_entry(
+                    root, temporary, entries["successor.json"], error_code=conflict
+                )
+                _sync(root)
+                if (
+                    config_digest(read_publication(runtime, root)[0])
+                    != expected_application_sha256
+                ):
+                    raise MessagingConfigError(conflict)
+                os.replace(root / temporary, root / "publication.json")
+                _sync(root)
+        visibility = (
+            {"reissued": False}
+            if installation is None
+            else _reissue_installation(
+                runtime, installation, application_sha256=config_digest(candidate)
+            )
+        )
+        if read_publication(runtime, root)[0] != candidate:
+            raise MessagingConfigError(conflict)
+        return {
+            "status": "group-mailbox-published",
+            "generation": generation,
+            "predecessor_sha256": expected_application_sha256,
+            "application_sha256": config_digest(candidate),
+            "installation": visibility,
+        }
+    except MessagingConfigError:
+        raise
+    except Exception:
+        raise MessagingConfigError("messaging_group_mailbox_rejected") from None
+    finally:
+        os.close(fd)
+
+
 def admit_group_application(
     runtime: HostedRuntime,
     app_directory: Path | str,
@@ -1934,7 +2055,9 @@ def admit_group_application(
         messaging = composed.service.messaging
         if messaging is None:
             raise MessagingConfigError("messaging_group_admission_conflict")
-        group = messaging.channels[application["tribe"]["channel_id"]]
+        from .mailbox import tribe_group
+
+        group = tribe_group(messaging.channels[application["tribe"]["channel_id"]])
         if not isinstance(group, GroupMessaging):
             raise MessagingConfigError("messaging_group_admission_conflict")
         roster = group.receiving_roster()
@@ -2905,12 +3028,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 0
             assert runtime.service.messaging is not None
             if args.command == "reconcile-intake":
+                from .mailbox import tribe_group
                 from .messaging import GroupMessaging
 
                 groups = [
-                    channel
+                    tribe_group(channel)
                     for channel in runtime.service.messaging.channels.values()
-                    if isinstance(channel, GroupMessaging)
+                    if isinstance(tribe_group(channel), GroupMessaging)
                 ]
                 if len(groups) != 1:
                     raise ValueError("tribe_intake_owner_required")

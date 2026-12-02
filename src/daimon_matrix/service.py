@@ -379,6 +379,13 @@ def _we_conversation_entry(event: Mapping[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _tribe_delivery(delivery: Any) -> bool:
+    """A tribe channel: reader-gated group delivery or the host mailbox."""
+    from .mailbox import MailboxChannel
+
+    return isinstance(delivery, (GroupMessaging, MailboxChannel))
+
+
 def _closed(value: Any, fields: set[str]) -> Mapping[str, Any]:
     if not isinstance(value, Mapping) or set(value) != fields:
         raise ServiceError("invalid_params")
@@ -621,12 +628,17 @@ class HostedWeave:
                 or not self.receiving.channels
             ):
                 raise ServiceError("reader_controller_binding_invalid")
+            from .mailbox import tribe_group
+
             for channel_id, group in self.receiving.channels.items():
+                # A mailbox serving the channel keeps the controlled group.
+                served = self.messaging.channels.get(channel_id)
+                delivered = self.messaging.deliveries.get(channel_id)
                 if (
                     not isinstance(group, GroupMessaging)
                     or not group.controlled_readers
-                    or self.messaging.channels.get(channel_id) is not group
-                    or self.messaging.deliveries.get(channel_id) is not group
+                    or tribe_group(served) is not group
+                    or tribe_group(delivered) is not group
                     or channel_id != "tribe"
                 ):
                     raise ServiceError("reader_controller_binding_invalid")
@@ -1258,6 +1270,8 @@ class HostedWeave:
         )
 
     def _reader_selection(self, params: Any, *, request_hash: str) -> dict[str, Any]:
+        from .mailbox import tribe_group
+
         for binding in self.loaded_stores.values():
             binding.verify()
         context = self.receiving
@@ -1271,11 +1285,13 @@ class HostedWeave:
         if group is None or self.messaging is None:
             raise ServiceError("reader_controller_binding_invalid")
         if (
-            self.messaging.channels.get(params["channel_id"]) is not group
-            or self.messaging.deliveries.get(params["channel_id"]) is not group
+            tribe_group(self.messaging.channels.get(params["channel_id"])) is not group
+            or tribe_group(self.messaging.deliveries.get(params["channel_id"]))
+            is not group
             or not group.controlled_readers
         ):
             raise ServiceError("reader_controller_binding_invalid")
+        assert isinstance(group, GroupMessaging)
         try:
             group.validate(self)
             command = dict(params)
@@ -1419,13 +1435,15 @@ class HostedWeave:
                 self.origin, require_active=True
             )
             for channel_id, channel in context.channels.items():
-                if isinstance(channel, GroupMessaging):
+                if _tribe_delivery(channel):
                     if (
                         _MESSAGING_CHANNEL_ID.fullmatch(channel_id) is None
                         or context.deliveries.get(channel_id) is not channel
                     ):
                         raise ValueError
-                    channel.validate(self)
+                    legacy = getattr(channel, "legacy", channel)
+                    if isinstance(legacy, GroupMessaging):
+                        legacy.validate(self)
                     continue
                 if (
                     not isinstance(channel_id, str)
@@ -1444,13 +1462,15 @@ class HostedWeave:
                 ):
                     raise ValueError
             for channel_id, delivery in context.deliveries.items():
-                if isinstance(delivery, GroupMessaging):
+                if _tribe_delivery(delivery):
                     if (
                         _MESSAGING_CHANNEL_ID.fullmatch(channel_id) is None
                         or context.channels.get(channel_id) is not delivery
                     ):
                         raise ValueError
-                    delivery.validate(self)
+                    legacy = getattr(delivery, "legacy", delivery)
+                    if isinstance(legacy, GroupMessaging):
+                        legacy.validate(self)
                     continue
                 if (
                     not isinstance(channel_id, str)
@@ -1473,7 +1493,7 @@ class HostedWeave:
         incoming: str | None = None,
     ) -> Callable[[], None]:
         delivery = context.deliveries[outgoing]
-        if isinstance(delivery, GroupMessaging):
+        if isinstance(delivery, GroupMessaging) or _tribe_delivery(delivery):
 
             def authorize_group() -> None:
                 current = self._messaging_context()
@@ -1654,7 +1674,7 @@ class HostedWeave:
             delivery = context.deliveries[channel_id]
             directed: dict[str, Any] = {}
             if "destination" in value:
-                if not isinstance(delivery, GroupMessaging):
+                if not _tribe_delivery(delivery):
                     raise ValueError("tribe_direct_channel_required")
                 from .tribe_conversation import direct_destination
 
@@ -2669,11 +2689,15 @@ class HostedWeave:
             if self.receiving is not None:
                 deadline = time.monotonic_ns() + 2_000_000_000
                 try:
+                    from .mailbox import tribe_group
+
                     for channel_id, group in self.receiving.channels.items():
                         if (
                             self.messaging is None
-                            or self.messaging.channels.get(channel_id) is not group
-                            or self.messaging.deliveries.get(channel_id) is not group
+                            or tribe_group(self.messaging.channels.get(channel_id))
+                            is not group
+                            or tribe_group(self.messaging.deliveries.get(channel_id))
+                            is not group
                             or not group.controlled_readers
                         ):
                             raise ServiceError("reader_controller_binding_invalid")

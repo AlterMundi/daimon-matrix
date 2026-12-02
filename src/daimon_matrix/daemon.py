@@ -494,10 +494,11 @@ def _enabled_egress_paths(runtime: HostedRuntime) -> set[str]:
     messaging = runtime.service.messaging
     if messaging is not None and messaging.deliveries:
         paths.update({"messaging-evidence-request", "messaging-message-request"})
+        from .mailbox import tribe_group
         from .messaging import GroupMessaging
 
         if any(
-            isinstance(delivery, GroupMessaging)
+            isinstance(tribe_group(delivery), GroupMessaging)
             for delivery in messaging.deliveries.values()
         ):
             paths.difference_update(
@@ -557,6 +558,8 @@ def serve_forever(
     peer_thread: threading.Thread | None = None
     messaging_server: http.server.ThreadingHTTPServer | None = None
     messaging_thread: threading.Thread | None = None
+    mailbox_server: http.server.ThreadingHTTPServer | None = None
+    mailbox_threads: list[threading.Thread] = []
     egress_thread: threading.Thread | None = None
     try:
         runtime.egress.validate_registry(_enabled_egress_paths(runtime))
@@ -596,6 +599,9 @@ def serve_forever(
                 daemon=True,
             )
             messaging_thread.start()
+        if runtime.mailbox is not None:
+            # Signed mail intake and outbox retries for this host's daimon@host.
+            mailbox_server, mailbox_threads = runtime.mailbox.start(stopping)
         _bind_private_socket(listener, path)
         info = path.lstat()
         created = (info.st_dev, info.st_ino)
@@ -633,6 +639,11 @@ def serve_forever(
                 workers.submit(run, connection)
     finally:
         stopping.set()
+        if mailbox_server is not None:
+            mailbox_server.shutdown()
+            mailbox_server.server_close()
+        for thread in mailbox_threads:
+            thread.join(timeout=2)
         if messaging_server is not None:
             # shutdown waits for serve_forever: never call it after start failed.
             if messaging_thread is not None and messaging_thread.ident is not None:
