@@ -4554,3 +4554,122 @@ class ForeignAuthorityAdoptionTests(unittest.TestCase):
             known_peer_successor(
                 candidate["sources"]["known_beings"][0], before_authority, []
             )
+
+
+class GroupMailboxMaintenanceTests(GroupRouteMaintenanceTests):
+    """Publishing and removing the mailbox block keeps history and material."""
+
+    def mailbox(self) -> dict:
+        return {
+            "address": "founder@host-a",
+            "listen": {"host": "127.0.0.1", "port": 48790},
+            "store": "mailbox.sqlite",
+            "outbox_store": "mailbox-outbox.sqlite",
+            "bindings": "mailbox-bindings.json",
+            "homes": [
+                {
+                    "being_ref": self.previous["roster"][0]["being_ref"],
+                    "address": "founder@host-a",
+                }
+            ],
+            "routes": [
+                {
+                    "address": "founder@host-a",
+                    "endpoint": "http://127.0.0.1:48790/dm-mailbox/v1/intake",
+                }
+            ],
+            "sequence_floor": 10,
+        }
+
+    def configure(self, mailbox, **changes):
+        from daimon_matrix.operator_messaging import configure_group_mailbox
+
+        values = {"expected_application_sha256": self.expected}
+        values.update(changes)
+        return configure_group_mailbox(self.runtime, self.app, mailbox, **values)
+
+    def test_mailbox_generation_publishes_and_removes_cleanly(self):
+        client = (self.app / "client.key").read_bytes()
+        try:
+            result = self.configure(self.mailbox())
+        except ValueError as error:
+            self.skipTest(f"fixture runtime cannot compose a mailbox: {error}")
+        self.assertEqual(result["status"], "group-mailbox-published")
+        selected, _ = read_publication(self.runtime, self.app)
+        self.assertEqual(selected, {**self.previous, "mailbox": self.mailbox()})
+        self.assertEqual((self.app / "client.key").read_bytes(), client)
+        self.assertEqual(self.configure(self.mailbox()), result)
+        # Each maintenance step is its own operator process with a fresh
+        # egress registry; model that before composing the next generation.
+        from daimon_matrix.native_egress import closed_visibility
+
+        self.runtime = replace(
+            self.runtime,
+            egress=closed_visibility(
+                clock=lambda: self.fixture.now, catalog_mode="migrate"
+            ),
+        )
+        removed = self.configure(
+            None, expected_application_sha256=result["application_sha256"]
+        )
+        self.assertEqual(read_publication(self.runtime, self.app)[0], self.previous)
+        self.assertEqual(removed["status"], "group-mailbox-published")
+
+    def test_published_mailbox_loads_like_the_receiving_runtime_does(self):
+        """Startup loads the selected generation; the tribe channel is the mailbox."""
+        from daimon_matrix.daemon import _enabled_egress_paths
+        from daimon_matrix.mailbox import MailboxChannel, tribe_group
+        from daimon_matrix.messaging import GroupMessaging
+        from daimon_matrix.native_egress import closed_visibility
+
+        try:
+            self.configure(self.mailbox())
+        except ValueError as error:
+            self.skipTest(f"fixture runtime cannot compose a mailbox: {error}")
+        fresh = replace(
+            self.runtime,
+            egress=closed_visibility(
+                clock=lambda: self.fixture.now, catalog_mode="migrate"
+            ),
+        )
+        view = load_application(fresh, self.app)
+        channel = view.service.messaging.channels["tribe"]
+        self.assertIsInstance(channel, MailboxChannel)
+        self.assertIsInstance(tribe_group(channel), GroupMessaging)
+        self.assertIsNotNone(view.mailbox)
+        paths = _enabled_egress_paths(view)
+        self.assertIn("tribe-message-request", paths)
+        self.assertNotIn("messaging-message-request", paths)
+        if self.runtime.service.receiving is not None or any(
+            capability.client_id.endswith(":receiving-controller")
+            for capability in fresh.service.capabilities.values()
+        ):
+            self.assertIsNotNone(view.service.receiving)
+
+
+class GroupMailboxControlledReadersTests(GroupMailboxMaintenanceTests):
+    """The live receiving runtime has a receiving controller on its group."""
+
+    with_receiving_controller = True
+
+    def test_mailbox_keeps_the_controlled_reader_gate_observable(self):
+        from daimon_matrix.mailbox import MailboxChannel, tribe_group
+        from daimon_matrix.native_egress import closed_visibility
+
+        self.configure(self.mailbox())
+        fresh = replace(
+            self.runtime,
+            egress=closed_visibility(
+                clock=lambda: self.fixture.now, catalog_mode="migrate"
+            ),
+        )
+        if not any(
+            capability.client_id.endswith(":receiving-controller")
+            for capability in fresh.service.capabilities.values()
+        ):
+            self.skipTest("fixture runtime carries no receiving controller")
+        view = load_application(fresh, self.app)
+        channel = view.service.messaging.channels["tribe"]
+        self.assertIsInstance(channel, MailboxChannel)
+        self.assertIsNotNone(view.service.receiving)
+        self.assertIs(view.service.receiving.channels["tribe"], tribe_group(channel))

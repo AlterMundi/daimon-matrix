@@ -27,6 +27,7 @@ from daimon_matrix.mailbox import (
     bind_address,
     compose_mailbox,
     http_transport,
+    journal_echo,
     seal,
     seed_signer,
     text_payload,
@@ -275,6 +276,35 @@ class MailboxTests(unittest.TestCase):
         self.assertEqual(refused.exception.code, "payload_too_large")
         self.assertEqual(self.stored(), 1)
 
+    def test_sequence_continues_the_replaced_inbox(self) -> None:
+        self.mailbox.close()
+        self.mailbox = Mailbox(
+            self.root / "floor.sqlite",
+            address="bob@host-b",
+            signer=seed_signer(self.directory.mailbox_seed),
+            directory=self.directory,
+            sequence_floor=19051,
+        )
+        receipt = self.mailbox.intake(*[self.wire(), b"hola"])
+        self.assertEqual(receipt["receipt"]["mailbox_seq"], 19052)
+        self.assertEqual(self.mailbox.messages(after=19051)[0]["seq"], 19052)
+        self.assertEqual(self.mailbox.legacy_after(), 19051)
+        old = {"event_id": str(uuid.uuid4()), "being_ref": ALICE}
+        self.assertFalse(self.mailbox.import_legacy(old, 19000))  # read before cutover
+        self.assertTrue(
+            self.mailbox.import_legacy(dict(old, event_id=str(uuid.uuid4())), 19060)
+        )
+
+    def test_taken_is_recorded_and_untaken_mail_is_visible(self) -> None:
+        self.mailbox.intake(self.wire(), b"hola")
+        self.assertEqual(self.mailbox.untaken(older_than_ms=-1), 1)
+        [mail] = self.mailbox.messages()
+        self.assertEqual(self.mailbox.mark_taken([mail["seq"]]), 1)
+        self.assertEqual(self.mailbox.mark_taken([mail["seq"]]), 0)
+        self.assertEqual(self.mailbox.untaken(older_than_ms=-1), 0)
+        self.assertEqual(self.mailbox.prune_taken(retention_ms=-1), 1)
+        self.assertIsNone(self.mailbox.messages()[0]["payload"])
+
     def test_pruned_payload_frees_space_and_still_deduplicates(self) -> None:
         self.mailbox.close()
         self.mailbox = self.open_mailbox(
@@ -398,6 +428,69 @@ class LifecycleTests(MailboxTests):
         ):
             with self.assertRaises(MailboxError):
                 text_payload("x", attachments=[bad])
+
+
+class JournalEchoTests(unittest.TestCase):
+    def test_echo_commits_and_confirms_each_part_on_the_owner_socket(self) -> None:
+        import os
+        import socket
+
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            path = Path(directory) / "c.sock"
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(str(path))
+            os.chmod(path, 0o600)
+            server.listen(8)
+            commands: list[str] = []
+
+            def serve() -> None:
+                while True:
+                    try:
+                        connection, _ = server.accept()
+                    except OSError:
+                        return
+                    with connection:
+                        raw = b""
+                        while not raw.endswith(b"\n"):
+                            raw += connection.recv(65536)
+                        command = json.loads(raw)["command"]
+                        commands.append(command)
+                        if command.startswith("matrix publication confirm"):
+                            identifier = command.split()[3]
+                            result = {
+                                "publication_id": identifier,
+                                "publication_acknowledged": True,
+                            }
+                        else:
+                            result = {"accepted": True}
+                        connection.sendall(
+                            json.dumps({"ok": True, "result": result}).encode() + b"\n"
+                        )
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            try:
+                echo = journal_echo(
+                    socket_path=str(path),
+                    surface_ref="https://example.org/interaction/",
+                    audience={"kind": "human", "ref": "human:fixture"},
+                )
+                echo(
+                    {
+                        "send_id": str(uuid.uuid4()),
+                        "scope": "tribe",
+                        "text": "hola tribu",
+                    }
+                )
+            finally:
+                server.close()
+            self.assertEqual(len(commands), 2)
+            self.assertTrue(commands[0].startswith("matrix publication commit "))
+            published = json.loads(
+                commands[0].removeprefix("matrix publication commit ")
+            )
+            self.assertEqual(published["text"], "Mensaje a la tribu\n\nhola tribu")
+            self.assertTrue(commands[1].startswith("matrix publication confirm "))
 
 
 class RelayTests(unittest.TestCase):
@@ -575,6 +668,31 @@ class LaneDirectoryTests(unittest.TestCase):
         lane.members = [{"principal_id": BOB, "state": "revoked"}]
         self.assertFalse(directory.is_member(BOB))
 
+    def test_peers_read_each_others_published_bindings(self) -> None:
+        lane = FakeLane()
+        claude = lane.seeds["bob-claude"]
+        published = bind_address(
+            signer=seed_signer(claude),
+            address="bob@host-b",
+            being_ref=BOB,
+            mailbox_key=ed25519_public(claude),
+        )
+        server = IntakeServer(("127.0.0.1", 0), {}, bindings=[published])
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            directory = LaneDirectory(
+                lane=lane, tribe_ref="tribe", bindings=[], clock=lambda: 1
+            )
+            self.assertIsNone(directory.address_being("bob@host-b"))
+            url = f"http://127.0.0.1:{server.server_address[1]}{INTAKE_PATH}"
+            self.assertEqual(directory.fetch(url), 1)
+            self.assertEqual(directory.address_being("bob@host-b"), BOB)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+
 
 class ChannelTests(unittest.TestCase):
     """Two hosts, one mailbox each; rows keep the shape existing readers use."""
@@ -703,6 +821,103 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(row["message"]["scope"], "we")
         self.assertEqual(row["message"]["payload"]["body"]["attachments"], [])
 
+    def test_migration_keeps_the_old_channel_readable_and_reachable(self) -> None:
+        class Legacy:
+            def __init__(self) -> None:
+                self.rows = [
+                    {
+                        "inbox_sequence": 7,
+                        "message": {
+                            "event_id": str(uuid.uuid4()),
+                            "being_ref": BOB,
+                            "text": "viejo",
+                        },
+                    },
+                    {
+                        "inbox_sequence": 9,
+                        "message": {
+                            "event_id": str(uuid.uuid4()),
+                            "being_ref": BOB,
+                            "text": "viejo2",
+                        },
+                    },
+                ]
+                self.sent: list[dict[str, Any]] = []
+
+            def page(self, *, after: int, limit: int) -> list[dict[str, Any]]:
+                return [row for row in self.rows if row["inbox_sequence"] > after][
+                    :limit
+                ]
+
+            def send(self, **kwargs: Any) -> dict[str, Any]:
+                self.sent.append(kwargs)
+                return {"state": "submitted"}
+
+        legacy = Legacy()
+        alice = self.channels["alice@host-a"]
+        alice.legacy = legacy
+        alice.legacy_targets = lambda destination: ["dm:being:v1:" + "C" * 43]
+        rows = alice.page(after=0, limit=10)
+        self.assertEqual([row["message"]["text"] for row in rows], ["viejo", "viejo2"])
+        self.assertEqual(alice.page(after=0, limit=10), rows)  # imported once
+        self.assertEqual(alice.message(rows[0]["message"]["event_id"])["text"], "viejo")
+        sent = alice.send(
+            client_id="c",
+            send_id=str(uuid.uuid4()),
+            thread_id=str(uuid.uuid4()),
+            text="a todos",
+        )
+        states = {leg["recipient"]: leg["state"] for leg in sent["recipients"]}
+        self.assertEqual(states["bob@host-b"], "entregado")
+        self.assertEqual(states["dm:being:v1:" + "C" * 43], "legacy_submitted")
+        self.assertEqual(legacy.sent[0]["destination"]["kind"], "being")
+
+    def test_echo_runs_after_the_send_and_never_gates_it(self) -> None:
+        published: list[Any] = []
+        done = threading.Event()
+
+        def echo(record: Any) -> None:
+            published.append(record)
+            done.set()
+
+        alice = self.channels["alice@host-a"]
+        alice.echo = echo
+        send_id = str(uuid.uuid4())
+        sent = alice.send(
+            client_id="c", send_id=send_id, thread_id=str(uuid.uuid4()), text="visible"
+        )
+        self.assertEqual(sent["state"], "entregado")
+        self.assertTrue(done.wait(5))
+        self.assertEqual(published[0]["text"], "visible")
+        for _ in range(50):
+            if (
+                alice.inspect(client_id="c", send_id=send_id)["echo"]["state"]
+                == "published"
+            ):
+                break
+            threading.Event().wait(0.05)
+        self.assertEqual(
+            alice.inspect(client_id="c", send_id=send_id)["echo"]["state"], "published"
+        )
+
+        def broken(record: Any) -> None:
+            raise ConnectionError("telegram down")
+
+        alice.echo = broken
+        other = str(uuid.uuid4())
+        self.assertEqual(
+            alice.send(
+                client_id="c", send_id=other, thread_id=str(uuid.uuid4()), text="igual"
+            )["state"],
+            "entregado",
+        )
+        for _ in range(50):
+            echo_state = alice.inspect(client_id="c", send_id=other)["echo"]
+            if echo_state["state"] == "failed":
+                break
+            threading.Event().wait(0.05)
+        self.assertEqual(echo_state, {"state": "failed", "error": "ConnectionError"})
+
 
 class ComposeTests(unittest.TestCase):
     def test_compose_binds_the_local_body_and_resolves_homes(self) -> None:
@@ -726,7 +941,7 @@ class ComposeTests(unittest.TestCase):
                 being_ref=BOB,
                 mailbox_key=ed25519_public(seed),
             )
-            (root / "bindings.json").write_text(json.dumps([binding]))
+            del binding  # the host now signs and publishes its own binding
             signed: list[str] = []
 
             def sign(key_id: str, preimage: bytes) -> bytes:
@@ -760,7 +975,7 @@ class ComposeTests(unittest.TestCase):
                     channel.recipients({"kind": "being", "being_ref": ALICE}), []
                 )
                 self.assertEqual(channel.signer(b"x"), seed_signer(seed)(b"x"))
-                self.assertEqual(signed, ["k1"])
+                self.assertEqual(signed, ["k1", "k1"])  # own binding, then the probe
             finally:
                 host.mailbox.close()
                 host.outbox.close()

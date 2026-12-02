@@ -494,10 +494,11 @@ def _enabled_egress_paths(runtime: HostedRuntime) -> set[str]:
     messaging = runtime.service.messaging
     if messaging is not None and messaging.deliveries:
         paths.update({"messaging-evidence-request", "messaging-message-request"})
+        from .mailbox import tribe_group
         from .messaging import GroupMessaging
 
         if any(
-            isinstance(delivery, GroupMessaging)
+            isinstance(tribe_group(delivery), GroupMessaging)
             for delivery in messaging.deliveries.values()
         ):
             paths.difference_update(

@@ -574,6 +574,23 @@ _MAILBOX = _object(
         },
     }
 )
+# Optional: continue the replaced inbox's numbering so reader cursors hold.
+_MAILBOX["properties"]["sequence_floor"] = {
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 2**53 - 1,
+}
+# Optional: echo sends into the owner's conversation journal (non-gating).
+_MAILBOX["properties"]["echo"] = {
+    "type": "object",
+    "properties": {
+        "socket": {"type": "string", "minLength": 1, "maxLength": 107},
+        "surface_ref": {"type": "string", "minLength": 1, "maxLength": 512},
+        "audience": {},
+    },
+    "required": ["socket", "surface_ref", "audience"],
+    "additionalProperties": False,
+}
 # Optional: this being's mailboxes on its other hosts, for /we messages.
 _MAILBOX["properties"]["we"] = {
     "type": "array",
@@ -1935,8 +1952,10 @@ def _compose_group(
             tribe_ref=application["tribe"]["policy"]["tribe_ref"],
             sign=runtime.peer_context.custody.sign,
             clock=service.clock,
+            legacy=group,
         )
-        controllers = []
+        # The receiving controller keeps observing the reader gate of the
+        # group this mailbox keeps during migration (maintenance relies on it).
     messaging = MessagingServiceContext(
         channels={channel_id: tribe_channel},
         deliveries={channel_id: tribe_channel},
@@ -2323,7 +2342,11 @@ def load_application(
             messaging = view.service.messaging
             if messaging is None:
                 raise MessagingConfigError("messaging_group_composition_rejected")
-            loaded_group = messaging.channels[application["tribe"]["channel_id"]]
+            from .mailbox import tribe_group
+
+            loaded_group = tribe_group(
+                messaging.channels[application["tribe"]["channel_id"]]
+            )
             if not isinstance(loaded_group, GroupMessaging):
                 raise MessagingConfigError("messaging_group_composition_rejected")
             authorities = {}
