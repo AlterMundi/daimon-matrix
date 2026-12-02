@@ -438,6 +438,16 @@ class Mailbox:
             for seq, envelope, payload in rows
         ]
 
+    def find(self, message_id: str) -> dict[str, Any] | None:
+        rows = self._store.read(
+            "SELECT seq, envelope, payload FROM mail WHERE message_id=? ORDER BY seq",
+            (message_id,),
+        )
+        if len(rows) != 1:
+            return None
+        seq, envelope, payload = rows[0]
+        return {"seq": seq, **_decode(envelope), "payload": payload}
+
     def prune_payload(self, sender_being: str, message_id: str) -> bool:
         """Free a consumed payload; its id stays, so a late retry stays a duplicate."""
         with self._store.transaction() as db:
@@ -616,6 +626,14 @@ class Outbox:
             )
         return results
 
+    def recipients_of(self, send_id: str) -> list[str]:
+        """Recipients of one logical send (envelope ids derive from it)."""
+        found = []
+        for (recipient,) in self._store.read("SELECT DISTINCT recipient FROM outbox"):
+            if self.status(str(uuid.uuid5(uuid.UUID(send_id), recipient))):
+                found.append(recipient)
+        return sorted(found)
+
     def status(self, message_id: str) -> dict[str, Any] | None:
         found = self._store.read(
             "SELECT state, attempts, last_error, receipt FROM outbox"
@@ -715,6 +733,189 @@ class LaneDirectory:
             member.get("principal_id") == being_ref and member.get("state") == "active"
             for member in snapshot.value["members"]
         )
+
+
+TEXT_SCHEMA = "dm.mailbox.text/v1"
+
+
+def text_payload(
+    text: str,
+    *,
+    destination: Mapping[str, Any] | None = None,
+    coordination: Mapping[str, Any] | None = None,
+) -> bytes:
+    """Canonical message body carried as an envelope payload."""
+    if not isinstance(text, str) or not text.strip() or len(text.encode()) > 16_384:
+        raise MailboxError("invalid_text")
+    return canonical_bytes(
+        {
+            "schema": TEXT_SCHEMA,
+            "text": text,
+            "destination": None if destination is None else dict(destination),
+            "coordination": None if coordination is None else dict(coordination),
+        }
+    )
+
+
+class MailboxChannel:
+    """A messaging channel over this host's mailbox and outbox.
+
+    `page` and `message` return rows in the shape existing readers already
+    consume (`inbox_sequence` plus a `message` with author, digest, thread and
+    body), so the host integrator reads mail without a new adapter. `send`
+    writes one envelope per recipient mailbox to the outbox and tries
+    delivery once; the outbox keeps retrying what is not yet delivered.
+    """
+
+    def __init__(
+        self,
+        *,
+        mailbox: Mailbox,
+        outbox: Outbox,
+        author: Mapping[str, str],
+        signer: Signer,
+        recipients: Callable[[Mapping[str, Any] | None], list[str]],
+        policy: Mapping[str, Any],
+    ) -> None:
+        self.mailbox = mailbox
+        self.inbox = mailbox
+        self.outbox = outbox
+        self.author = {
+            "being_ref": author["being_ref"],
+            "embodiment_id": author["embodiment_id"],
+        }
+        self.signer = signer
+        self.recipients = recipients
+        self._policy = hashlib.sha256(canonical_bytes(dict(policy))).hexdigest()
+
+    def _policy_hash(self, now: int | None = None) -> str:
+        return self._policy
+
+    @staticmethod
+    def _row(mail: Mapping[str, Any]) -> dict[str, Any]:
+        envelope = mail["envelope"]
+        try:
+            body = json.loads(mail["payload"]) if mail["payload"] is not None else {}
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict) or body.get("schema") != TEXT_SCHEMA:
+            body = {"text": None}
+        return {
+            "inbox_sequence": mail["seq"],
+            "message": {
+                "event_id": envelope["message_id"],
+                "being_ref": envelope["author"]["being_ref"],
+                "origin": {"embodiment_id": envelope["author"]["embodiment_id"]},
+                "content_hash": _sha256(
+                    canonical_bytes(
+                        {"envelope": envelope, "signature": mail["signature"]}
+                    )
+                ),
+                "payload": {
+                    "intent": {"thread_id": envelope["conversation_id"]},
+                    "body": {
+                        "text": body.get("text"),
+                        "destination": body.get("destination"),
+                        "coordination": body.get("coordination"),
+                        "response_context": None
+                        if envelope["in_reply_to"] is None
+                        else {"in_reply_to": envelope["in_reply_to"]},
+                    },
+                },
+                "scope": envelope["scope"],
+                "from": envelope["from"],
+            },
+        }
+
+    def page(
+        self, *, after: int, limit: int, thread_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        rows = []
+        for mail in self.mailbox.messages(after=after, limit=limit):
+            row = self._row(mail)
+            if (
+                thread_id is None
+                or row["message"]["payload"]["intent"]["thread_id"] == thread_id
+            ):
+                rows.append(row)
+        return rows
+
+    def message(self, message_id: str) -> dict[str, Any]:
+        found = self.mailbox.find(message_id)
+        if found is None:
+            raise MailboxError("unknown_message")
+        return dict(self._row(found)["message"])
+
+    def send(
+        self,
+        *,
+        client_id: str,
+        send_id: str,
+        thread_id: str,
+        text: str,
+        authorize: Callable[[], Any] | None = None,
+        destination: Mapping[str, Any] | None = None,
+        response_to: tuple[Any, str] | None = None,
+        coordination: Mapping[str, Any] | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
+        if authorize is not None:
+            authorize()
+        if not _uuid(send_id) or not _uuid(thread_id):
+            raise MailboxError("invalid_send")
+        payload = text_payload(text, destination=destination, coordination=coordination)
+        in_reply_to = None if response_to is None else response_to[1]
+        addresses = sorted(set(self.recipients(destination)) - {self.mailbox.address})
+        if not addresses:
+            raise MailboxError("no_recipients")
+        scope = "direct" if destination is not None else "tribe"
+        for address in addresses:
+            wire = seal(
+                signer=self.signer,
+                sender=self.mailbox.address,
+                recipient=address,
+                author=self.author,
+                payload=payload,
+                scope=scope,
+                message_id=str(uuid.uuid5(uuid.UUID(send_id), address)),
+                conversation_id=thread_id,
+                in_reply_to=in_reply_to,
+            )
+            self.outbox.send(wire, payload)
+        self.outbox.deliver_due()
+        return self.inspect(client_id=client_id, send_id=send_id, addresses=addresses)
+
+    def inspect(
+        self,
+        *,
+        client_id: str,
+        send_id: str,
+        addresses: list[str] | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
+        if addresses is None:
+            addresses = self.outbox.recipients_of(send_id)
+        legs = []
+        for address in addresses:
+            status = self.outbox.status(str(uuid.uuid5(uuid.UUID(send_id), address)))
+            if status is not None:
+                legs.append(
+                    {
+                        "recipient": address,
+                        "state": status["state"],
+                        "retrying": status["retrying"],
+                        "last_error": status["last_error"],
+                    }
+                )
+        states = {leg["state"] for leg in legs}
+        overall = (
+            "entregado"
+            if states == {"entregado"}
+            else "fallo"
+            if states == {"fallo"}
+            else "enviado"
+        )
+        return {"send_id": send_id, "state": overall, "recipients": legs}
 
 
 def http_transport(

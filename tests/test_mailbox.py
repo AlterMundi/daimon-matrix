@@ -7,6 +7,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from daimon_matrix.mailbox import (
     LaneDirectory,
     Limits,
     Mailbox,
+    MailboxChannel,
     MailboxError,
     Outbox,
     bind_address,
@@ -491,6 +493,117 @@ class LaneDirectoryTests(unittest.TestCase):
         self.assertIsNone(directory.author_key(BOB, "bob-claude"))
         lane.members = [{"principal_id": BOB, "state": "revoked"}]
         self.assertFalse(directory.is_member(BOB))
+
+
+class ChannelTests(unittest.TestCase):
+    """Two hosts, one mailbox each; rows keep the shape existing readers use."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.alice_seed = generate_ed25519_seed()
+        self.bob_seed = generate_ed25519_seed()
+        bodies = {
+            (ALICE, "alice-claude"): self.alice_seed,
+            (BOB, "bob-codex"): self.bob_seed,
+        }
+        test = self
+
+        class Both:
+            def address_being(self, address: str) -> str | None:
+                return {"alice@host-a": ALICE, "bob@host-b": BOB}.get(address)
+
+            def mailbox_key(self, address: str) -> bytes | None:
+                seed = {
+                    "alice@host-a": test.alice_seed,
+                    "bob@host-b": test.bob_seed,
+                }.get(address)
+                return None if seed is None else ed25519_public(seed)
+
+            def author_key(self, being_ref: str, embodiment_id: str) -> bytes | None:
+                seed = bodies.get((being_ref, embodiment_id))
+                return None if seed is None else ed25519_public(seed)
+
+            def is_member(self, being_ref: str) -> bool:
+                return being_ref in {ALICE, BOB}
+
+        directory = Both()
+        self.mailboxes: dict[str, Mailbox] = {}
+        self.channels: dict[str, MailboxChannel] = {}
+
+        def transport(recipient: str, wire: Any, payload: bytes) -> Any:
+            return self.mailboxes[recipient].intake(wire, payload)
+
+        for address, being, body, seed in (
+            ("alice@host-a", ALICE, "alice-claude", self.alice_seed),
+            ("bob@host-b", BOB, "bob-codex", self.bob_seed),
+        ):
+            mailbox = Mailbox(
+                root / f"{address}.sqlite",
+                address=address,
+                signer=seed_signer(seed),
+                directory=directory,
+            )
+            outbox = Outbox(
+                root / f"{address}-out.sqlite",
+                sender=address,
+                directory=directory,
+                transport=transport,
+            )
+            self.mailboxes[address] = mailbox
+            self.channels[address] = MailboxChannel(
+                mailbox=mailbox,
+                outbox=outbox,
+                author={"being_ref": being, "embodiment_id": body},
+                signer=seed_signer(seed),
+                recipients=lambda destination: ["alice@host-a", "bob@host-b"],
+                policy={"channel": "tribe"},
+            )
+
+    def tearDown(self) -> None:
+        for channel in self.channels.values():
+            channel.mailbox.close()
+            channel.outbox.close()
+        self.tmp.cleanup()
+
+    def test_send_page_reply_and_inspect(self) -> None:
+        send_id, thread_id = str(uuid.uuid4()), str(uuid.uuid4())
+        alice, bob = self.channels["alice@host-a"], self.channels["bob@host-b"]
+        sent = alice.send(
+            client_id="c", send_id=send_id, thread_id=thread_id, text="hola bob"
+        )
+        self.assertEqual(sent["state"], "entregado")
+        self.assertEqual(
+            [leg["recipient"] for leg in sent["recipients"]], ["bob@host-b"]
+        )
+        [row] = bob.page(after=0, limit=10)
+        message = row["message"]
+        self.assertEqual(row["inbox_sequence"], 1)
+        self.assertEqual(message["being_ref"], ALICE)
+        self.assertEqual(message["origin"]["embodiment_id"], "alice-claude")
+        self.assertEqual(message["payload"]["intent"]["thread_id"], thread_id)
+        self.assertEqual(message["payload"]["body"]["text"], "hola bob")
+        self.assertRegex(message["content_hash"], "^[0-9a-f]{64}$")
+        self.assertEqual(bob.message(message["event_id"]), message)
+        reply = bob.send(
+            client_id="c",
+            send_id=str(uuid.uuid4()),
+            thread_id=thread_id,
+            text="hola alice",
+            response_to=(bob, message["event_id"]),
+        )
+        self.assertEqual(reply["state"], "entregado")
+        [answer] = alice.page(after=0, limit=10)
+        body = answer["message"]["payload"]["body"]
+        self.assertEqual(body["response_context"], {"in_reply_to": message["event_id"]})
+        self.assertEqual(
+            alice.inspect(client_id="c", send_id=send_id)["state"], "entregado"
+        )
+        again = alice.send(
+            client_id="c", send_id=send_id, thread_id=thread_id, text="hola bob"
+        )
+        self.assertEqual(again["state"], "entregado")
+        self.assertEqual(len(bob.page(after=0, limit=10)), 1)
 
 
 if __name__ == "__main__":
