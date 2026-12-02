@@ -797,6 +797,52 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(states["dm:being:v1:" + "C" * 43], "legacy_submitted")
         self.assertEqual(legacy.sent[0]["destination"]["kind"], "being")
 
+    def test_echo_runs_after_the_send_and_never_gates_it(self) -> None:
+        published: list[Any] = []
+        done = threading.Event()
+
+        def echo(record: Any) -> None:
+            published.append(record)
+            done.set()
+
+        alice = self.channels["alice@host-a"]
+        alice.echo = echo
+        send_id = str(uuid.uuid4())
+        sent = alice.send(
+            client_id="c", send_id=send_id, thread_id=str(uuid.uuid4()), text="visible"
+        )
+        self.assertEqual(sent["state"], "entregado")
+        self.assertTrue(done.wait(5))
+        self.assertEqual(published[0]["text"], "visible")
+        for _ in range(50):
+            if (
+                alice.inspect(client_id="c", send_id=send_id)["echo"]["state"]
+                == "published"
+            ):
+                break
+            threading.Event().wait(0.05)
+        self.assertEqual(
+            alice.inspect(client_id="c", send_id=send_id)["echo"]["state"], "published"
+        )
+
+        def broken(record: Any) -> None:
+            raise ConnectionError("telegram down")
+
+        alice.echo = broken
+        other = str(uuid.uuid4())
+        self.assertEqual(
+            alice.send(
+                client_id="c", send_id=other, thread_id=str(uuid.uuid4()), text="igual"
+            )["state"],
+            "entregado",
+        )
+        for _ in range(50):
+            echo_state = alice.inspect(client_id="c", send_id=other)["echo"]
+            if echo_state["state"] == "failed":
+                break
+            threading.Event().wait(0.05)
+        self.assertEqual(echo_state, {"state": "failed", "error": "ConnectionError"})
+
 
 class ComposeTests(unittest.TestCase):
     def test_compose_binds_the_local_body_and_resolves_homes(self) -> None:

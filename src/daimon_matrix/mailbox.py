@@ -326,6 +326,11 @@ CREATE TABLE IF NOT EXISTS mail (
   UNIQUE (sender_being, message_id)
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS echo (
+  send_id TEXT PRIMARY KEY,
+  state TEXT NOT NULL CHECK (state IN ('pending', 'published', 'failed')),
+  error TEXT
+);
 """
 
 
@@ -500,6 +505,21 @@ class Mailbox:
                 (legacy_sequence,),
             )
         return inserted == 1
+
+    def echo_state(self, send_id: str, state: str, error: str | None = None) -> None:
+        with self._store.transaction() as db:
+            db.execute(
+                "INSERT INTO echo (send_id, state, error) VALUES (?, ?, ?)"
+                " ON CONFLICT(send_id) DO UPDATE SET state=excluded.state,"
+                " error=excluded.error",
+                (send_id, state, error),
+            )
+
+    def echo_of(self, send_id: str) -> dict[str, Any] | None:
+        rows = self._store.read(
+            "SELECT state, error FROM echo WHERE send_id=?", (send_id,)
+        )
+        return None if not rows else {"state": rows[0][0], "error": rows[0][1]}
 
     def legacy_after(self) -> int:
         rows = self._store.read("SELECT value FROM meta WHERE key='legacy_after'")
@@ -907,6 +927,7 @@ class MailboxChannel:
         we: tuple[str, ...] = (),
         legacy: Any = None,
         legacy_targets: Callable[[Mapping[str, Any] | None], list[str]] | None = None,
+        echo: Callable[[Mapping[str, Any]], None] | None = None,
     ) -> None:
         self.mailbox = mailbox
         self.inbox = mailbox
@@ -922,7 +943,28 @@ class MailboxChannel:
         # inbox is imported here and peers without a mailbox are sent to it.
         self.legacy = legacy
         self.legacy_targets = legacy_targets or (lambda destination: [])
+        # Visibility for humans (the Tribu echo) never gates delivery: it runs
+        # after the send, and its outcome is recorded where status shows it.
+        self.echo = echo
         self._policy = hashlib.sha256(canonical_bytes(dict(policy))).hexdigest()
+
+    def _publish_echo(self, send_id: str, record: Mapping[str, Any]) -> None:
+        if self.echo is None or self.mailbox.echo_of(send_id) is not None:
+            return
+        self.mailbox.echo_state(send_id, "pending")
+
+        def run() -> None:
+            try:
+                assert self.echo is not None
+                self.echo(record)
+            except Exception as error:
+                self.mailbox.echo_state(send_id, "failed", type(error).__name__)
+                return
+            self.mailbox.echo_state(send_id, "published")
+
+        threading.Thread(
+            target=run, name="daimon-matrix-mailbox-echo", daemon=True
+        ).start()
 
     def _policy_hash(self, now: int | None = None) -> str:
         return self._policy
@@ -1045,6 +1087,18 @@ class MailboxChannel:
             )
             self.outbox.send(wire, payload)
         self.outbox.deliver_due()
+        self._publish_echo(
+            send_id,
+            {
+                "send_id": send_id,
+                "thread_id": thread_id,
+                "author": dict(self.author),
+                "scope": scope,
+                "destination": None if destination is None else dict(destination),
+                "text": text,
+                "in_reply_to": in_reply_to,
+            },
+        )
         legacy_legs = []
         for being_ref in sorted(set(legacy_beings)):
             # Peers not yet on mailboxes get a direct send on the replaced
@@ -1100,7 +1154,12 @@ class MailboxChannel:
             if states == {"fallo"}
             else "enviado"
         )
-        return {"send_id": send_id, "state": overall, "recipients": legs}
+        return {
+            "send_id": send_id,
+            "state": overall,
+            "recipients": legs,
+            "echo": self.mailbox.echo_of(send_id),
+        }
 
 
 def http_transport(
