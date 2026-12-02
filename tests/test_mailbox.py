@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 import threading
@@ -24,6 +25,7 @@ from daimon_matrix.mailbox import (
     MailboxError,
     Outbox,
     bind_address,
+    compose_mailbox,
     http_transport,
     seal,
     seed_signer,
@@ -604,6 +606,68 @@ class ChannelTests(unittest.TestCase):
         )
         self.assertEqual(again["state"], "entregado")
         self.assertEqual(len(bob.page(after=0, limit=10)), 1)
+
+
+class ComposeTests(unittest.TestCase):
+    def test_compose_binds_the_local_body_and_resolves_homes(self) -> None:
+        lane = FakeLane()
+        seed = lane.seeds["bob-codex"]
+        lane.authority = lane._active(BOB)
+        lane.authority.manifest.being_ref = BOB
+        lane.authority.credentials["cred:bob-codex"]["body"]["signing_key"][
+            "key_id"
+        ] = "k1"
+        lane.local_embodiment_id = "bob-codex"
+        lane.local_credential_id = "cred:bob-codex"
+        lane._active = lambda being: (
+            lane.authority if being == BOB else (_ for _ in ()).throw(ValueError())
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binding = bind_address(
+                signer=seed_signer(seed),
+                address="bob@host-b",
+                being_ref=BOB,
+                mailbox_key=ed25519_public(seed),
+            )
+            (root / "bindings.json").write_text(json.dumps([binding]))
+            signed: list[str] = []
+
+            def sign(key_id: str, preimage: bytes) -> bytes:
+                signed.append(key_id)
+                return seed_signer(seed)(preimage)
+
+            host, channel = compose_mailbox(
+                {
+                    "address": "bob@host-b",
+                    "listen": {"host": "127.0.0.1", "port": 0},
+                    "store": "mailbox.sqlite",
+                    "outbox_store": "outbox.sqlite",
+                    "bindings": "bindings.json",
+                    "homes": [{"being_ref": BOB, "address": "bob@host-b"}],
+                    "routes": [
+                        {
+                            "address": "bob@host-b",
+                            "endpoint": "http://127.0.0.1:1/dm-mailbox/v1/intake",
+                        }
+                    ],
+                },
+                root=root,
+                lane=lane,
+                tribe_ref="tribe",
+                sign=sign,
+                clock=lambda: 1,
+            )
+            try:
+                self.assertEqual(channel.recipients(None), ["bob@host-b"])
+                self.assertEqual(
+                    channel.recipients({"kind": "being", "being_ref": ALICE}), []
+                )
+                self.assertEqual(channel.signer(b"x"), seed_signer(seed)(b"x"))
+                self.assertEqual(signed, ["k1"])
+            finally:
+                host.mailbox.close()
+                host.outbox.close()
 
 
 if __name__ == "__main__":

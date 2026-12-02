@@ -1025,6 +1025,103 @@ class _IntakeHandler(BaseHTTPRequestHandler):
         self._answer(200, receipt)
 
 
+@dataclass(frozen=True)
+class MailboxHost:
+    """What a host runtime serves for its mailbox: intake and outbox retries."""
+
+    listen: tuple[str, int]
+    mailbox: Mailbox
+    outbox: Outbox
+    interval_seconds: float = 10.0
+
+    def start(
+        self, stopping: threading.Event
+    ) -> tuple[IntakeServer, list[threading.Thread]]:
+        server = IntakeServer(self.listen, {self.mailbox.address: self.mailbox})
+        serving = threading.Thread(
+            target=server.serve_forever,
+            name="daimon-matrix-mailbox-intake",
+            daemon=True,
+        )
+
+        def retry() -> None:
+            while not stopping.wait(self.interval_seconds):
+                try:
+                    self.outbox.deliver_due()
+                except Exception:
+                    continue
+
+        retrying = threading.Thread(
+            target=retry, name="daimon-matrix-mailbox-outbox", daemon=True
+        )
+        serving.start()
+        retrying.start()
+        return server, [serving, retrying]
+
+
+def compose_mailbox(
+    config: Mapping[str, Any],
+    *,
+    root: Path,
+    lane: Any,
+    tribe_ref: str,
+    sign: Callable[[str, bytes], bytes],
+    clock: Callable[[], int],
+) -> tuple[MailboxHost, MailboxChannel]:
+    """Build this host's mailbox channel from its owner configuration.
+
+    `config` names the local address, listener, stores, the file of signed
+    address bindings, each member being's home mailbox and the intake URL of
+    each address. The local body credential signs through `sign(key_id, ...)`.
+    """
+    authority = lane.authority
+    being_ref = authority.manifest.being_ref
+    embodiment_id = lane.local_embodiment_id
+    credential = authority.credentials[lane.local_credential_id]
+    key_id = credential["body"]["signing_key"]["key_id"]
+
+    def signer(preimage: bytes) -> bytes:
+        return sign(key_id, preimage)
+
+    bindings = json.loads((root / config["bindings"]).read_bytes())
+    if not isinstance(bindings, list):
+        raise MailboxError("invalid_binding")
+    directory = LaneDirectory(
+        lane=lane, tribe_ref=tribe_ref, bindings=bindings, clock=clock
+    )
+    address = config["address"]
+    if directory.address_being(address) != being_ref:
+        raise MailboxError("local_address_unbound")
+    homes = {row["being_ref"]: row["address"] for row in config["homes"]}
+    routes = {row["address"]: row["endpoint"] for row in config["routes"]}
+    listen = (config["listen"]["host"], int(config["listen"]["port"]))
+    mailbox = Mailbox(
+        root / config["store"], address=address, signer=signer, directory=directory
+    )
+    outbox = Outbox(
+        root / config["outbox_store"],
+        sender=address,
+        directory=directory,
+        transport=http_transport(routes.get),
+    )
+
+    def recipients(destination: Mapping[str, Any] | None) -> list[str]:
+        if destination is not None:
+            home = homes.get(destination.get("being_ref", ""))
+            return [] if home is None else [home]
+        return [home for being, home in homes.items() if directory.is_member(being)]
+
+    channel = MailboxChannel(
+        mailbox=mailbox,
+        outbox=outbox,
+        author={"being_ref": being_ref, "embodiment_id": embodiment_id},
+        signer=signer,
+        recipients=recipients,
+        policy={"address": address, "tribe_ref": tribe_ref, "homes": homes},
+    )
+    return MailboxHost(listen, mailbox, outbox), channel
+
+
 def _decode(raw: bytes) -> dict[str, Any]:
     value = json.loads(raw)
     if not isinstance(value, dict):
