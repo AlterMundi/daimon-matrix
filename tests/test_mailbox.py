@@ -295,6 +295,16 @@ class MailboxTests(unittest.TestCase):
             self.mailbox.import_legacy(dict(old, event_id=str(uuid.uuid4())), 19060)
         )
 
+    def test_taken_is_recorded_and_untaken_mail_is_visible(self) -> None:
+        self.mailbox.intake(self.wire(), b"hola")
+        self.assertEqual(self.mailbox.untaken(older_than_ms=-1), 1)
+        [mail] = self.mailbox.messages()
+        self.assertEqual(self.mailbox.mark_taken([mail["seq"]]), 1)
+        self.assertEqual(self.mailbox.mark_taken([mail["seq"]]), 0)
+        self.assertEqual(self.mailbox.untaken(older_than_ms=-1), 0)
+        self.assertEqual(self.mailbox.prune_taken(retention_ms=-1), 1)
+        self.assertIsNone(self.mailbox.messages()[0]["payload"])
+
     def test_pruned_payload_frees_space_and_still_deduplicates(self) -> None:
         self.mailbox.close()
         self.mailbox = self.open_mailbox(
