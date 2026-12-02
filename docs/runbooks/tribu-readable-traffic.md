@@ -1,5 +1,10 @@
 # Readable Tribu traffic
 
+> Legacy (2026-12-02): Telegram Tribu no longer receives the tribe echo; it goes
+> only to the paired human's general conversation in DaimonGateway. This runbook
+> describes the retired Tribu projection and remains for historical posts and
+> diagnosis.
+
 Tribu shows the speech of actual Matrix authors addressed to their actual
 resolved audience. Familiar names and body labels come from the owner label
 registry and verified body facts; text cannot choose its author or recipient.

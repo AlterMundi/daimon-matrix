@@ -67,6 +67,15 @@ files. The owning group selector must then retain the updated public history and
 pin the newly published application before startup. Resume that selection
 forward if an interruption leaves the application published first.
 
+Sibling bodies added to a sender's signed manifest also advance its authority.
+On 2026-12-01/02 receivers that had not adopted such an advance refused that
+sender's messages with `intake_failure_unknown`. Every receiver adopts it:
+`operator_messaging adopt-peer` plus `republish` for a direct peer, or cluster
+`onboarding_peer` republish with `peer_history` for a group-only peer.
+Afterwards re-select the reader gates: owner `runtime.reader-selection` revoke
+then select, reusing the gate's `operation_id`. An unselected gate blocks sends
+with `tribe_reader_unconfirmed`.
+
 ## Restart and failure
 
 Stages are prepared, accepted-awaiting-republication, and current. An interrupted
