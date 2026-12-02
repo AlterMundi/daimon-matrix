@@ -1278,6 +1278,68 @@ class _IntakeHandler(BaseHTTPRequestHandler):
         self._answer(200, receipt)
 
 
+ECHO_PART_CHARS = 4000
+
+
+def journal_echo(
+    *,
+    socket_path: str,
+    surface_ref: str,
+    audience: Mapping[str, Any],
+    lifetime_ms: int = 600_000,
+) -> Callable[[Mapping[str, Any]], None]:
+    """Echo a mailbox send into the owner's conversation journal.
+
+    Same destination and socket protocol the tribe channel's visibility uses
+    today (`dm.visibility.publication/v1` commit, then confirm). Ids derive
+    from the send, so Gateway deduplicates a repeated echo of the same send.
+    """
+    from .mandatory_echo import ConversationJournalTransport, _hash
+
+    transport = ConversationJournalTransport(Path(socket_path))
+
+    def echo(record: Mapping[str, Any]) -> None:
+        scope = record.get("scope")
+        heading = (
+            "Mensaje a la tribu"
+            if scope == "tribe"
+            else "Mensaje a mis otros cuerpos"
+            if scope == "we"
+            else "Mensaje directo"
+        )
+        text = f"{heading}\n\n{record['text']}"
+        parts = [
+            text[i : i + ECHO_PART_CHARS] for i in range(0, len(text), ECHO_PART_CHARS)
+        ]
+        binding = hashlib.sha256(canonical_bytes(dict(record))).hexdigest()
+        not_after = time.time_ns() // 1_000_000 + lifetime_ms
+        confirmations: list[dict[str, str]] = []
+        for index, part in enumerate(parts[:32]):
+            request: dict[str, Any] = {
+                "schema": "dm.visibility.publication/v1",
+                "publication_id": str(
+                    uuid.uuid5(uuid.NAMESPACE_URL, f"dm:mailbox-echo:{binding}:{index}")
+                ),
+                "binding_sha256": binding,
+                "not_after_ms": not_after,
+                "surface_ref": surface_ref,
+                "audience": dict(audience),
+                "part_index": index,
+                "part_count": min(len(parts), 32),
+                "text": part,
+            }
+            transport.send(request)
+            confirmations.append(
+                {
+                    "publication_id": request["publication_id"],
+                    "request_sha256": _hash(request),
+                }
+            )
+        transport.confirm_publications(confirmations)
+
+    return echo
+
+
 @dataclass(frozen=True)
 class MailboxHost:
     """What a host runtime serves for its mailbox: intake and outbox retries."""
@@ -1421,6 +1483,13 @@ def compose_mailbox(
         we=tuple(config.get("we", ())),
         legacy=legacy,
         legacy_targets=legacy_targets,
+        echo=None
+        if "echo" not in config
+        else journal_echo(
+            socket_path=config["echo"]["socket"],
+            surface_ref=config["echo"]["surface_ref"],
+            audience=config["echo"]["audience"],
+        ),
     )
     peers = sorted({url for other, url in routes.items() if other != address})
     return MailboxHost(

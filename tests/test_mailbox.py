@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import tempfile
 import threading
@@ -26,6 +27,7 @@ from daimon_matrix.mailbox import (
     bind_address,
     compose_mailbox,
     http_transport,
+    journal_echo,
     seal,
     seed_signer,
     text_payload,
@@ -416,6 +418,69 @@ class LifecycleTests(MailboxTests):
         ):
             with self.assertRaises(MailboxError):
                 text_payload("x", attachments=[bad])
+
+
+class JournalEchoTests(unittest.TestCase):
+    def test_echo_commits_and_confirms_each_part_on_the_owner_socket(self) -> None:
+        import os
+        import socket
+
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            path = Path(directory) / "c.sock"
+            server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            server.bind(str(path))
+            os.chmod(path, 0o600)
+            server.listen(8)
+            commands: list[str] = []
+
+            def serve() -> None:
+                while True:
+                    try:
+                        connection, _ = server.accept()
+                    except OSError:
+                        return
+                    with connection:
+                        raw = b""
+                        while not raw.endswith(b"\n"):
+                            raw += connection.recv(65536)
+                        command = json.loads(raw)["command"]
+                        commands.append(command)
+                        if command.startswith("matrix publication confirm"):
+                            identifier = command.split()[3]
+                            result = {
+                                "publication_id": identifier,
+                                "publication_acknowledged": True,
+                            }
+                        else:
+                            result = {"accepted": True}
+                        connection.sendall(
+                            json.dumps({"ok": True, "result": result}).encode() + b"\n"
+                        )
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            try:
+                echo = journal_echo(
+                    socket_path=str(path),
+                    surface_ref="https://example.org/interaction/",
+                    audience={"kind": "human", "ref": "human:fixture"},
+                )
+                echo(
+                    {
+                        "send_id": str(uuid.uuid4()),
+                        "scope": "tribe",
+                        "text": "hola tribu",
+                    }
+                )
+            finally:
+                server.close()
+            self.assertEqual(len(commands), 2)
+            self.assertTrue(commands[0].startswith("matrix publication commit "))
+            published = json.loads(
+                commands[0].removeprefix("matrix publication commit ")
+            )
+            self.assertEqual(published["text"], "Mensaje a la tribu\n\nhola tribu")
+            self.assertTrue(commands[1].startswith("matrix publication confirm "))
 
 
 class RelayTests(unittest.TestCase):

@@ -580,6 +580,17 @@ _MAILBOX["properties"]["sequence_floor"] = {
     "minimum": 0,
     "maximum": 2**53 - 1,
 }
+# Optional: echo sends into the owner's conversation journal (non-gating).
+_MAILBOX["properties"]["echo"] = {
+    "type": "object",
+    "properties": {
+        "socket": {"type": "string", "minLength": 1, "maxLength": 107},
+        "surface_ref": {"type": "string", "minLength": 1, "maxLength": 512},
+        "audience": {"type": "object"},
+    },
+    "required": ["socket", "surface_ref", "audience"],
+    "additionalProperties": False,
+}
 # Optional: this being's mailboxes on its other hosts, for /we messages.
 _MAILBOX["properties"]["we"] = {
     "type": "array",
