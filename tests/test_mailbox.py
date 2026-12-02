@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import json
 import sqlite3
 import tempfile
 import threading
@@ -575,6 +574,31 @@ class LaneDirectoryTests(unittest.TestCase):
         lane.members = [{"principal_id": BOB, "state": "revoked"}]
         self.assertFalse(directory.is_member(BOB))
 
+    def test_peers_read_each_others_published_bindings(self) -> None:
+        lane = FakeLane()
+        claude = lane.seeds["bob-claude"]
+        published = bind_address(
+            signer=seed_signer(claude),
+            address="bob@host-b",
+            being_ref=BOB,
+            mailbox_key=ed25519_public(claude),
+        )
+        server = IntakeServer(("127.0.0.1", 0), {}, bindings=[published])
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            directory = LaneDirectory(
+                lane=lane, tribe_ref="tribe", bindings=[], clock=lambda: 1
+            )
+            self.assertIsNone(directory.address_being("bob@host-b"))
+            url = f"http://127.0.0.1:{server.server_address[1]}{INTAKE_PATH}"
+            self.assertEqual(directory.fetch(url), 1)
+            self.assertEqual(directory.address_being("bob@host-b"), BOB)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+
 
 class ChannelTests(unittest.TestCase):
     """Two hosts, one mailbox each; rows keep the shape existing readers use."""
@@ -726,7 +750,7 @@ class ComposeTests(unittest.TestCase):
                 being_ref=BOB,
                 mailbox_key=ed25519_public(seed),
             )
-            (root / "bindings.json").write_text(json.dumps([binding]))
+            del binding  # the host now signs and publishes its own binding
             signed: list[str] = []
 
             def sign(key_id: str, preimage: bytes) -> bytes:
@@ -760,7 +784,7 @@ class ComposeTests(unittest.TestCase):
                     channel.recipients({"kind": "being", "being_ref": ALICE}), []
                 )
                 self.assertEqual(channel.signer(b"x"), seed_signer(seed)(b"x"))
-                self.assertEqual(signed, ["k1"])
+                self.assertEqual(signed, ["k1", "k1"])  # own binding, then the probe
             finally:
                 host.mailbox.close()
                 host.outbox.close()

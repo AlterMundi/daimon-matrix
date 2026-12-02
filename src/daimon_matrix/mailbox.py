@@ -19,6 +19,7 @@ Peer content is data. Nothing here interprets payloads or grants authority.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import http.client
 import json
@@ -62,6 +63,7 @@ ENVELOPE_FIELDS = {
 }
 MAX_BACKOFF_SECONDS = 3600.0
 INTAKE_PATH = "/dm-mailbox/v1/intake"
+BINDINGS_PATH = "/dm-mailbox/v1/bindings"
 # Refusals that a retry of the identical envelope can never change.
 TERMINAL_REFUSALS = frozenset(
     {
@@ -690,19 +692,52 @@ class LaneDirectory:
         self.clock = clock
         self._bindings: dict[str, dict[str, Any]] = {}
         for binding in bindings:
-            body = binding.get("binding") if isinstance(binding, Mapping) else None
-            being = body.get("being_ref") if isinstance(body, Mapping) else None
-            if not isinstance(being, str):
+            self.add(binding)
+
+    def add(self, binding: Mapping[str, Any]) -> bool:
+        """Accept one binding when an active body of its being signed it."""
+        body = binding.get("binding") if isinstance(binding, Mapping) else None
+        being = body.get("being_ref") if isinstance(body, Mapping) else None
+        if not isinstance(being, str):
+            return False
+        keys = self._active_keys(being)
+        for key in keys.values():
+            try:
+                verified = verify_binding(binding, being_key=key)
+            except MailboxError:
                 continue
-            keys = self._active_keys(being)
-            for key in keys.values():
-                try:
-                    verified = verify_binding(binding, being_key=key)
-                except MailboxError:
-                    continue
-                if verified["mailbox_key"] in keys.values():
-                    self._bindings[verified["address"]] = verified
-                break
+            if verified["mailbox_key"] in keys.values():
+                self._bindings[verified["address"]] = verified
+                return True
+            return False
+        return False
+
+    def fetch(self, endpoint: str, *, timeout: float = 10.0) -> int:
+        """Read a peer host's published bindings; returns how many were accepted."""
+        parts = urlsplit(endpoint)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return 0
+        kind = (
+            http.client.HTTPSConnection
+            if parts.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        connection = kind(parts.hostname, parts.port, timeout=timeout)
+        try:
+            connection.request("GET", BINDINGS_PATH)
+            response = connection.getresponse()
+            raw = response.read(1024 * 1024)
+        except OSError:
+            return 0
+        finally:
+            connection.close()
+        try:
+            listed = (
+                json.loads(raw).get("bindings", []) if response.status == 200 else []
+            )
+        except (ValueError, AttributeError):
+            return 0
+        return sum(1 for binding in listed[:256] if self.add(binding))
 
     def _active_keys(self, being_ref: str) -> dict[str, bytes]:
         try:
@@ -1025,8 +1060,10 @@ class IntakeServer(ThreadingHTTPServer):
         mailboxes: Mapping[str, Mailbox],
         *,
         max_request_bytes: int = 2 * 1024 * 1024,
+        bindings: list[Mapping[str, Any]] | None = None,
     ) -> None:
         self.mailboxes = dict(mailboxes)
+        self.bindings = list(bindings or [])
         self.max_request_bytes = max_request_bytes
         super().__init__(address, _IntakeHandler)
 
@@ -1044,6 +1081,13 @@ class _IntakeHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(raw)))
         self.end_headers()
         self.wfile.write(raw)
+
+    def do_GET(self) -> None:
+        # Signed address bindings of this host's mailboxes; public by design.
+        if self.path != BINDINGS_PATH:
+            self._answer(404, {"error": "not_found"})
+            return
+        self._answer(200, {"bindings": self.server.bindings})
 
     def do_POST(self) -> None:
         if self.path != INTAKE_PATH:
@@ -1085,11 +1129,24 @@ class MailboxHost:
     mailbox: Mailbox
     outbox: Outbox
     interval_seconds: float = 10.0
+    bindings: tuple[Mapping[str, Any], ...] = ()
+    directory: LaneDirectory | None = None
+    peers: tuple[str, ...] = ()
+
+    def refresh(self) -> None:
+        """Read peer hosts' published bindings (new members, moved mailboxes)."""
+        if self.directory is not None:
+            for endpoint in self.peers:
+                self.directory.fetch(endpoint)
 
     def start(
         self, stopping: threading.Event
     ) -> tuple[IntakeServer, list[threading.Thread]]:
-        server = IntakeServer(self.listen, {self.mailbox.address: self.mailbox})
+        server = IntakeServer(
+            self.listen,
+            {self.mailbox.address: self.mailbox},
+            bindings=list(self.bindings),
+        )
         serving = threading.Thread(
             target=server.serve_forever,
             name="daimon-matrix-mailbox-intake",
@@ -1097,7 +1154,12 @@ class MailboxHost:
         )
 
         def retry() -> None:
+            rounds = 0
             while not stopping.wait(self.interval_seconds):
+                if rounds % 30 == 0:
+                    with contextlib.suppress(Exception):
+                        self.refresh()
+                rounds += 1
                 try:
                     self.outbox.deliver_due()
                 except Exception:
@@ -1135,14 +1197,22 @@ def compose_mailbox(
     def signer(preimage: bytes) -> bytes:
         return sign(key_id, preimage)
 
-    bindings = json.loads((root / config["bindings"]).read_bytes())
+    path = root / config["bindings"]
+    bindings = json.loads(path.read_bytes()) if path.exists() else []
     if not isinstance(bindings, list):
         raise MailboxError("invalid_binding")
     directory = LaneDirectory(
         lane=lane, tribe_ref=tribe_ref, bindings=bindings, clock=clock
     )
     address = config["address"]
-    if directory.address_being(address) != being_ref:
+    # The local active body states its own address; peers read it from intake.
+    own = bind_address(
+        signer=signer,
+        address=address,
+        being_ref=being_ref,
+        mailbox_key=unb64url(credential["body"]["signing_key"]["public"], length=32),
+    )
+    if not directory.add(own):
         raise MailboxError("local_address_unbound")
     homes = {row["being_ref"]: row["address"] for row in config["homes"]}
     routes = {row["address"]: row["endpoint"] for row in config["routes"]}
@@ -1172,7 +1242,15 @@ def compose_mailbox(
         policy={"address": address, "tribe_ref": tribe_ref, "homes": homes},
         we=tuple(config.get("we", ())),
     )
-    return MailboxHost(listen, mailbox, outbox), channel
+    peers = sorted({url for other, url in routes.items() if other != address})
+    return MailboxHost(
+        listen,
+        mailbox,
+        outbox,
+        bindings=(own,),
+        directory=directory,
+        peers=tuple(peers),
+    ), channel
 
 
 def _decode(raw: bytes) -> dict[str, Any]:
