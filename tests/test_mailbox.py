@@ -274,6 +274,19 @@ class MailboxTests(unittest.TestCase):
         self.assertEqual(refused.exception.code, "payload_too_large")
         self.assertEqual(self.stored(), 1)
 
+    def test_sequence_continues_the_replaced_inbox(self) -> None:
+        self.mailbox.close()
+        self.mailbox = Mailbox(
+            self.root / "floor.sqlite",
+            address="bob@host-b",
+            signer=seed_signer(self.directory.mailbox_seed),
+            directory=self.directory,
+            sequence_floor=19051,
+        )
+        receipt = self.mailbox.intake(*[self.wire(), b"hola"])
+        self.assertEqual(receipt["receipt"]["mailbox_seq"], 19052)
+        self.assertEqual(self.mailbox.messages(after=19051)[0]["seq"], 19052)
+
     def test_pruned_payload_frees_space_and_still_deduplicates(self) -> None:
         self.mailbox.close()
         self.mailbox = self.open_mailbox(

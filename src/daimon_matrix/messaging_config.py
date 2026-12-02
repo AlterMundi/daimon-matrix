@@ -574,6 +574,12 @@ _MAILBOX = _object(
         },
     }
 )
+# Optional: continue the replaced inbox's numbering so reader cursors hold.
+_MAILBOX["properties"]["sequence_floor"] = {
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 2**53 - 1,
+}
 # Optional: this being's mailboxes on its other hosts, for /we messages.
 _MAILBOX["properties"]["we"] = {
     "type": "array",

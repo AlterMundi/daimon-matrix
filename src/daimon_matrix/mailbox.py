@@ -339,6 +339,7 @@ class Mailbox:
         signer: Signer,
         directory: Directory,
         limits: Limits = DEFAULT_LIMITS,
+        sequence_floor: int = 0,
     ) -> None:
         if not ADDRESS.match(address):
             raise MailboxError("invalid_address")
@@ -347,6 +348,17 @@ class Mailbox:
         self.directory = directory
         self.limits = limits
         self._store = _Store(path, _MAILBOX_SCHEMA)
+        if sequence_floor:
+            # Continue the numbering of the inbox this mailbox replaces, so a
+            # reader's existing cursor stays monotonic across the cutover.
+            with self._store.transaction() as db:
+                (existing,) = db.execute("SELECT count(*) FROM mail").fetchone()
+                if existing == 0:
+                    db.execute("DELETE FROM sqlite_sequence WHERE name='mail'")
+                    db.execute(
+                        "INSERT INTO sqlite_sequence (name, seq) VALUES ('mail', ?)",
+                        (int(sequence_floor),),
+                    )
 
     def close(self) -> None:
         self._store.close()
@@ -1218,7 +1230,11 @@ def compose_mailbox(
     routes = {row["address"]: row["endpoint"] for row in config["routes"]}
     listen = (config["listen"]["host"], int(config["listen"]["port"]))
     mailbox = Mailbox(
-        root / config["store"], address=address, signer=signer, directory=directory
+        root / config["store"],
+        address=address,
+        signer=signer,
+        directory=directory,
+        sequence_floor=int(config.get("sequence_floor", 0)),
     )
     outbox = Outbox(
         root / config["outbox_store"],
