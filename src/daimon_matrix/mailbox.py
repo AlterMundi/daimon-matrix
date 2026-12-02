@@ -62,6 +62,8 @@ ENVELOPE_FIELDS = {
     "payload_bytes",
 }
 MAX_BACKOFF_SECONDS = 3600.0
+# Consumed payloads stay readable this long after the integrator took them.
+TAKEN_RETENTION_MS = 30 * 24 * 3600 * 1000
 INTAKE_PATH = "/dm-mailbox/v1/intake"
 BINDINGS_PATH = "/dm-mailbox/v1/bindings"
 # Refusals that a retry of the identical envelope can never change.
@@ -1438,6 +1440,8 @@ class MailboxHost:
                 if rounds % 30 == 0:
                     with contextlib.suppress(Exception):
                         self.refresh()
+                    with contextlib.suppress(Exception):
+                        self.mailbox.prune_taken(retention_ms=TAKEN_RETENTION_MS)
                 rounds += 1
                 try:
                     self.outbox.deliver_due()
