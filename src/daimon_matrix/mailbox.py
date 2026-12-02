@@ -1379,8 +1379,13 @@ def journal_echo(
         for index, part in enumerate(parts[:32]):
             request: dict[str, Any] = {
                 "schema": "dm.visibility.publication/v1",
+                # Gateway accepts only the visibility identity of this exact
+                # binding, deadline and part (same derivation as mandatory echo).
                 "publication_id": str(
-                    uuid.uuid5(uuid.NAMESPACE_URL, f"dm:mailbox-echo:{binding}:{index}")
+                    uuid.uuid5(
+                        uuid.NAMESPACE_URL,
+                        f"dm:visibility:{binding}:{not_after}:{index}",
+                    )
                 ),
                 "binding_sha256": binding,
                 "not_after_ms": not_after,

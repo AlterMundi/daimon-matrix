@@ -490,6 +490,15 @@ class JournalEchoTests(unittest.TestCase):
                 commands[0].removeprefix("matrix publication commit ")
             )
             self.assertEqual(published["text"], "Mensaje a la tribu\n\nhola tribu")
+            expected_id = uuid.uuid5(
+                uuid.NAMESPACE_URL,
+                "dm:visibility:{}:{}:{}".format(
+                    published["binding_sha256"],
+                    published["not_after_ms"],
+                    published["part_index"],
+                ),
+            )
+            self.assertEqual(published["publication_id"], str(expected_id))
             self.assertTrue(commands[1].startswith("matrix publication confirm "))
 
 
