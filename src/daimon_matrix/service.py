@@ -629,12 +629,17 @@ class HostedWeave:
                 or not self.receiving.channels
             ):
                 raise ServiceError("reader_controller_binding_invalid")
+            from .mailbox import tribe_group
+
             for channel_id, group in self.receiving.channels.items():
+                # A mailbox serving the channel keeps the controlled group.
+                served = self.messaging.channels.get(channel_id)
+                delivered = self.messaging.deliveries.get(channel_id)
                 if (
                     not isinstance(group, GroupMessaging)
                     or not group.controlled_readers
-                    or self.messaging.channels.get(channel_id) is not group
-                    or self.messaging.deliveries.get(channel_id) is not group
+                    or tribe_group(served) is not group
+                    or tribe_group(delivered) is not group
                     or channel_id != "tribe"
                 ):
                     raise ServiceError("reader_controller_binding_invalid")

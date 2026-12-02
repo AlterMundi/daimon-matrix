@@ -4645,3 +4645,31 @@ class GroupMailboxMaintenanceTests(GroupRouteMaintenanceTests):
             for capability in fresh.service.capabilities.values()
         ):
             self.assertIsNotNone(view.service.receiving)
+
+
+class GroupMailboxControlledReadersTests(GroupMailboxMaintenanceTests):
+    """The live receiving runtime has a receiving controller on its group."""
+
+    with_receiving_controller = True
+
+    def test_mailbox_keeps_the_controlled_reader_gate_observable(self):
+        from daimon_matrix.mailbox import MailboxChannel, tribe_group
+        from daimon_matrix.native_egress import closed_visibility
+
+        self.configure(self.mailbox())
+        fresh = replace(
+            self.runtime,
+            egress=closed_visibility(
+                clock=lambda: self.fixture.now, catalog_mode="migrate"
+            ),
+        )
+        if not any(
+            capability.client_id.endswith(":receiving-controller")
+            for capability in fresh.service.capabilities.values()
+        ):
+            self.skipTest("fixture runtime carries no receiving controller")
+        view = load_application(fresh, self.app)
+        channel = view.service.messaging.channels["tribe"]
+        self.assertIsInstance(channel, MailboxChannel)
+        self.assertIsNotNone(view.service.receiving)
+        self.assertIs(view.service.receiving.channels["tribe"], tribe_group(channel))
