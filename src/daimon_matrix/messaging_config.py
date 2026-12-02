@@ -574,6 +574,13 @@ _MAILBOX = _object(
         },
     }
 )
+# Optional: this being's mailboxes on its other hosts, for /we messages.
+_MAILBOX["properties"]["we"] = {
+    "type": "array",
+    "minItems": 0,
+    "maxItems": 64,
+    "items": _MAILBOX_ROW,
+}
 for _group_schema in (GROUP_SPECIFICATION_SCHEMA, GROUP_APPLICATION_SCHEMA):
     _group_schema["properties"]["mailbox"] = _MAILBOX
 

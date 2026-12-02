@@ -90,6 +90,9 @@ class Limits:
     mailbox_bytes: int = 256 * 1024 * 1024
     mailbox_messages: int = 100_000
     outbox_messages: int = 100_000
+    # No single sender may hold more than this share of the unconsumed mailbox,
+    # so one flooding peer cannot starve everyone else.
+    sender_share_percent: int = 25
 
 
 DEFAULT_LIMITS = Limits()
@@ -394,6 +397,16 @@ class Mailbox:
                 or used + len(payload) > self.limits.mailbox_bytes
             ):
                 raise MailboxError("mailbox_full")
+            mine, mine_used = db.execute(
+                "SELECT count(*), coalesce(sum(size), 0) FROM mail"
+                " WHERE payload IS NOT NULL AND sender_being=?",
+                (author["being_ref"],),
+            ).fetchone()
+            share = self.limits.sender_share_percent
+            if (mine + 1) * 100 > self.limits.mailbox_messages * share or (
+                mine_used + len(payload)
+            ) * 100 > self.limits.mailbox_bytes * share:
+                raise MailboxError("sender_backlog_full")
             cursor = db.execute(
                 "INSERT INTO mail (sender_being, message_id, envelope_sha256,"
                 " envelope, payload, size, receipt)"
@@ -738,21 +751,49 @@ class LaneDirectory:
 TEXT_SCHEMA = "dm.mailbox.text/v1"
 
 
+ATTACHMENT_FIELDS = {"name", "sha256", "bytes", "url"}
+
+
 def text_payload(
     text: str,
     *,
     destination: Mapping[str, Any] | None = None,
     coordination: Mapping[str, Any] | None = None,
+    attachments: list[Mapping[str, Any]] | None = None,
 ) -> bytes:
-    """Canonical message body carried as an envelope payload."""
+    """Canonical message body carried as an envelope payload.
+
+    Attachments travel by reference (name, digest, size, URL) and stay with
+    their owner until the recipient fetches and checks them.
+    """
     if not isinstance(text, str) or not text.strip() or len(text.encode()) > 16_384:
         raise MailboxError("invalid_text")
+    refs = []
+    for item in attachments or []:
+        if (
+            not isinstance(item, Mapping)
+            or set(item) != ATTACHMENT_FIELDS
+            or not isinstance(item["name"], str)
+            or not 0 < len(item["name"]) <= 255
+            or not isinstance(item["sha256"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
+            or type(item["bytes"]) is not int
+            or not 0 <= item["bytes"] <= 2**40
+            or not isinstance(item["url"], str)
+            or not item["url"].startswith(("https://", "http://"))
+            or len(item["url"]) > 2048
+        ):
+            raise MailboxError("invalid_attachment")
+        refs.append(dict(item))
+    if len(refs) > 16:
+        raise MailboxError("invalid_attachment")
     return canonical_bytes(
         {
             "schema": TEXT_SCHEMA,
             "text": text,
             "destination": None if destination is None else dict(destination),
             "coordination": None if coordination is None else dict(coordination),
+            "attachments": refs,
         }
     )
 
@@ -776,6 +817,7 @@ class MailboxChannel:
         signer: Signer,
         recipients: Callable[[Mapping[str, Any] | None], list[str]],
         policy: Mapping[str, Any],
+        we: tuple[str, ...] = (),
     ) -> None:
         self.mailbox = mailbox
         self.inbox = mailbox
@@ -786,6 +828,7 @@ class MailboxChannel:
         }
         self.signer = signer
         self.recipients = recipients
+        self.we = tuple(we)
         self._policy = hashlib.sha256(canonical_bytes(dict(policy))).hexdigest()
 
     def _policy_hash(self, now: int | None = None) -> str:
@@ -817,6 +860,7 @@ class MailboxChannel:
                         "text": body.get("text"),
                         "destination": body.get("destination"),
                         "coordination": body.get("coordination"),
+                        "attachments": body.get("attachments", []),
                         "response_context": None
                         if envelope["in_reply_to"] is None
                         else {"in_reply_to": envelope["in_reply_to"]},
@@ -857,18 +901,26 @@ class MailboxChannel:
         destination: Mapping[str, Any] | None = None,
         response_to: tuple[Any, str] | None = None,
         coordination: Mapping[str, Any] | None = None,
+        attachments: list[Mapping[str, Any]] | None = None,
         **_: Any,
     ) -> dict[str, Any]:
         if authorize is not None:
             authorize()
         if not _uuid(send_id) or not _uuid(thread_id):
             raise MailboxError("invalid_send")
-        payload = text_payload(text, destination=destination, coordination=coordination)
+        we = destination is not None and destination.get("kind") == "we"
+        payload = text_payload(
+            text,
+            destination=destination,
+            coordination=coordination,
+            attachments=attachments,
+        )
         in_reply_to = None if response_to is None else response_to[1]
-        addresses = sorted(set(self.recipients(destination)) - {self.mailbox.address})
+        targets = list(self.we) if we else self.recipients(destination)
+        addresses = sorted(set(targets) - {self.mailbox.address})
         if not addresses:
             raise MailboxError("no_recipients")
-        scope = "direct" if destination is not None else "tribe"
+        scope = "we" if we else "direct" if destination is not None else "tribe"
         for address in addresses:
             wire = seal(
                 signer=self.signer,
@@ -1118,6 +1170,7 @@ def compose_mailbox(
         signer=signer,
         recipients=recipients,
         policy={"address": address, "tribe_ref": tribe_ref, "homes": homes},
+        we=tuple(config.get("we", ())),
     )
     return MailboxHost(listen, mailbox, outbox), channel
 

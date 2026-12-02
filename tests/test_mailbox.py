@@ -29,6 +29,7 @@ from daimon_matrix.mailbox import (
     http_transport,
     seal,
     seed_signer,
+    text_payload,
     verify_binding,
 )
 
@@ -258,7 +259,12 @@ class MailboxTests(unittest.TestCase):
     def test_capacity_is_refused_visibly_before_exhaustion(self) -> None:
         self.mailbox.close()
         self.mailbox = self.open_mailbox(
-            Limits(payload_bytes=10, mailbox_bytes=12, mailbox_messages=5)
+            Limits(
+                payload_bytes=10,
+                mailbox_bytes=12,
+                mailbox_messages=5,
+                sender_share_percent=100,
+            )
         )
         self.mailbox.intake(self.wire(b"abcdefgh"), b"abcdefgh")
         with self.assertRaises(MailboxError) as refused:
@@ -272,7 +278,12 @@ class MailboxTests(unittest.TestCase):
     def test_pruned_payload_frees_space_and_still_deduplicates(self) -> None:
         self.mailbox.close()
         self.mailbox = self.open_mailbox(
-            Limits(payload_bytes=10, mailbox_bytes=10, mailbox_messages=5)
+            Limits(
+                payload_bytes=10,
+                mailbox_bytes=10,
+                mailbox_messages=5,
+                sender_share_percent=100,
+            )
         )
         first = self.wire(b"abcdefgh")
         receipt = self.mailbox.intake(first, b"abcdefgh")
@@ -326,6 +337,69 @@ class MailboxTests(unittest.TestCase):
                 verify_binding(candidate, being_key=ed25519_public(signer))
 
 
+class LifecycleTests(MailboxTests):
+    """M3: fairness, revocation, rotation, attachments."""
+
+    def test_one_sender_cannot_fill_the_mailbox(self) -> None:
+        self.mailbox.close()
+        self.mailbox = self.open_mailbox(
+            Limits(mailbox_messages=8, sender_share_percent=25)
+        )
+        for _ in range(2):
+            self.mailbox.intake(*self.pair())
+        with self.assertRaises(MailboxError) as refused:
+            self.mailbox.intake(*self.pair())
+        self.assertEqual(refused.exception.code, "sender_backlog_full")
+        self.assertEqual(self.stored(), 2)
+
+    def pair(self, payload: bytes = b"hola") -> tuple[dict[str, Any], bytes]:
+        return self.wire(payload), payload
+
+    def test_revocation_keeps_history_and_refuses_new_mail(self) -> None:
+        self.mailbox.intake(*self.pair())
+        self.directory.members.discard(ALICE)
+        with self.assertRaises(MailboxError) as refused:
+            self.mailbox.intake(*self.pair(b"otra"))
+        self.assertEqual(refused.exception.code, "sender_not_member")
+        self.assertEqual([m["payload"] for m in self.mailbox.messages()], [b"hola"])
+
+    def test_rotation_keeps_stored_mail_and_moves_to_the_new_key(self) -> None:
+        self.mailbox.intake(*self.pair())
+        old = self.directory.author_seed
+        self.directory.author_seed = generate_ed25519_seed()
+        stale = seal(
+            signer=seed_signer(old),
+            sender="alice@host-a",
+            recipient="bob@host-b",
+            author=ALICE_BODY,
+            payload=b"vieja",
+        )
+        with self.assertRaises(MailboxError) as refused:
+            self.mailbox.intake(stale, b"vieja")
+        self.assertEqual(refused.exception.code, "bad_signature")
+        self.mailbox.intake(*self.pair(b"nueva"))
+        self.assertEqual(
+            [m["payload"] for m in self.mailbox.messages()], [b"hola", b"nueva"]
+        )
+
+    def test_attachments_travel_by_reference(self) -> None:
+        ref = {
+            "name": "plan.pdf",
+            "sha256": "a" * 64,
+            "bytes": 1024,
+            "url": "https://example.org/plan.pdf",
+        }
+        payload = text_payload("ver adjunto", attachments=[ref])
+        self.assertIn(b"plan.pdf", payload)
+        for bad in (
+            {**ref, "sha256": "x"},
+            {**ref, "url": "file:///etc"},
+            {"name": "x"},
+        ):
+            with self.assertRaises(MailboxError):
+                text_payload("x", attachments=[bad])
+
+
 class RelayTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -336,7 +410,12 @@ class RelayTests(unittest.TestCase):
             address="bob@host-b",
             signer=seed_signer(self.directory.mailbox_seed),
             directory=self.directory,
-            limits=Limits(payload_bytes=64, mailbox_bytes=64, mailbox_messages=8),
+            limits=Limits(
+                payload_bytes=64,
+                mailbox_bytes=64,
+                mailbox_messages=8,
+                sender_share_percent=100,
+            ),
         )
         self.server = IntakeServer(("127.0.0.1", 0), {"bob@host-b": self.mailbox})
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -606,6 +685,23 @@ class ChannelTests(unittest.TestCase):
         )
         self.assertEqual(again["state"], "entregado")
         self.assertEqual(len(bob.page(after=0, limit=10)), 1)
+
+    def test_we_messages_go_to_the_beings_other_mailboxes(self) -> None:
+        bob = self.channels["bob@host-b"]
+        bob.we = ("alice@host-a",)  # stand-in for another host of the same being
+        sent = bob.send(
+            client_id="c",
+            send_id=str(uuid.uuid4()),
+            thread_id=str(uuid.uuid4()),
+            text="al día",
+            destination={"kind": "we"},
+        )
+        self.assertEqual(
+            [leg["recipient"] for leg in sent["recipients"]], ["alice@host-a"]
+        )
+        [row] = self.channels["alice@host-a"].page(after=0, limit=10)
+        self.assertEqual(row["message"]["scope"], "we")
+        self.assertEqual(row["message"]["payload"]["body"]["attachments"], [])
 
 
 class ComposeTests(unittest.TestCase):
