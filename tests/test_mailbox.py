@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""#585 mailbox and outbox: no false delivery, no lost acknowledged mail."""
+
+from __future__ import annotations
+
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+from daimon_core.canonical import b64url
+from daimon_core.identity import ed25519_public, generate_ed25519_seed
+from daimon_matrix.mailbox import (
+    DEFAULT_LIMITS,
+    Limits,
+    Mailbox,
+    MailboxError,
+    Outbox,
+    bind_address,
+    seal,
+    verify_binding,
+)
+
+ALICE = "dm:being:v1:" + b64url(b"a" * 32)
+BOB = "dm:being:v1:" + b64url(b"b" * 32)
+ALICE_BODY = {"being_ref": ALICE, "embodiment_id": "embodiment:alice-claude"}
+
+
+class Directory:
+    def __init__(self) -> None:
+        self.author_seed = generate_ed25519_seed()
+        self.mailbox_seed = generate_ed25519_seed()
+        self.members = {ALICE, BOB}
+        self.addresses = {"alice@host-a": ALICE, "bob@host-b": BOB}
+
+    def address_being(self, address: str) -> str | None:
+        return self.addresses.get(address)
+
+    def mailbox_key(self, address: str) -> bytes | None:
+        return ed25519_public(self.mailbox_seed) if address == "bob@host-b" else None
+
+    def author_key(self, being_ref: str, embodiment_id: str) -> bytes | None:
+        if (being_ref, embodiment_id) == (ALICE, ALICE_BODY["embodiment_id"]):
+            return ed25519_public(self.author_seed)
+        return None
+
+    def is_member(self, being_ref: str) -> bool:
+        return being_ref in self.members
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class MailboxTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.directory = Directory()
+        self.clock = Clock()
+        self.mailbox = self.open_mailbox()
+        self.calls: list[str] = []
+        self.network = "up"
+        self.outbox = self.open_outbox()
+
+    def tearDown(self) -> None:
+        self.mailbox.close()
+        self.outbox.close()
+        self.tmp.cleanup()
+
+    def open_mailbox(self, limits: Limits = DEFAULT_LIMITS) -> Mailbox:
+        return Mailbox(
+            self.root / "bob.sqlite",
+            address="bob@host-b",
+            seed=self.directory.mailbox_seed,
+            directory=self.directory,
+            limits=limits,
+        )
+
+    def open_outbox(self) -> Outbox:
+        return Outbox(
+            self.root / "alice-outbox.sqlite",
+            sender="alice@host-a",
+            directory=self.directory,
+            transport=self.transport,
+            clock=self.clock,
+        )
+
+    def transport(self, recipient: str, wire: Any, payload: bytes) -> Any:
+        self.calls.append(recipient)
+        if self.network == "partition":
+            raise ConnectionError("unreachable")
+        receipt = self.mailbox.intake(wire, payload)
+        if self.network == "lose_ack":
+            raise TimeoutError("response lost")
+        return receipt
+
+    def wire(self, payload: bytes = b"hola", **kwargs: Any) -> dict[str, Any]:
+        return seal(
+            seed=self.directory.author_seed,
+            sender="alice@host-a",
+            recipient="bob@host-b",
+            author=ALICE_BODY,
+            payload=payload,
+            **kwargs,
+        )
+
+    def stored(self) -> int:
+        return len(self.mailbox.messages())
+
+    def test_send_is_committed_then_delivered_with_a_verified_signed_receipt(
+        self,
+    ) -> None:
+        wire = self.wire()
+        self.assertEqual(self.outbox.send(wire, b"hola")["state"], "enviado")
+        [result] = self.outbox.deliver_due()
+        self.assertEqual(result["state"], "entregado")
+        status = self.outbox.status(wire["envelope"]["message_id"])
+        self.assertEqual(status["state"], "entregado")
+        self.assertEqual(status["receipt"]["receipt"]["mailbox_seq"], 1)
+        [mail] = self.mailbox.messages()
+        self.assertEqual(mail["payload"], b"hola")
+        self.assertEqual(mail["envelope"]["author"]["being_ref"], ALICE)
+        self.assertEqual(self.outbox.deliver_due(), [])
+
+    def test_lost_ack_retries_the_identical_envelope_and_gets_the_same_receipt(
+        self,
+    ) -> None:
+        wire = self.wire()
+        self.outbox.send(wire, b"hola")
+        self.network = "lose_ack"
+        [first] = self.outbox.deliver_due()
+        self.assertTrue(first["retrying"])
+        self.assertEqual(self.stored(), 1)
+        self.network = "up"
+        self.assertEqual(self.outbox.deliver_due(), [])  # backing off
+        self.clock.now += 3
+        [second] = self.outbox.deliver_due()
+        self.assertEqual(second["state"], "entregado")
+        self.assertEqual(second["receipt"]["receipt"]["mailbox_seq"], 1)
+        self.assertEqual(self.stored(), 1)
+
+    def test_partition_keeps_the_message_and_backs_off_without_dropping_it(
+        self,
+    ) -> None:
+        wire = self.wire()
+        self.outbox.send(wire, b"hola")
+        self.network = "partition"
+        for _ in range(5):
+            self.outbox.deliver_due()
+            self.clock.now += 4000
+        status = self.outbox.status(wire["envelope"]["message_id"])
+        self.assertEqual(
+            (status["state"], status["attempts"], status["last_error"]),
+            ("enviado", 5, "ConnectionError"),
+        )
+        self.network = "up"
+        self.outbox.deliver_due()
+        self.assertEqual(
+            self.outbox.status(wire["envelope"]["message_id"])["state"], "entregado"
+        )
+
+    def test_sender_restart_after_commit_still_delivers(self) -> None:
+        wire = self.wire()
+        self.outbox.send(wire, b"hola")
+        self.outbox.close()
+        self.outbox = self.open_outbox()  # process crashed after the outbox commit
+        [result] = self.outbox.deliver_due()
+        self.assertEqual(result["state"], "entregado")
+
+    def test_duplicate_send_and_intake_are_idempotent(self) -> None:
+        wire = self.wire()
+        self.assertEqual(
+            self.outbox.send(wire, b"hola"), self.outbox.send(wire, b"hola")
+        )
+        first = self.mailbox.intake(wire, b"hola")
+        self.assertEqual(self.mailbox.intake(wire, b"hola"), first)
+        self.assertEqual(self.stored(), 1)
+
+    def test_same_id_with_different_content_is_refused_everywhere(self) -> None:
+        wire = self.wire()
+        other = self.wire(b"otra", message_id=wire["envelope"]["message_id"])
+        self.outbox.send(wire, b"hola")
+        self.mailbox.intake(wire, b"hola")
+        for operation in (
+            lambda: self.outbox.send(other, b"otra"),
+            lambda: self.mailbox.intake(other, b"otra"),
+        ):
+            with self.assertRaises(MailboxError) as refused:
+                operation()
+            self.assertEqual(refused.exception.code, "conflicting_message")
+        self.assertEqual(self.mailbox.messages()[0]["payload"], b"hola")
+
+    def test_intake_verifies_author_membership_address_and_payload(self) -> None:
+        wire = self.wire()
+        cases = {
+            "bad_signature": (dict(wire, signature=b64url(b"x" * 64)), b"hola"),
+            "payload_mismatch": (wire, b"HOLA"),
+        }
+        for code, (candidate, payload) in cases.items():
+            with self.assertRaises(MailboxError) as refused:
+                self.mailbox.intake(candidate, payload)
+            self.assertEqual(refused.exception.code, code)
+        self.directory.members.discard(ALICE)
+        with self.assertRaises(MailboxError) as refused:
+            self.mailbox.intake(wire, b"hola")
+        self.assertEqual(refused.exception.code, "sender_not_member")
+        self.directory.members.add(ALICE)
+        self.directory.addresses["alice@host-a"] = BOB
+        with self.assertRaises(MailboxError) as refused:
+            self.mailbox.intake(wire, b"hola")
+        self.assertEqual(refused.exception.code, "unknown_sender_address")
+        misaddressed = seal(
+            seed=self.directory.author_seed,
+            sender="alice@host-a",
+            recipient="carol@host-a",
+            author=ALICE_BODY,
+            payload=b"hola",
+        )
+        with self.assertRaises(MailboxError) as refused:
+            self.mailbox.intake(misaddressed, b"hola")
+        self.assertEqual(refused.exception.code, "wrong_mailbox")
+        self.assertEqual(self.stored(), 0)
+
+    def test_full_disk_during_intake_stores_nothing_and_issues_no_receipt(self) -> None:
+        wire = self.wire(b"x" * 200_000)
+        self.outbox.send(wire, b"x" * 200_000)
+        db: sqlite3.Connection = self.mailbox._store.db
+        (pages,) = db.execute("PRAGMA page_count").fetchone()
+        db.execute(f"PRAGMA max_page_count={pages + 2}")
+        [failed] = self.outbox.deliver_due()
+        self.assertTrue(failed["retrying"])
+        self.assertEqual(
+            self.outbox.status(wire["envelope"]["message_id"])["state"], "enviado"
+        )
+        self.assertEqual(self.stored(), 0)
+        db.execute("PRAGMA max_page_count=1073741823")
+        self.clock.now += 3
+        [delivered] = self.outbox.deliver_due()
+        self.assertEqual(delivered["state"], "entregado")
+        self.assertEqual(self.stored(), 1)
+
+    def test_capacity_is_refused_visibly_before_exhaustion(self) -> None:
+        self.mailbox.close()
+        self.mailbox = self.open_mailbox(
+            Limits(payload_bytes=10, mailbox_bytes=12, mailbox_messages=5)
+        )
+        self.mailbox.intake(self.wire(b"abcdefgh"), b"abcdefgh")
+        with self.assertRaises(MailboxError) as refused:
+            self.mailbox.intake(self.wire(b"ijklmn"), b"ijklmn")
+        self.assertEqual(refused.exception.code, "mailbox_full")
+        with self.assertRaises(MailboxError) as refused:
+            self.mailbox.intake(self.wire(b"x" * 11), b"x" * 11)
+        self.assertEqual(refused.exception.code, "payload_too_large")
+        self.assertEqual(self.stored(), 1)
+
+    def test_pruned_payload_frees_space_and_still_deduplicates(self) -> None:
+        self.mailbox.close()
+        self.mailbox = self.open_mailbox(
+            Limits(payload_bytes=10, mailbox_bytes=10, mailbox_messages=5)
+        )
+        first = self.wire(b"abcdefgh")
+        receipt = self.mailbox.intake(first, b"abcdefgh")
+        self.assertTrue(
+            self.mailbox.prune_payload(ALICE, first["envelope"]["message_id"])
+        )
+        self.assertEqual(self.mailbox.intake(first, b"abcdefgh"), receipt)
+        self.mailbox.intake(self.wire(b"ijklmnop"), b"ijklmnop")
+        self.assertEqual(
+            [m["payload"] for m in self.mailbox.messages()], [None, b"ijklmnop"]
+        )
+
+    def test_a_receipt_not_signed_by_the_recipient_mailbox_is_not_delivery(
+        self,
+    ) -> None:
+        wire = self.wire()
+        self.outbox.send(wire, b"hola")
+        self.directory.mailbox_seed, real = (
+            generate_ed25519_seed(),
+            self.directory.mailbox_seed,
+        )
+        self.mailbox._seed = real
+        [result] = self.outbox.deliver_due()
+        self.assertEqual(result["error"], "receipt_unverified")
+        self.assertEqual(
+            self.outbox.status(wire["envelope"]["message_id"])["state"], "enviado"
+        )
+
+    def test_address_binding_is_the_beings_signed_statement(self) -> None:
+        being_seed = generate_ed25519_seed()
+        key = ed25519_public(self.directory.mailbox_seed)
+        binding = bind_address(
+            seed=being_seed, address="bob@host-b", being_ref=BOB, mailbox_key=key
+        )
+        self.assertEqual(
+            verify_binding(binding, being_key=ed25519_public(being_seed)),
+            {"address": "bob@host-b", "being_ref": BOB, "mailbox_key": key},
+        )
+        forged = {
+            "binding": dict(binding["binding"], address="bob@host-a"),
+            "signature": binding["signature"],
+        }
+        for candidate, signer in (
+            (forged, being_seed),
+            (binding, generate_ed25519_seed()),
+        ):
+            with self.assertRaises(MailboxError):
+                verify_binding(candidate, being_key=ed25519_public(signer))
+
+
+if __name__ == "__main__":
+    unittest.main()

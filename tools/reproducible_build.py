@@ -82,6 +82,7 @@ BUILD_INPUTS: Final = (
     Path("src/daimon_matrix/ledger.py"),
     Path("src/daimon_matrix/local_api.py"),
     Path("src/daimon_matrix/local_we.py"),
+    Path("src/daimon_matrix/mailbox.py"),
     Path("src/daimon_matrix/mandatory_echo.py"),
     Path("src/daimon_matrix/mcp_server.py"),
     Path("src/daimon_matrix/messaging.py"),
