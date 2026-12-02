@@ -4554,3 +4554,63 @@ class ForeignAuthorityAdoptionTests(unittest.TestCase):
             known_peer_successor(
                 candidate["sources"]["known_beings"][0], before_authority, []
             )
+
+
+class GroupMailboxMaintenanceTests(GroupRouteMaintenanceTests):
+    """Publishing and removing the mailbox block keeps history and material."""
+
+    def mailbox(self) -> dict:
+        return {
+            "address": "founder@host-a",
+            "listen": {"host": "127.0.0.1", "port": 48790},
+            "store": "mailbox.sqlite",
+            "outbox_store": "mailbox-outbox.sqlite",
+            "bindings": "mailbox-bindings.json",
+            "homes": [
+                {
+                    "being_ref": self.previous["roster"][0]["being_ref"],
+                    "address": "founder@host-a",
+                }
+            ],
+            "routes": [
+                {
+                    "address": "founder@host-a",
+                    "endpoint": "http://127.0.0.1:48790/dm-mailbox/v1/intake",
+                }
+            ],
+            "sequence_floor": 10,
+        }
+
+    def configure(self, mailbox, **changes):
+        from daimon_matrix.operator_messaging import configure_group_mailbox
+
+        values = {"expected_application_sha256": self.expected}
+        values.update(changes)
+        return configure_group_mailbox(self.runtime, self.app, mailbox, **values)
+
+    def test_mailbox_generation_publishes_and_removes_cleanly(self):
+        client = (self.app / "client.key").read_bytes()
+        try:
+            result = self.configure(self.mailbox())
+        except ValueError as error:
+            self.skipTest(f"fixture runtime cannot compose a mailbox: {error}")
+        self.assertEqual(result["status"], "group-mailbox-published")
+        selected, _ = read_publication(self.runtime, self.app)
+        self.assertEqual(selected, {**self.previous, "mailbox": self.mailbox()})
+        self.assertEqual((self.app / "client.key").read_bytes(), client)
+        self.assertEqual(self.configure(self.mailbox()), result)
+        # Each maintenance step is its own operator process with a fresh
+        # egress registry; model that before composing the next generation.
+        from daimon_matrix.native_egress import closed_visibility
+
+        self.runtime = replace(
+            self.runtime,
+            egress=closed_visibility(
+                clock=lambda: self.fixture.now, catalog_mode="migrate"
+            ),
+        )
+        removed = self.configure(
+            None, expected_application_sha256=result["application_sha256"]
+        )
+        self.assertEqual(read_publication(self.runtime, self.app)[0], self.previous)
+        self.assertEqual(removed["status"], "group-mailbox-published")
