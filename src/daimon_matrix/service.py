@@ -1342,6 +1342,8 @@ class HostedWeave:
         )
 
     def _reader_selection(self, params: Any, *, request_hash: str) -> dict[str, Any]:
+        from .mailbox import tribe_group
+
         for binding in self.loaded_stores.values():
             binding.verify()
         context = self.receiving
@@ -1355,11 +1357,13 @@ class HostedWeave:
         if group is None or self.messaging is None:
             raise ServiceError("reader_controller_binding_invalid")
         if (
-            self.messaging.channels.get(params["channel_id"]) is not group
-            or self.messaging.deliveries.get(params["channel_id"]) is not group
+            tribe_group(self.messaging.channels.get(params["channel_id"])) is not group
+            or tribe_group(self.messaging.deliveries.get(params["channel_id"]))
+            is not group
             or not group.controlled_readers
         ):
             raise ServiceError("reader_controller_binding_invalid")
+        assert isinstance(group, GroupMessaging)
         try:
             group.validate(self)
             command = dict(params)
@@ -2840,11 +2844,15 @@ class HostedWeave:
                 result["loaded_application"] = application
             if self.receiving is not None:
                 try:
+                    from .mailbox import tribe_group
+
                     for channel_id, group in self.receiving.channels.items():
                         if (
                             self.messaging is None
-                            or self.messaging.channels.get(channel_id) is not group
-                            or self.messaging.deliveries.get(channel_id) is not group
+                            or tribe_group(self.messaging.channels.get(channel_id))
+                            is not group
+                            or tribe_group(self.messaging.deliveries.get(channel_id))
+                            is not group
                             or not group.controlled_readers
                         ):
                             raise ServiceError("reader_controller_binding_invalid")
