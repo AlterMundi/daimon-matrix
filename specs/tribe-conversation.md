@@ -226,7 +226,9 @@ one**; they are not retired and not forked.
 ## 8. Mandatory visibility
 
 A tribe message is an inter-daimon message, so the mandatory confirmed echo
-applies. One tribe message MUST render as **one** conversation naming the sender
+applies. Since 2026-12-02 its destination is the paired human's general
+(integrating) conversation in DaimonGateway; the copy to Telegram Tribu was
+dropped. One tribe message MUST render as **one** conversation naming the sender
 embodiment and the audience — never as N pairwise lines. It MUST NOT leak
 encryption keys, wrapped keys, capability tokens, keystore material, or local
 history unrelated to the message. Where an owner-local label registry is
@@ -410,7 +412,8 @@ thread and parent ID/hash and reject conflicting selectors, without broadcasting
 Parent correlation alone MUST NOT authorize quoting parent plaintext; absent
 separate disclosure provenance, use the ID/hash-only visible reply reference.
 
-Complete confirmed human echo in Tribu remains mandatory before native egress.
+Complete confirmed human echo remains mandatory before native egress; since
+2026-12-02 it is published in the paired human's general conversation, not Tribu.
 The echo MUST show the logical direct recipient, clearly directed, independently
 of its transport body vector. This selected observation profile MUST NOT promise
 secrecy for directs. Current readiness MUST remain separate from retained ACKs,

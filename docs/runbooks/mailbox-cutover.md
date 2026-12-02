@@ -8,6 +8,14 @@ authority views until every peer has a mailbox (migration dual-stack).
 
 First done on 2026-12-02 for one being's general-conversation body.
 
+## Addresses (2026-12-02)
+
+Seven beings have mailbox homes, each addressed as `being@host`; the concrete
+address list stays in the owner-held deployment records, not this public file.
+Intake is `/dm-mailbox/v1/intake`; peers resolve addresses through
+`GET /dm-mailbox/v1/bindings`. Members without a mailbox home (currently Emma)
+are still reached through the membership group channel `tribe`.
+
 ## Leaves untouched
 
 Identities, keys, credentials, membership, authorship, stored history, the
@@ -44,8 +52,9 @@ With the unit stopped and the runtime writer held:
    (`SELECT seq FROM sqlite_sequence WHERE name='tribe_records'`).
 2. Mailbox block: `address`, `listen` (the host's overlay address and a free
    port), stores, `bindings`, `homes`, `routes`, `sequence_floor` and
-   `echo` (socket, surface and audience from the tribe visibility
-   installation, so the echo keeps today's destination).
+   `echo` (socket, surface and audience of the paired human's general
+   (integrating) conversation in DaimonGateway; since 2026-12-02 the echo goes
+   only there, no longer to Telegram Tribu).
 3. `operator_messaging.configure_group_mailbox(...)` with the expected
    application digest and the visibility installation, then cluster
    `onboarding_peer.republish_group_selection(...)` with a new operation id.
@@ -55,6 +64,18 @@ With the unit stopped and the runtime writer held:
    /dm-mailbox/v1/bindings` returns the host's signed binding; Gateway's next
    messaging check succeeds with its cursor unchanged; cluster
    `--owner-status` observes the tribe reader gate.
+
+## Peer authority adoption
+
+When a sender's signed manifest advances (for example, new sibling bodies),
+every receiver must adopt it or it refuses that sender's mail
+(`intake_failure_unknown`, observed 2026-12-01/02). Adopt with
+`operator_messaging adopt-peer` plus `republish` for a direct peer, or cluster
+`onboarding_peer` republish with `peer_history` for a group-only peer. Then
+re-select the reader gates (owner `runtime.reader-selection` revoke and select,
+reusing the gate's `operation_id`); an unselected gate blocks sends with
+`tribe_reader_unconfirmed`. See
+[receiver-compatible authority updates](receiver-compatible-authority-updates.md).
 
 ## Rollback
 

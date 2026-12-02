@@ -87,6 +87,10 @@ If the selected backend cannot serve their exact destination, Matrix does not
 reserve an attempt or send their bytes through the replacement. Existing
 authenticated proofs keep their original meaning.
 
+Note (2026-12-02): the echo destination is now the paired human's general
+conversation in DaimonGateway; Telegram Tribu no longer receives a copy. The
+Telegram qualification above applies to installations that still record it.
+
 ## Recoverable first communication schema
 
 A first group application requires the current communication schema. Prepare it
