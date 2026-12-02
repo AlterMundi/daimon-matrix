@@ -1941,6 +1941,7 @@ def _compose_group(
             tribe_ref=application["tribe"]["policy"]["tribe_ref"],
             sign=runtime.peer_context.custody.sign,
             clock=service.clock,
+            legacy=group,
         )
         controllers = []
     messaging = MessagingServiceContext(

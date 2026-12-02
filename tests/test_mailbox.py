@@ -286,6 +286,12 @@ class MailboxTests(unittest.TestCase):
         receipt = self.mailbox.intake(*[self.wire(), b"hola"])
         self.assertEqual(receipt["receipt"]["mailbox_seq"], 19052)
         self.assertEqual(self.mailbox.messages(after=19051)[0]["seq"], 19052)
+        self.assertEqual(self.mailbox.legacy_after(), 19051)
+        old = {"event_id": str(uuid.uuid4()), "being_ref": ALICE}
+        self.assertFalse(self.mailbox.import_legacy(old, 19000))  # read before cutover
+        self.assertTrue(
+            self.mailbox.import_legacy(dict(old, event_id=str(uuid.uuid4())), 19060)
+        )
 
     def test_pruned_payload_frees_space_and_still_deduplicates(self) -> None:
         self.mailbox.close()
@@ -739,6 +745,57 @@ class ChannelTests(unittest.TestCase):
         [row] = self.channels["alice@host-a"].page(after=0, limit=10)
         self.assertEqual(row["message"]["scope"], "we")
         self.assertEqual(row["message"]["payload"]["body"]["attachments"], [])
+
+    def test_migration_keeps_the_old_channel_readable_and_reachable(self) -> None:
+        class Legacy:
+            def __init__(self) -> None:
+                self.rows = [
+                    {
+                        "inbox_sequence": 7,
+                        "message": {
+                            "event_id": str(uuid.uuid4()),
+                            "being_ref": BOB,
+                            "text": "viejo",
+                        },
+                    },
+                    {
+                        "inbox_sequence": 9,
+                        "message": {
+                            "event_id": str(uuid.uuid4()),
+                            "being_ref": BOB,
+                            "text": "viejo2",
+                        },
+                    },
+                ]
+                self.sent: list[dict[str, Any]] = []
+
+            def page(self, *, after: int, limit: int) -> list[dict[str, Any]]:
+                return [row for row in self.rows if row["inbox_sequence"] > after][
+                    :limit
+                ]
+
+            def send(self, **kwargs: Any) -> dict[str, Any]:
+                self.sent.append(kwargs)
+                return {"state": "submitted"}
+
+        legacy = Legacy()
+        alice = self.channels["alice@host-a"]
+        alice.legacy = legacy
+        alice.legacy_targets = lambda destination: ["dm:being:v1:" + "C" * 43]
+        rows = alice.page(after=0, limit=10)
+        self.assertEqual([row["message"]["text"] for row in rows], ["viejo", "viejo2"])
+        self.assertEqual(alice.page(after=0, limit=10), rows)  # imported once
+        self.assertEqual(alice.message(rows[0]["message"]["event_id"])["text"], "viejo")
+        sent = alice.send(
+            client_id="c",
+            send_id=str(uuid.uuid4()),
+            thread_id=str(uuid.uuid4()),
+            text="a todos",
+        )
+        states = {leg["recipient"]: leg["state"] for leg in sent["recipients"]}
+        self.assertEqual(states["bob@host-b"], "entregado")
+        self.assertEqual(states["dm:being:v1:" + "C" * 43], "legacy_submitted")
+        self.assertEqual(legacy.sent[0]["destination"]["kind"], "being")
 
 
 class ComposeTests(unittest.TestCase):

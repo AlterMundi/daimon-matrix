@@ -325,6 +325,7 @@ CREATE TABLE IF NOT EXISTS mail (
   receipt BLOB NOT NULL,
   UNIQUE (sender_being, message_id)
 );
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 """
 
 
@@ -357,6 +358,13 @@ class Mailbox:
                     db.execute("DELETE FROM sqlite_sequence WHERE name='mail'")
                     db.execute(
                         "INSERT INTO sqlite_sequence (name, seq) VALUES ('mail', ?)",
+                        (int(sequence_floor),),
+                    )
+                    # History already read on the replaced channel stays there;
+                    # only messages it admits after the cutover are imported.
+                    db.execute(
+                        "INSERT OR IGNORE INTO meta (key, value)"
+                        " VALUES ('legacy_after', ?)",
                         (int(sequence_floor),),
                     )
 
@@ -464,6 +472,38 @@ class Mailbox:
             {"seq": seq, **_decode(envelope), "payload": payload}
             for seq, envelope, payload in rows
         ]
+
+    def import_legacy(self, message: Mapping[str, Any], legacy_sequence: int) -> bool:
+        """Keep a message admitted by the replaced channel, with its original id.
+
+        Peers not yet on mailboxes still reach the old intake; their messages
+        stay readable here in arrival order. The legacy cursor advances in the
+        same transaction, so a crash never imports a message twice.
+        """
+        sender, message_id = message.get("being_ref"), message.get("event_id")
+        if not isinstance(sender, str) or not isinstance(message_id, str):
+            raise MailboxError("invalid_legacy_message")
+        encoded = canonical_bytes({"legacy": dict(message)})
+        with self._store.transaction() as db:
+            (cursor,) = db.execute(
+                "SELECT coalesce(max(value), 0) FROM meta WHERE key='legacy_after'"
+            ).fetchone()
+            if legacy_sequence <= cursor:
+                return False
+            inserted = db.execute(
+                "INSERT OR IGNORE INTO mail (sender_being, message_id, envelope_sha256,"
+                " envelope, payload, size, receipt) VALUES (?, ?, ?, ?, NULL, 0, x'')",
+                (sender, message_id, _sha256(encoded), encoded),
+            ).rowcount
+            db.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('legacy_after', ?)",
+                (legacy_sequence,),
+            )
+        return inserted == 1
+
+    def legacy_after(self) -> int:
+        rows = self._store.read("SELECT value FROM meta WHERE key='legacy_after'")
+        return int(rows[0][0]) if rows else 0
 
     def find(self, message_id: str) -> dict[str, Any] | None:
         rows = self._store.read(
@@ -865,6 +905,8 @@ class MailboxChannel:
         recipients: Callable[[Mapping[str, Any] | None], list[str]],
         policy: Mapping[str, Any],
         we: tuple[str, ...] = (),
+        legacy: Any = None,
+        legacy_targets: Callable[[Mapping[str, Any] | None], list[str]] | None = None,
     ) -> None:
         self.mailbox = mailbox
         self.inbox = mailbox
@@ -876,13 +918,29 @@ class MailboxChannel:
         self.signer = signer
         self.recipients = recipients
         self.we = tuple(we)
+        # The replaced reader-gated channel, during migration: its admitted
+        # inbox is imported here and peers without a mailbox are sent to it.
+        self.legacy = legacy
+        self.legacy_targets = legacy_targets or (lambda destination: [])
         self._policy = hashlib.sha256(canonical_bytes(dict(policy))).hexdigest()
 
     def _policy_hash(self, now: int | None = None) -> str:
         return self._policy
 
+    def sync_legacy(self, *, limit: int = 100) -> int:
+        """Import the replaced channel's newly admitted messages."""
+        if self.legacy is None:
+            return 0
+        imported = 0
+        for row in self.legacy.page(after=self.mailbox.legacy_after(), limit=limit):
+            if self.mailbox.import_legacy(row["message"], int(row["inbox_sequence"])):
+                imported += 1
+        return imported
+
     @staticmethod
     def _row(mail: Mapping[str, Any]) -> dict[str, Any]:
+        if "legacy" in mail:
+            return {"inbox_sequence": mail["seq"], "message": dict(mail["legacy"])}
         envelope = mail["envelope"]
         try:
             body = json.loads(mail["payload"]) if mail["payload"] is not None else {}
@@ -921,6 +979,8 @@ class MailboxChannel:
     def page(
         self, *, after: int, limit: int, thread_id: str | None = None
     ) -> list[dict[str, Any]]:
+        with contextlib.suppress(Exception):
+            self.sync_legacy()
         rows = []
         for mail in self.mailbox.messages(after=after, limit=limit):
             row = self._row(mail)
@@ -965,7 +1025,10 @@ class MailboxChannel:
         in_reply_to = None if response_to is None else response_to[1]
         targets = list(self.we) if we else self.recipients(destination)
         addresses = sorted(set(targets) - {self.mailbox.address})
-        if not addresses:
+        legacy_beings = (
+            [] if we or self.legacy is None else self.legacy_targets(destination)
+        )
+        if not addresses and not legacy_beings:
             raise MailboxError("no_recipients")
         scope = "we" if we else "direct" if destination is not None else "tribe"
         for address in addresses:
@@ -982,6 +1045,29 @@ class MailboxChannel:
             )
             self.outbox.send(wire, payload)
         self.outbox.deliver_due()
+        legacy_legs = []
+        for being_ref in sorted(set(legacy_beings)):
+            # Peers not yet on mailboxes get a direct send on the replaced
+            # channel, one per being, with an id derived from this send.
+            try:
+                result = self.legacy.send(
+                    client_id=client_id,
+                    send_id=str(uuid.uuid5(uuid.UUID(send_id), being_ref)),
+                    thread_id=thread_id,
+                    text=text,
+                    authorize=authorize,
+                    destination={"kind": "being", "being_ref": being_ref},
+                )
+                state = "legacy_" + str(result.get("state", "submitted"))
+            except Exception:
+                state = "legacy_failed"
+            legacy_legs.append({"recipient": being_ref, "state": state})
+        if legacy_legs:
+            report = self.inspect(
+                client_id=client_id, send_id=send_id, addresses=addresses
+            )
+            report["recipients"] += legacy_legs
+            return report
         return self.inspect(client_id=client_id, send_id=send_id, addresses=addresses)
 
     def inspect(
@@ -1193,6 +1279,7 @@ def compose_mailbox(
     tribe_ref: str,
     sign: Callable[[str, bytes], bytes],
     clock: Callable[[], int],
+    legacy: Any = None,
 ) -> tuple[MailboxHost, MailboxChannel]:
     """Build this host's mailbox channel from its owner configuration.
 
@@ -1243,6 +1330,22 @@ def compose_mailbox(
         transport=http_transport(routes.get),
     )
 
+    def legacy_targets(destination: Mapping[str, Any] | None) -> list[str]:
+        if destination is not None:
+            being = destination.get("being_ref", "")
+            return [] if being in homes or not directory.is_member(being) else [being]
+        try:
+            members = lane.snapshot(tribe_ref, clock()).value["members"]
+        except Exception:
+            return []
+        return [
+            row["principal_id"]
+            for row in members
+            if row.get("state") == "active"
+            and row["principal_id"] not in homes
+            and row["principal_id"] != being_ref
+        ]
+
     def recipients(destination: Mapping[str, Any] | None) -> list[str]:
         if destination is not None:
             home = homes.get(destination.get("being_ref", ""))
@@ -1257,6 +1360,8 @@ def compose_mailbox(
         recipients=recipients,
         policy={"address": address, "tribe_ref": tribe_ref, "homes": homes},
         we=tuple(config.get("we", ())),
+        legacy=legacy,
+        legacy_targets=legacy_targets,
     )
     peers = sorted({url for other, url in routes.items() if other != address})
     return MailboxHost(
