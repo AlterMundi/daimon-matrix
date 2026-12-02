@@ -586,7 +586,7 @@ _MAILBOX["properties"]["echo"] = {
     "properties": {
         "socket": {"type": "string", "minLength": 1, "maxLength": 107},
         "surface_ref": {"type": "string", "minLength": 1, "maxLength": 512},
-        "audience": {"type": "object"},
+        "audience": {},
     },
     "required": ["socket", "surface_ref", "audience"],
     "additionalProperties": False,
