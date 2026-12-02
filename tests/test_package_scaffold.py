@@ -159,7 +159,7 @@ class ArtifactBoundaryTests(unittest.TestCase):
             path.relative_to(ROOT).as_posix()
             for path in (ROOT / "src/daimon_matrix").rglob("*.py")
         }
-        self.assertEqual(len(modules), 90)
+        self.assertEqual(len(modules), 91)
         self.assertIn("src/daimon_matrix/operator_runtime_upgrade.py", modules)
         self.assertTrue(
             {
@@ -344,6 +344,7 @@ class ArtifactBoundaryTests(unittest.TestCase):
                 "src/daimon_matrix/ledger.py",
                 "src/daimon_matrix/local_api.py",
                 "src/daimon_matrix/local_we.py",
+                "src/daimon_matrix/mailbox.py",
                 "src/daimon_matrix/mandatory_echo.py",
                 "src/daimon_matrix/mcp_server.py",
                 "src/daimon_matrix/messaging.py",
@@ -444,6 +445,7 @@ class ArtifactBoundaryTests(unittest.TestCase):
                 "daimon_matrix/ledger.py",
                 "daimon_matrix/local_api.py",
                 "daimon_matrix/local_we.py",
+                "daimon_matrix/mailbox.py",
                 "daimon_matrix/mandatory_echo.py",
                 "daimon_matrix/mcp_server.py",
                 "daimon_matrix/messaging.py",

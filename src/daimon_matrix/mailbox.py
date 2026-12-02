@@ -1,0 +1,1509 @@
+"""Per-daimon, per-host mailboxes: signed envelopes, durable intake, outbox.
+
+A daimon is addressed as `daimon@host`. Each address has one durable
+mailbox on its host. Senders keep an outbox that persists a message before
+acknowledging the send and retries the identical signed envelope until the
+recipient mailbox returns a signed delivery receipt. The recipient verifies
+authorship and current membership on intake and deduplicates by
+(sender being, message id) before any effect, so a lost acknowledgement or a
+retry never yields a second copy, and the same id with different content is
+refused.
+
+Receipts:
+  enviado    the sender's outbox committed the message (local);
+  entregado  the recipient mailbox committed it (signed by the mailbox key).
+Later states (tomado, respondido) belong to the host integrator.
+
+Peer content is data. Nothing here interprets payloads or grants authority.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import http.client
+import json
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Protocol
+from urllib.parse import urlsplit
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
+
+from .canonical import b64url, canonical_bytes, domain_bytes, unb64url
+
+ENVELOPE_SCHEMA = "dm.mailbox.envelope/v1"
+RECEIPT_SCHEMA = "dm.mailbox.receipt/v1"
+BINDING_SCHEMA = "dm.mailbox.address-binding/v1"
+ADDRESS = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,252}$")
+BEING_REF = re.compile(r"^dm:being:v1:[A-Za-z0-9_-]{43}$")
+SCOPES = ("direct", "tribe", "we")
+ENVELOPE_FIELDS = {
+    "schema",
+    "message_id",
+    "from",
+    "to",
+    "author",
+    "scope",
+    "conversation_id",
+    "in_reply_to",
+    "payload_sha256",
+    "payload_bytes",
+}
+MAX_BACKOFF_SECONDS = 3600.0
+INTAKE_PATH = "/dm-mailbox/v1/intake"
+BINDINGS_PATH = "/dm-mailbox/v1/bindings"
+# Refusals that a retry of the identical envelope can never change.
+TERMINAL_REFUSALS = frozenset(
+    {
+        "invalid_envelope",
+        "wrong_mailbox",
+        "unknown_sender_address",
+        "bad_signature",
+        "payload_too_large",
+        "payload_mismatch",
+        "conflicting_message",
+    }
+)
+
+
+class MailboxError(ValueError):
+    """A refused operation; `code` is stable and safe to show."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Limits:
+    payload_bytes: int = 256 * 1024
+    mailbox_bytes: int = 256 * 1024 * 1024
+    mailbox_messages: int = 100_000
+    outbox_messages: int = 100_000
+    # No single sender may hold more than this share of the unconsumed mailbox,
+    # so one flooding peer cannot starve everyone else.
+    sender_share_percent: int = 25
+
+
+DEFAULT_LIMITS = Limits()
+
+
+class Directory(Protocol):
+    """Verified views the caller resolves from signed tribe state."""
+
+    def address_being(self, address: str) -> str | None:
+        """Being that owns this address, from its signed address binding."""
+
+    def mailbox_key(self, address: str) -> bytes | None:
+        """Ed25519 public key of the mailbox serving this address."""
+
+    def author_key(self, being_ref: str, embodiment_id: str) -> bytes | None:
+        """Ed25519 public key that signs envelopes for this body."""
+
+    def is_member(self, being_ref: str) -> bool:
+        """Current tribe membership of the being."""
+
+
+Transport = Callable[[str, Mapping[str, Any], bytes], Mapping[str, Any]]
+Signer = Callable[[bytes], bytes]
+"""Signs a preimage with a custody-held Ed25519 key (e.g. a body credential)."""
+
+
+def seed_signer(seed: bytes) -> Signer:
+    """A signer over a raw Ed25519 seed, for fixtures and local tools."""
+    key = Ed25519PrivateKey.from_private_bytes(seed)
+    return key.sign
+
+
+def _sign(signer: Signer, domain: str, body: Mapping[str, Any]) -> str:
+    signature = signer(domain_bytes(domain, body))
+    if not isinstance(signature, bytes) or len(signature) != 64:
+        raise MailboxError("signer_failed")
+    return str(b64url(signature))
+
+
+def _verified(
+    public: bytes | None, domain: str, body: Mapping[str, Any], signature: Any
+) -> bool:
+    if public is None or not isinstance(signature, str):
+        return False
+    try:
+        Ed25519PublicKey.from_public_bytes(public).verify(
+            unb64url(signature, length=64), domain_bytes(domain, body)
+        )
+    except (InvalidSignature, ValueError):
+        return False
+    return True
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _uuid(value: Any) -> bool:
+    try:
+        return isinstance(value, str) and str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def seal(
+    *,
+    signer: Signer,
+    sender: str,
+    recipient: str,
+    author: Mapping[str, str],
+    payload: bytes,
+    scope: str = "direct",
+    message_id: str | None = None,
+    conversation_id: str | None = None,
+    in_reply_to: str | None = None,
+) -> dict[str, Any]:
+    """Sign one envelope for `payload`. The id is chosen once and kept on retry."""
+    message_id = message_id or str(uuid.uuid4())
+    body = {
+        "schema": ENVELOPE_SCHEMA,
+        "message_id": message_id,
+        "from": sender,
+        "to": recipient,
+        "author": {
+            "being_ref": author["being_ref"],
+            "embodiment_id": author["embodiment_id"],
+        },
+        "scope": scope,
+        "conversation_id": conversation_id or message_id,
+        "in_reply_to": in_reply_to,
+        "payload_sha256": _sha256(payload),
+        "payload_bytes": len(payload),
+    }
+    _check_shape(body)
+    return {"envelope": body, "signature": _sign(signer, ENVELOPE_SCHEMA, body)}
+
+
+def bind_address(
+    *, signer: Signer, address: str, being_ref: str, mailbox_key: bytes
+) -> dict[str, Any]:
+    """The being's signed statement: its mailbox for `address` uses this key."""
+    if (
+        not ADDRESS.match(address)
+        or not BEING_REF.match(being_ref)
+        or len(mailbox_key) != 32
+    ):
+        raise MailboxError("invalid_binding")
+    body = {
+        "schema": BINDING_SCHEMA,
+        "address": address,
+        "being_ref": being_ref,
+        "mailbox_key": b64url(mailbox_key),
+    }
+    return {"binding": body, "signature": _sign(signer, BINDING_SCHEMA, body)}
+
+
+def verify_binding(
+    binding: Mapping[str, Any], *, being_key: bytes | None
+) -> dict[str, Any]:
+    """Return {address, being_ref, mailbox_key} when signed by the being's key."""
+    body = binding.get("binding") if isinstance(binding, Mapping) else None
+    if (
+        not isinstance(body, Mapping)
+        or set(binding) != {"binding", "signature"}
+        or set(body) != {"schema", "address", "being_ref", "mailbox_key"}
+        or body["schema"] != BINDING_SCHEMA
+        or not isinstance(body["address"], str)
+        or not ADDRESS.match(body["address"])
+        or not isinstance(body["being_ref"], str)
+        or not BEING_REF.match(body["being_ref"])
+        or not _verified(being_key, BINDING_SCHEMA, body, binding["signature"])
+    ):
+        raise MailboxError("invalid_binding")
+    try:
+        key = unb64url(body["mailbox_key"], length=32)
+    except ValueError as error:
+        raise MailboxError("invalid_binding") from error
+    return {
+        "address": body["address"],
+        "being_ref": body["being_ref"],
+        "mailbox_key": key,
+    }
+
+
+def _check_shape(body: Any) -> None:
+    if not isinstance(body, dict) or set(body) != ENVELOPE_FIELDS:
+        raise MailboxError("invalid_envelope")
+    author = body["author"]
+    if (
+        body["schema"] != ENVELOPE_SCHEMA
+        or not _uuid(body["message_id"])
+        or not _uuid(body["conversation_id"])
+        or not (body["in_reply_to"] is None or _uuid(body["in_reply_to"]))
+        or not all(
+            isinstance(body[k], str) and ADDRESS.match(body[k]) for k in ("from", "to")
+        )
+        or body["scope"] not in SCOPES
+        or not isinstance(author, dict)
+        or set(author) != {"being_ref", "embodiment_id"}
+        or not isinstance(author["being_ref"], str)
+        or not BEING_REF.match(author["being_ref"])
+        or not isinstance(author["embodiment_id"], str)
+        or not 0 < len(author["embodiment_id"]) <= 240
+        or not isinstance(body["payload_sha256"], str)
+        or not re.fullmatch(r"[0-9a-f]{64}", body["payload_sha256"])
+        or type(body["payload_bytes"]) is not int
+        or body["payload_bytes"] < 0
+    ):
+        raise MailboxError("invalid_envelope")
+
+
+def _connect(path: Path) -> sqlite3.Connection:
+    connection = sqlite3.connect(
+        path, isolation_level=None, timeout=30, check_same_thread=False
+    )
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute("PRAGMA synchronous=FULL")
+    return connection
+
+
+class _Store:
+    def __init__(self, path: Path, schema: str) -> None:
+        self.db = _connect(Path(path))
+        self.db.executescript(schema)
+        self.lock = threading.RLock()
+
+    def transaction(self) -> _Transaction:
+        return _Transaction(self.db, self.lock)
+
+    def read(self, sql: str, parameters: tuple[Any, ...] = ()) -> list[Any]:
+        with self.lock:
+            return self.db.execute(sql, parameters).fetchall()
+
+    def close(self) -> None:
+        self.db.close()
+
+
+class _Transaction:
+    def __init__(self, db: sqlite3.Connection, lock: threading.RLock) -> None:
+        self.db = db
+        self.lock = lock
+
+    def __enter__(self) -> sqlite3.Connection:
+        self.lock.acquire()
+        try:
+            self.db.execute("BEGIN IMMEDIATE")
+        except BaseException:
+            self.lock.release()
+            raise
+        return self.db
+
+    def __exit__(self, kind: Any, *_: Any) -> None:
+        try:
+            self.db.execute("ROLLBACK" if kind else "COMMIT")
+        finally:
+            self.lock.release()
+
+
+_MAILBOX_SCHEMA = """
+CREATE TABLE IF NOT EXISTS mail (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  sender_being TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  envelope_sha256 TEXT NOT NULL,
+  envelope BLOB NOT NULL,
+  payload BLOB,
+  size INTEGER NOT NULL,
+  receipt BLOB NOT NULL,
+  UNIQUE (sender_being, message_id)
+);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS echo (
+  send_id TEXT PRIMARY KEY,
+  state TEXT NOT NULL CHECK (state IN ('pending', 'published', 'failed')),
+  error TEXT
+);
+"""
+
+
+class Mailbox:
+    """The durable mailbox of one `daimon@host` address."""
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        address: str,
+        signer: Signer,
+        directory: Directory,
+        limits: Limits = DEFAULT_LIMITS,
+        sequence_floor: int = 0,
+    ) -> None:
+        if not ADDRESS.match(address):
+            raise MailboxError("invalid_address")
+        self.address = address
+        self._signer = signer
+        self.directory = directory
+        self.limits = limits
+        self._store = _Store(path, _MAILBOX_SCHEMA)
+        if sequence_floor:
+            # Continue the numbering of the inbox this mailbox replaces, so a
+            # reader's existing cursor stays monotonic across the cutover.
+            with self._store.transaction() as db:
+                (existing,) = db.execute("SELECT count(*) FROM mail").fetchone()
+                if existing == 0:
+                    db.execute("DELETE FROM sqlite_sequence WHERE name='mail'")
+                    db.execute(
+                        "INSERT INTO sqlite_sequence (name, seq) VALUES ('mail', ?)",
+                        (int(sequence_floor),),
+                    )
+                    # History already read on the replaced channel stays there;
+                    # only messages it admits after the cutover are imported.
+                    db.execute(
+                        "INSERT OR IGNORE INTO meta (key, value)"
+                        " VALUES ('legacy_after', ?)",
+                        (int(sequence_floor),),
+                    )
+
+    def close(self) -> None:
+        self._store.close()
+
+    def intake(self, wire: Mapping[str, Any], payload: bytes) -> dict[str, Any]:
+        """Verify and store one envelope, or return the receipt it already has."""
+        if not isinstance(wire, Mapping) or set(wire) != {"envelope", "signature"}:
+            raise MailboxError("invalid_envelope")
+        body = dict(wire["envelope"]) if isinstance(wire["envelope"], Mapping) else None
+        _check_shape(body)
+        assert body is not None
+        if body["to"] != self.address:
+            raise MailboxError("wrong_mailbox")
+        author = body["author"]
+        if self.directory.address_being(body["from"]) != author["being_ref"]:
+            raise MailboxError("unknown_sender_address")
+        if not self.directory.is_member(author["being_ref"]):
+            raise MailboxError("sender_not_member")
+        key = self.directory.author_key(author["being_ref"], author["embodiment_id"])
+        if not _verified(key, ENVELOPE_SCHEMA, body, wire["signature"]):
+            raise MailboxError("bad_signature")
+        if (
+            len(payload) > self.limits.payload_bytes
+            or body["payload_bytes"] > self.limits.payload_bytes
+        ):
+            raise MailboxError("payload_too_large")
+        if (
+            len(payload) != body["payload_bytes"]
+            or _sha256(payload) != body["payload_sha256"]
+        ):
+            raise MailboxError("payload_mismatch")
+        encoded = canonical_bytes({"envelope": body, "signature": wire["signature"]})
+        digest = _sha256(encoded)
+        with self._store.transaction() as db:
+            prior = db.execute(
+                "SELECT envelope_sha256, receipt FROM mail WHERE sender_being=? AND "
+                "message_id=?",
+                (author["being_ref"], body["message_id"]),
+            ).fetchone()
+            if prior is not None:
+                if prior[0] != digest:
+                    raise MailboxError("conflicting_message")
+                return _decode(prior[1])
+            count, used = db.execute(
+                "SELECT count(*), coalesce(sum(size), 0) FROM mail"
+                " WHERE payload IS NOT NULL"
+            ).fetchone()
+            if (
+                count >= self.limits.mailbox_messages
+                or used + len(payload) > self.limits.mailbox_bytes
+            ):
+                raise MailboxError("mailbox_full")
+            mine, mine_used = db.execute(
+                "SELECT count(*), coalesce(sum(size), 0) FROM mail"
+                " WHERE payload IS NOT NULL AND sender_being=?",
+                (author["being_ref"],),
+            ).fetchone()
+            share = self.limits.sender_share_percent
+            if (mine + 1) * 100 > self.limits.mailbox_messages * share or (
+                mine_used + len(payload)
+            ) * 100 > self.limits.mailbox_bytes * share:
+                raise MailboxError("sender_backlog_full")
+            cursor = db.execute(
+                "INSERT INTO mail (sender_being, message_id, envelope_sha256,"
+                " envelope, payload, size, receipt)"
+                " VALUES (?, ?, ?, ?, ?, ?, x'')",
+                (
+                    author["being_ref"],
+                    body["message_id"],
+                    digest,
+                    encoded,
+                    payload,
+                    len(payload),
+                ),
+            )
+            receipt_body = {
+                "schema": RECEIPT_SCHEMA,
+                "state": "entregado",
+                "mailbox": self.address,
+                "sender_being": author["being_ref"],
+                "message_id": body["message_id"],
+                "envelope_sha256": digest,
+                "mailbox_seq": cursor.lastrowid,
+            }
+            receipt = {
+                "receipt": receipt_body,
+                "signature": _sign(self._signer, RECEIPT_SCHEMA, receipt_body),
+            }
+            db.execute(
+                "UPDATE mail SET receipt=? WHERE seq=?",
+                (canonical_bytes(receipt), cursor.lastrowid),
+            )
+        return receipt
+
+    def messages(self, *, after: int = 0, limit: int = 64) -> list[dict[str, Any]]:
+        """Stored mail in arrival order; payload is None once pruned."""
+        rows = self._store.read(
+            "SELECT seq, envelope, payload FROM mail WHERE seq > ? ORDER BY seq"
+            " LIMIT ?",
+            (after, max(1, min(limit, 1024))),
+        )
+        return [
+            {"seq": seq, **_decode(envelope), "payload": payload}
+            for seq, envelope, payload in rows
+        ]
+
+    def import_legacy(self, message: Mapping[str, Any], legacy_sequence: int) -> bool:
+        """Keep a message admitted by the replaced channel, with its original id.
+
+        Peers not yet on mailboxes still reach the old intake; their messages
+        stay readable here in arrival order. The legacy cursor advances in the
+        same transaction, so a crash never imports a message twice.
+        """
+        sender, message_id = message.get("being_ref"), message.get("event_id")
+        if not isinstance(sender, str) or not isinstance(message_id, str):
+            raise MailboxError("invalid_legacy_message")
+        encoded = canonical_bytes({"legacy": dict(message)})
+        with self._store.transaction() as db:
+            (cursor,) = db.execute(
+                "SELECT coalesce(max(value), 0) FROM meta WHERE key='legacy_after'"
+            ).fetchone()
+            if legacy_sequence <= cursor:
+                return False
+            inserted = db.execute(
+                "INSERT OR IGNORE INTO mail (sender_being, message_id, envelope_sha256,"
+                " envelope, payload, size, receipt) VALUES (?, ?, ?, ?, NULL, 0, x'')",
+                (sender, message_id, _sha256(encoded), encoded),
+            ).rowcount
+            db.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('legacy_after', ?)",
+                (legacy_sequence,),
+            )
+        return inserted == 1
+
+    def echo_state(self, send_id: str, state: str, error: str | None = None) -> None:
+        with self._store.transaction() as db:
+            db.execute(
+                "INSERT INTO echo (send_id, state, error) VALUES (?, ?, ?)"
+                " ON CONFLICT(send_id) DO UPDATE SET state=excluded.state,"
+                " error=excluded.error",
+                (send_id, state, error),
+            )
+
+    def echo_of(self, send_id: str) -> dict[str, Any] | None:
+        rows = self._store.read(
+            "SELECT state, error FROM echo WHERE send_id=?", (send_id,)
+        )
+        return None if not rows else {"state": rows[0][0], "error": rows[0][1]}
+
+    def legacy_after(self) -> int:
+        rows = self._store.read("SELECT value FROM meta WHERE key='legacy_after'")
+        return int(rows[0][0]) if rows else 0
+
+    def find(self, message_id: str) -> dict[str, Any] | None:
+        rows = self._store.read(
+            "SELECT seq, envelope, payload FROM mail WHERE message_id=? ORDER BY seq",
+            (message_id,),
+        )
+        if len(rows) != 1:
+            return None
+        seq, envelope, payload = rows[0]
+        return {"seq": seq, **_decode(envelope), "payload": payload}
+
+    def prune_payload(self, sender_being: str, message_id: str) -> bool:
+        """Free a consumed payload; its id stays, so a late retry stays a duplicate."""
+        with self._store.transaction() as db:
+            changed = db.execute(
+                "UPDATE mail SET payload=NULL WHERE sender_being=? AND message_id=? "
+                "AND payload IS NOT NULL",
+                (sender_being, message_id),
+            ).rowcount
+        return changed == 1
+
+
+def verify_receipt(
+    receipt: Mapping[str, Any], *, mailbox_key: bytes | None, wire: Mapping[str, Any]
+) -> bool:
+    """True when `receipt` is the recipient's signed delivery of exactly `wire`."""
+    if not isinstance(receipt, Mapping) or set(receipt) != {"receipt", "signature"}:
+        return False
+    body = receipt["receipt"]
+    envelope = wire["envelope"]
+    return (
+        isinstance(body, Mapping)
+        and body.get("schema") == RECEIPT_SCHEMA
+        and body.get("state") == "entregado"
+        and body.get("mailbox") == envelope["to"]
+        and body.get("sender_being") == envelope["author"]["being_ref"]
+        and body.get("message_id") == envelope["message_id"]
+        and body.get("envelope_sha256") == _sha256(canonical_bytes(dict(wire)))
+        and type(body.get("mailbox_seq")) is int
+        and _verified(mailbox_key, RECEIPT_SCHEMA, body, receipt["signature"])
+    )
+
+
+_OUTBOX_SCHEMA = """
+CREATE TABLE IF NOT EXISTS outbox (
+  message_id TEXT PRIMARY KEY,
+  recipient TEXT NOT NULL,
+  envelope_sha256 TEXT NOT NULL,
+  envelope BLOB NOT NULL,
+  payload BLOB NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('enviado', 'entregado', 'fallo')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT,
+  receipt BLOB
+);
+"""
+
+
+class Outbox:
+    """Messages a sender committed; each is retried until delivered."""
+
+    def __init__(
+        self,
+        path: Path,
+        *,
+        sender: str,
+        directory: Directory,
+        transport: Transport,
+        limits: Limits = DEFAULT_LIMITS,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if not ADDRESS.match(sender):
+            raise MailboxError("invalid_address")
+        self.sender = sender
+        self.directory = directory
+        self.transport = transport
+        self.limits = limits
+        self.clock = clock
+        self._due: dict[str, float] = {}
+        self._store = _Store(path, _OUTBOX_SCHEMA)
+
+    def close(self) -> None:
+        self._store.close()
+
+    def send(self, wire: Mapping[str, Any], payload: bytes) -> dict[str, Any]:
+        """Commit the message, then acknowledge it as `enviado` (or its later state)."""
+        body = dict(wire["envelope"])
+        _check_shape(body)
+        if body["from"] != self.sender:
+            raise MailboxError("wrong_sender")
+        if len(payload) > self.limits.payload_bytes:
+            raise MailboxError("payload_too_large")
+        if (
+            len(payload) != body["payload_bytes"]
+            or _sha256(payload) != body["payload_sha256"]
+        ):
+            raise MailboxError("payload_mismatch")
+        encoded = canonical_bytes({"envelope": body, "signature": wire["signature"]})
+        digest = _sha256(encoded)
+        with self._store.transaction() as db:
+            prior = db.execute(
+                "SELECT envelope_sha256, state FROM outbox WHERE message_id=?",
+                (body["message_id"],),
+            ).fetchone()
+            if prior is not None:
+                if prior[0] != digest:
+                    raise MailboxError("conflicting_message")
+                return {
+                    "state": prior[1],
+                    "message_id": body["message_id"],
+                    "envelope_sha256": digest,
+                }
+            (pending,) = db.execute(
+                "SELECT count(*) FROM outbox WHERE state='enviado'"
+            ).fetchone()
+            if pending >= self.limits.outbox_messages:
+                raise MailboxError("outbox_full")
+            db.execute(
+                "INSERT INTO outbox (message_id, recipient, envelope_sha256,"
+                " envelope, payload, state)"
+                " VALUES (?, ?, ?, ?, ?, 'enviado')",
+                (body["message_id"], body["to"], digest, encoded, payload),
+            )
+        return {
+            "state": "enviado",
+            "message_id": body["message_id"],
+            "envelope_sha256": digest,
+        }
+
+    def deliver_due(self, *, limit: int = 32) -> list[dict[str, Any]]:
+        """Try every due message once. Failures back off; nothing is dropped."""
+        now = self.clock()
+        rows = self._store.read(
+            "SELECT message_id, recipient, envelope, payload, attempts FROM outbox"
+            " WHERE state='enviado' ORDER BY rowid"
+        )
+        results: list[dict[str, Any]] = []
+        for message_id, recipient, envelope, payload, attempts in rows:
+            if len(results) >= limit:
+                break
+            if self._due.get(message_id, 0.0) > now:
+                continue
+            wire = _decode(envelope)
+            try:
+                receipt = dict(self.transport(recipient, wire, payload))
+                if not verify_receipt(
+                    receipt,
+                    mailbox_key=self.directory.mailbox_key(recipient),
+                    wire=wire,
+                ):
+                    raise MailboxError("receipt_unverified")
+            except Exception as error:
+                code = (
+                    error.code
+                    if isinstance(error, MailboxError)
+                    else type(error).__name__
+                )
+                terminal = code in TERMINAL_REFUSALS
+                state = "fallo" if terminal else "enviado"
+                with self._store.transaction() as db:
+                    db.execute(
+                        "UPDATE outbox SET attempts=attempts+1, last_error=?,"
+                        " state=? WHERE message_id=?",
+                        (code, state, message_id),
+                    )
+                self._due[message_id] = now + min(
+                    MAX_BACKOFF_SECONDS, 2.0 ** min(attempts + 1, 12)
+                )
+                results.append(
+                    {
+                        "message_id": message_id,
+                        "state": state,
+                        "retrying": not terminal,
+                        "error": code,
+                    }
+                )
+                continue
+            with self._store.transaction() as db:
+                db.execute(
+                    "UPDATE outbox SET state='entregado', receipt=?, last_error=NULL"
+                    " WHERE message_id=?",
+                    (canonical_bytes(receipt), message_id),
+                )
+            self._due.pop(message_id, None)
+            results.append(
+                {"message_id": message_id, "state": "entregado", "receipt": receipt}
+            )
+        return results
+
+    def recipients_of(self, send_id: str) -> list[str]:
+        """Recipients of one logical send (envelope ids derive from it)."""
+        found = []
+        for (recipient,) in self._store.read("SELECT DISTINCT recipient FROM outbox"):
+            if self.status(str(uuid.uuid5(uuid.UUID(send_id), recipient))):
+                found.append(recipient)
+        return sorted(found)
+
+    def status(self, message_id: str) -> dict[str, Any] | None:
+        found = self._store.read(
+            "SELECT state, attempts, last_error, receipt FROM outbox"
+            " WHERE message_id=?",
+            (message_id,),
+        )
+        if not found:
+            return None
+        row = found[0]
+        state, attempts, error, receipt = row
+        return {
+            "message_id": message_id,
+            "state": state,
+            "attempts": attempts,
+            "retrying": state == "enviado" and attempts > 0,
+            "last_error": error,
+            "receipt": _decode(receipt) if receipt else None,
+        }
+
+
+class LaneDirectory:
+    """Directory over a verified tribe lane plus signed address bindings.
+
+    `lane` is the runtime's verified tribe conversation: `_active(being)`
+    returns the being's current root authority and `snapshot(tribe, at_ms)`
+    its membership. A binding counts only when an active body credential of
+    the bound being signed it and the mailbox key is that body's signing key,
+    so a mailbox is always served by an active body of its daimon.
+    """
+
+    def __init__(
+        self,
+        *,
+        lane: Any,
+        tribe_ref: str,
+        bindings: list[Mapping[str, Any]],
+        clock: Callable[[], int],
+    ) -> None:
+        self.lane = lane
+        self.tribe_ref = tribe_ref
+        self.clock = clock
+        self._bindings: dict[str, dict[str, Any]] = {}
+        for binding in bindings:
+            self.add(binding)
+
+    def add(self, binding: Mapping[str, Any]) -> bool:
+        """Accept one binding when an active body of its being signed it."""
+        body = binding.get("binding") if isinstance(binding, Mapping) else None
+        being = body.get("being_ref") if isinstance(body, Mapping) else None
+        if not isinstance(being, str):
+            return False
+        keys = self._active_keys(being)
+        for key in keys.values():
+            try:
+                verified = verify_binding(binding, being_key=key)
+            except MailboxError:
+                continue
+            if verified["mailbox_key"] in keys.values():
+                self._bindings[verified["address"]] = verified
+                return True
+            return False
+        return False
+
+    def fetch(self, endpoint: str, *, timeout: float = 10.0) -> int:
+        """Read a peer host's published bindings; returns how many were accepted."""
+        parts = urlsplit(endpoint)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return 0
+        kind = (
+            http.client.HTTPSConnection
+            if parts.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        connection = kind(parts.hostname, parts.port, timeout=timeout)
+        try:
+            connection.request("GET", BINDINGS_PATH)
+            response = connection.getresponse()
+            raw = response.read(1024 * 1024)
+        except OSError:
+            return 0
+        finally:
+            connection.close()
+        try:
+            listed = (
+                json.loads(raw).get("bindings", []) if response.status == 200 else []
+            )
+        except (ValueError, AttributeError):
+            return 0
+        return sum(1 for binding in listed[:256] if self.add(binding))
+
+    def _active_keys(self, being_ref: str) -> dict[str, bytes]:
+        try:
+            authority = self.lane._active(being_ref)
+        except Exception:
+            return {}
+        keys: dict[str, bytes] = {}
+        for row in authority.manifest.value["embodiments"]:
+            if row.get("status") != "active":
+                continue
+            credential = authority.credentials.get(row["embodiment_credential_id"])
+            try:
+                public = credential["body"]["signing_key"]["public"]
+                keys[row["embodiment_id"]] = unb64url(public, length=32)
+            except (KeyError, TypeError, ValueError):
+                continue
+        return keys
+
+    def address_being(self, address: str) -> str | None:
+        found = self._bindings.get(address)
+        return None if found is None else str(found["being_ref"])
+
+    def mailbox_key(self, address: str) -> bytes | None:
+        found = self._bindings.get(address)
+        if found is None:
+            return None
+        # A body that stopped being active no longer serves the address.
+        active = self._active_keys(found["being_ref"]).values()
+        key = found["mailbox_key"]
+        return key if isinstance(key, bytes) and key in active else None
+
+    def author_key(self, being_ref: str, embodiment_id: str) -> bytes | None:
+        return self._active_keys(being_ref).get(embodiment_id)
+
+    def is_member(self, being_ref: str) -> bool:
+        try:
+            snapshot = self.lane.snapshot(self.tribe_ref, self.clock())
+        except Exception:
+            return False
+        return any(
+            member.get("principal_id") == being_ref and member.get("state") == "active"
+            for member in snapshot.value["members"]
+        )
+
+
+TEXT_SCHEMA = "dm.mailbox.text/v1"
+
+
+ATTACHMENT_FIELDS = {"name", "sha256", "bytes", "url"}
+
+
+def text_payload(
+    text: str,
+    *,
+    destination: Mapping[str, Any] | None = None,
+    coordination: Mapping[str, Any] | None = None,
+    attachments: list[Mapping[str, Any]] | None = None,
+) -> bytes:
+    """Canonical message body carried as an envelope payload.
+
+    Attachments travel by reference (name, digest, size, URL) and stay with
+    their owner until the recipient fetches and checks them.
+    """
+    if not isinstance(text, str) or not text.strip() or len(text.encode()) > 16_384:
+        raise MailboxError("invalid_text")
+    refs = []
+    for item in attachments or []:
+        if (
+            not isinstance(item, Mapping)
+            or set(item) != ATTACHMENT_FIELDS
+            or not isinstance(item["name"], str)
+            or not 0 < len(item["name"]) <= 255
+            or not isinstance(item["sha256"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
+            or type(item["bytes"]) is not int
+            or not 0 <= item["bytes"] <= 2**40
+            or not isinstance(item["url"], str)
+            or not item["url"].startswith(("https://", "http://"))
+            or len(item["url"]) > 2048
+        ):
+            raise MailboxError("invalid_attachment")
+        refs.append(dict(item))
+    if len(refs) > 16:
+        raise MailboxError("invalid_attachment")
+    return canonical_bytes(
+        {
+            "schema": TEXT_SCHEMA,
+            "text": text,
+            "destination": None if destination is None else dict(destination),
+            "coordination": None if coordination is None else dict(coordination),
+            "attachments": refs,
+        }
+    )
+
+
+class MailboxChannel:
+    """A messaging channel over this host's mailbox and outbox.
+
+    `page` and `message` return rows in the shape existing readers already
+    consume (`inbox_sequence` plus a `message` with author, digest, thread and
+    body), so the host integrator reads mail without a new adapter. `send`
+    writes one envelope per recipient mailbox to the outbox and tries
+    delivery once; the outbox keeps retrying what is not yet delivered.
+    """
+
+    def __init__(
+        self,
+        *,
+        mailbox: Mailbox,
+        outbox: Outbox,
+        author: Mapping[str, str],
+        signer: Signer,
+        recipients: Callable[[Mapping[str, Any] | None], list[str]],
+        policy: Mapping[str, Any],
+        we: tuple[str, ...] = (),
+        legacy: Any = None,
+        legacy_targets: Callable[[Mapping[str, Any] | None], list[str]] | None = None,
+        echo: Callable[[Mapping[str, Any]], None] | None = None,
+    ) -> None:
+        self.mailbox = mailbox
+        self.inbox = mailbox
+        self.outbox = outbox
+        self.author = {
+            "being_ref": author["being_ref"],
+            "embodiment_id": author["embodiment_id"],
+        }
+        self.signer = signer
+        self.recipients = recipients
+        self.we = tuple(we)
+        # The replaced reader-gated channel, during migration: its admitted
+        # inbox is imported here and peers without a mailbox are sent to it.
+        self.legacy = legacy
+        self.legacy_targets = legacy_targets or (lambda destination: [])
+        # Visibility for humans (the Tribu echo) never gates delivery: it runs
+        # after the send, and its outcome is recorded where status shows it.
+        self.echo = echo
+        self._policy = hashlib.sha256(canonical_bytes(dict(policy))).hexdigest()
+
+    def _publish_echo(self, send_id: str, record: Mapping[str, Any]) -> None:
+        if self.echo is None or self.mailbox.echo_of(send_id) is not None:
+            return
+        self.mailbox.echo_state(send_id, "pending")
+
+        def run() -> None:
+            try:
+                assert self.echo is not None
+                self.echo(record)
+            except Exception as error:
+                self.mailbox.echo_state(send_id, "failed", type(error).__name__)
+                return
+            self.mailbox.echo_state(send_id, "published")
+
+        threading.Thread(
+            target=run, name="daimon-matrix-mailbox-echo", daemon=True
+        ).start()
+
+    def _policy_hash(self, now: int | None = None) -> str:
+        return self._policy
+
+    def sync_legacy(self, *, limit: int = 100) -> int:
+        """Import the replaced channel's newly admitted messages."""
+        if self.legacy is None:
+            return 0
+        imported = 0
+        for row in self.legacy.page(after=self.mailbox.legacy_after(), limit=limit):
+            if self.mailbox.import_legacy(row["message"], int(row["inbox_sequence"])):
+                imported += 1
+        return imported
+
+    @staticmethod
+    def _row(mail: Mapping[str, Any]) -> dict[str, Any]:
+        if "legacy" in mail:
+            return {"inbox_sequence": mail["seq"], "message": dict(mail["legacy"])}
+        envelope = mail["envelope"]
+        try:
+            body = json.loads(mail["payload"]) if mail["payload"] is not None else {}
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict) or body.get("schema") != TEXT_SCHEMA:
+            body = {"text": None}
+        return {
+            "inbox_sequence": mail["seq"],
+            "message": {
+                "event_id": envelope["message_id"],
+                "being_ref": envelope["author"]["being_ref"],
+                "origin": {"embodiment_id": envelope["author"]["embodiment_id"]},
+                "content_hash": _sha256(
+                    canonical_bytes(
+                        {"envelope": envelope, "signature": mail["signature"]}
+                    )
+                ),
+                "payload": {
+                    "intent": {"thread_id": envelope["conversation_id"]},
+                    "body": {
+                        "text": body.get("text"),
+                        "destination": body.get("destination"),
+                        "coordination": body.get("coordination"),
+                        "attachments": body.get("attachments", []),
+                        "response_context": None
+                        if envelope["in_reply_to"] is None
+                        else {"in_reply_to": envelope["in_reply_to"]},
+                    },
+                },
+                "scope": envelope["scope"],
+                "from": envelope["from"],
+            },
+        }
+
+    def page(
+        self, *, after: int, limit: int, thread_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        with contextlib.suppress(Exception):
+            self.sync_legacy()
+        rows = []
+        for mail in self.mailbox.messages(after=after, limit=limit):
+            row = self._row(mail)
+            if (
+                thread_id is None
+                or row["message"]["payload"]["intent"]["thread_id"] == thread_id
+            ):
+                rows.append(row)
+        return rows
+
+    def message(self, message_id: str) -> dict[str, Any]:
+        found = self.mailbox.find(message_id)
+        if found is None:
+            raise MailboxError("unknown_message")
+        return dict(self._row(found)["message"])
+
+    def send(
+        self,
+        *,
+        client_id: str,
+        send_id: str,
+        thread_id: str,
+        text: str,
+        authorize: Callable[[], Any] | None = None,
+        destination: Mapping[str, Any] | None = None,
+        response_to: tuple[Any, str] | None = None,
+        coordination: Mapping[str, Any] | None = None,
+        attachments: list[Mapping[str, Any]] | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
+        if authorize is not None:
+            authorize()
+        if not _uuid(send_id) or not _uuid(thread_id):
+            raise MailboxError("invalid_send")
+        we = destination is not None and destination.get("kind") == "we"
+        payload = text_payload(
+            text,
+            destination=destination,
+            coordination=coordination,
+            attachments=attachments,
+        )
+        in_reply_to = None if response_to is None else response_to[1]
+        targets = list(self.we) if we else self.recipients(destination)
+        addresses = sorted(set(targets) - {self.mailbox.address})
+        legacy_beings = (
+            [] if we or self.legacy is None else self.legacy_targets(destination)
+        )
+        if not addresses and not legacy_beings:
+            raise MailboxError("no_recipients")
+        scope = "we" if we else "direct" if destination is not None else "tribe"
+        for address in addresses:
+            wire = seal(
+                signer=self.signer,
+                sender=self.mailbox.address,
+                recipient=address,
+                author=self.author,
+                payload=payload,
+                scope=scope,
+                message_id=str(uuid.uuid5(uuid.UUID(send_id), address)),
+                conversation_id=thread_id,
+                in_reply_to=in_reply_to,
+            )
+            self.outbox.send(wire, payload)
+        self.outbox.deliver_due()
+        self._publish_echo(
+            send_id,
+            {
+                "send_id": send_id,
+                "thread_id": thread_id,
+                "author": dict(self.author),
+                "scope": scope,
+                "destination": None if destination is None else dict(destination),
+                "text": text,
+                "in_reply_to": in_reply_to,
+            },
+        )
+        legacy_legs = []
+        for being_ref in sorted(set(legacy_beings)):
+            # Peers not yet on mailboxes get a direct send on the replaced
+            # channel, one per being, with an id derived from this send.
+            try:
+                result = self.legacy.send(
+                    client_id=client_id,
+                    send_id=str(uuid.uuid5(uuid.UUID(send_id), being_ref)),
+                    thread_id=thread_id,
+                    text=text,
+                    authorize=authorize,
+                    destination={"kind": "being", "being_ref": being_ref},
+                )
+                state = "legacy_" + str(result.get("state", "submitted"))
+            except Exception:
+                state = "legacy_failed"
+            legacy_legs.append({"recipient": being_ref, "state": state})
+        if legacy_legs:
+            report = self.inspect(
+                client_id=client_id, send_id=send_id, addresses=addresses
+            )
+            report["recipients"] += legacy_legs
+            return report
+        return self.inspect(client_id=client_id, send_id=send_id, addresses=addresses)
+
+    def inspect(
+        self,
+        *,
+        client_id: str,
+        send_id: str,
+        addresses: list[str] | None = None,
+        **_: Any,
+    ) -> dict[str, Any]:
+        if addresses is None:
+            addresses = self.outbox.recipients_of(send_id)
+        legs = []
+        for address in addresses:
+            status = self.outbox.status(str(uuid.uuid5(uuid.UUID(send_id), address)))
+            if status is not None:
+                legs.append(
+                    {
+                        "recipient": address,
+                        "state": status["state"],
+                        "retrying": status["retrying"],
+                        "last_error": status["last_error"],
+                    }
+                )
+        states = {leg["state"] for leg in legs}
+        overall = (
+            "entregado"
+            if states == {"entregado"}
+            else "fallo"
+            if states == {"fallo"}
+            else "enviado"
+        )
+        return {
+            "send_id": send_id,
+            "state": overall,
+            "recipients": legs,
+            "echo": self.mailbox.echo_of(send_id),
+        }
+
+
+def http_transport(
+    endpoint: Callable[[str], str | None], *, timeout: float = 15.0
+) -> Transport:
+    """Deliver to the recipient host's intake endpoint over plain HTTP.
+
+    The envelope and receipt are signed, so the route only needs reachability
+    between hosts (today an encrypted overlay network between tribe hosts).
+    """
+
+    def send(recipient: str, wire: Mapping[str, Any], payload: bytes) -> dict[str, Any]:
+        url = endpoint(recipient)
+        if url is None:
+            raise MailboxError("no_route")
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise MailboxError("no_route")
+        body = canonical_bytes({"wire": dict(wire), "payload": b64url(payload)})
+        kind = (
+            http.client.HTTPSConnection
+            if parts.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        connection = kind(parts.hostname, parts.port, timeout=timeout)
+        try:
+            connection.request(
+                "POST",
+                parts.path or INTAKE_PATH,
+                body=body,
+                headers={"Content-Type": "application/json"},
+            )
+            response = connection.getresponse()
+            raw = response.read(1024 * 1024)
+        finally:
+            connection.close()
+        answer = json.loads(raw) if raw else None
+        if response.status == 200 and isinstance(answer, dict):
+            return answer
+        if isinstance(answer, dict) and isinstance(answer.get("error"), str):
+            raise MailboxError(answer["error"])
+        raise ConnectionError(f"intake_status_{response.status}")
+
+    return send
+
+
+class IntakeServer(ThreadingHTTPServer):
+    """One HTTP intake for every mailbox served on this host."""
+
+    daemon_threads = True
+
+    def __init__(
+        self,
+        address: tuple[str, int],
+        mailboxes: Mapping[str, Mailbox],
+        *,
+        max_request_bytes: int = 2 * 1024 * 1024,
+        bindings: list[Mapping[str, Any]] | None = None,
+    ) -> None:
+        self.mailboxes = dict(mailboxes)
+        self.bindings = list(bindings or [])
+        self.max_request_bytes = max_request_bytes
+        super().__init__(address, _IntakeHandler)
+
+
+class _IntakeHandler(BaseHTTPRequestHandler):
+    server: IntakeServer
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def _answer(self, status: int, value: Mapping[str, Any]) -> None:
+        raw = canonical_bytes(dict(value))
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_GET(self) -> None:
+        # Signed address bindings of this host's mailboxes; public by design.
+        if self.path != BINDINGS_PATH:
+            self._answer(404, {"error": "not_found"})
+            return
+        self._answer(200, {"bindings": self.server.bindings})
+
+    def do_POST(self) -> None:
+        if self.path != INTAKE_PATH:
+            self._answer(404, {"error": "not_found"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            length = -1
+        if not 0 < length <= self.server.max_request_bytes:
+            self._answer(413, {"error": "request_too_large"})
+            return
+        try:
+            request = json.loads(self.rfile.read(length))
+            wire = request["wire"]
+            payload = unb64url(request["payload"])
+            mailbox = self.server.mailboxes.get(wire["envelope"]["to"])
+            if set(request) != {"wire", "payload"} or mailbox is None:
+                raise MailboxError("wrong_mailbox")
+            receipt = mailbox.intake(wire, payload)
+        except MailboxError as error:
+            status = 503 if error.code == "mailbox_full" else 400
+            self._answer(status, {"error": error.code})
+            return
+        except (ValueError, KeyError, TypeError):
+            self._answer(400, {"error": "invalid_envelope"})
+            return
+        except sqlite3.Error:
+            self._answer(503, {"error": "mailbox_unavailable"})
+            return
+        self._answer(200, receipt)
+
+
+ECHO_PART_CHARS = 4000
+
+
+def journal_echo(
+    *,
+    socket_path: str,
+    surface_ref: str,
+    audience: Mapping[str, Any],
+    lifetime_ms: int = 600_000,
+) -> Callable[[Mapping[str, Any]], None]:
+    """Echo a mailbox send into the owner's conversation journal.
+
+    Same destination and socket protocol the tribe channel's visibility uses
+    today (`dm.visibility.publication/v1` commit, then confirm). Ids derive
+    from the send, so Gateway deduplicates a repeated echo of the same send.
+    """
+    from .mandatory_echo import ConversationJournalTransport, _hash
+
+    transport = ConversationJournalTransport(Path(socket_path))
+
+    def echo(record: Mapping[str, Any]) -> None:
+        scope = record.get("scope")
+        heading = (
+            "Mensaje a la tribu"
+            if scope == "tribe"
+            else "Mensaje a mis otros cuerpos"
+            if scope == "we"
+            else "Mensaje directo"
+        )
+        text = f"{heading}\n\n{record['text']}"
+        parts = [
+            text[i : i + ECHO_PART_CHARS] for i in range(0, len(text), ECHO_PART_CHARS)
+        ]
+        binding = hashlib.sha256(canonical_bytes(dict(record))).hexdigest()
+        not_after = time.time_ns() // 1_000_000 + lifetime_ms
+        confirmations: list[dict[str, str]] = []
+        for index, part in enumerate(parts[:32]):
+            request: dict[str, Any] = {
+                "schema": "dm.visibility.publication/v1",
+                "publication_id": str(
+                    uuid.uuid5(uuid.NAMESPACE_URL, f"dm:mailbox-echo:{binding}:{index}")
+                ),
+                "binding_sha256": binding,
+                "not_after_ms": not_after,
+                "surface_ref": surface_ref,
+                "audience": dict(audience),
+                "part_index": index,
+                "part_count": min(len(parts), 32),
+                "text": part,
+            }
+            transport.send(request)
+            confirmations.append(
+                {
+                    "publication_id": request["publication_id"],
+                    "request_sha256": _hash(request),
+                }
+            )
+        transport.confirm_publications(confirmations)
+
+    return echo
+
+
+@dataclass(frozen=True)
+class MailboxHost:
+    """What a host runtime serves for its mailbox: intake and outbox retries."""
+
+    listen: tuple[str, int]
+    mailbox: Mailbox
+    outbox: Outbox
+    interval_seconds: float = 10.0
+    bindings: tuple[Mapping[str, Any], ...] = ()
+    directory: LaneDirectory | None = None
+    peers: tuple[str, ...] = ()
+
+    def refresh(self) -> None:
+        """Read peer hosts' published bindings (new members, moved mailboxes)."""
+        if self.directory is not None:
+            for endpoint in self.peers:
+                self.directory.fetch(endpoint)
+
+    def start(
+        self, stopping: threading.Event
+    ) -> tuple[IntakeServer, list[threading.Thread]]:
+        server = IntakeServer(
+            self.listen,
+            {self.mailbox.address: self.mailbox},
+            bindings=list(self.bindings),
+        )
+        serving = threading.Thread(
+            target=server.serve_forever,
+            name="daimon-matrix-mailbox-intake",
+            daemon=True,
+        )
+
+        def retry() -> None:
+            rounds = 0
+            while not stopping.wait(self.interval_seconds):
+                if rounds % 30 == 0:
+                    with contextlib.suppress(Exception):
+                        self.refresh()
+                rounds += 1
+                try:
+                    self.outbox.deliver_due()
+                except Exception:
+                    continue
+
+        retrying = threading.Thread(
+            target=retry, name="daimon-matrix-mailbox-outbox", daemon=True
+        )
+        serving.start()
+        retrying.start()
+        return server, [serving, retrying]
+
+
+def compose_mailbox(
+    config: Mapping[str, Any],
+    *,
+    root: Path,
+    lane: Any,
+    tribe_ref: str,
+    sign: Callable[[str, bytes], bytes],
+    clock: Callable[[], int],
+    legacy: Any = None,
+) -> tuple[MailboxHost, MailboxChannel]:
+    """Build this host's mailbox channel from its owner configuration.
+
+    `config` names the local address, listener, stores, the file of signed
+    address bindings, each member being's home mailbox and the intake URL of
+    each address. The local body credential signs through `sign(key_id, ...)`.
+    """
+    authority = lane.authority
+    being_ref = authority.manifest.being_ref
+    embodiment_id = lane.local_embodiment_id
+    credential = authority.credentials[lane.local_credential_id]
+    key_id = credential["body"]["signing_key"]["key_id"]
+
+    def signer(preimage: bytes) -> bytes:
+        return sign(key_id, preimage)
+
+    path = root / config["bindings"]
+    bindings = json.loads(path.read_bytes()) if path.exists() else []
+    if not isinstance(bindings, list):
+        raise MailboxError("invalid_binding")
+    directory = LaneDirectory(
+        lane=lane, tribe_ref=tribe_ref, bindings=bindings, clock=clock
+    )
+    address = config["address"]
+    # The local active body states its own address; peers read it from intake.
+    own = bind_address(
+        signer=signer,
+        address=address,
+        being_ref=being_ref,
+        mailbox_key=unb64url(credential["body"]["signing_key"]["public"], length=32),
+    )
+    if not directory.add(own):
+        raise MailboxError("local_address_unbound")
+    homes = {row["being_ref"]: row["address"] for row in config["homes"]}
+    routes = {row["address"]: row["endpoint"] for row in config["routes"]}
+    listen = (config["listen"]["host"], int(config["listen"]["port"]))
+    mailbox = Mailbox(
+        root / config["store"],
+        address=address,
+        signer=signer,
+        directory=directory,
+        sequence_floor=int(config.get("sequence_floor", 0)),
+    )
+    outbox = Outbox(
+        root / config["outbox_store"],
+        sender=address,
+        directory=directory,
+        transport=http_transport(routes.get),
+    )
+
+    def legacy_targets(destination: Mapping[str, Any] | None) -> list[str]:
+        if destination is not None:
+            being = destination.get("being_ref", "")
+            return [] if being in homes or not directory.is_member(being) else [being]
+        try:
+            members = lane.snapshot(tribe_ref, clock()).value["members"]
+        except Exception:
+            return []
+        return [
+            row["principal_id"]
+            for row in members
+            if row.get("state") == "active"
+            and row["principal_id"] not in homes
+            and row["principal_id"] != being_ref
+        ]
+
+    def recipients(destination: Mapping[str, Any] | None) -> list[str]:
+        if destination is not None:
+            home = homes.get(destination.get("being_ref", ""))
+            return [] if home is None else [home]
+        return [home for being, home in homes.items() if directory.is_member(being)]
+
+    channel = MailboxChannel(
+        mailbox=mailbox,
+        outbox=outbox,
+        author={"being_ref": being_ref, "embodiment_id": embodiment_id},
+        signer=signer,
+        recipients=recipients,
+        policy={"address": address, "tribe_ref": tribe_ref, "homes": homes},
+        we=tuple(config.get("we", ())),
+        legacy=legacy,
+        legacy_targets=legacy_targets,
+        echo=None
+        if "echo" not in config
+        else journal_echo(
+            socket_path=config["echo"]["socket"],
+            surface_ref=config["echo"]["surface_ref"],
+            audience=config["echo"]["audience"],
+        ),
+    )
+    peers = sorted({url for other, url in routes.items() if other != address})
+    return MailboxHost(
+        listen,
+        mailbox,
+        outbox,
+        bindings=(own,),
+        directory=directory,
+        peers=tuple(peers),
+    ), channel
+
+
+def _decode(raw: bytes) -> dict[str, Any]:
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise MailboxError("corrupt_record")
+    return value
