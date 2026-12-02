@@ -2326,7 +2326,9 @@ def admit_group_application(
         messaging = composed.service.messaging
         if messaging is None:
             raise MessagingConfigError("messaging_group_admission_conflict")
-        group = messaging.channels[application["tribe"]["channel_id"]]
+        from .mailbox import tribe_group
+
+        group = tribe_group(messaging.channels[application["tribe"]["channel_id"]])
         if not isinstance(group, GroupMessaging):
             raise MessagingConfigError("messaging_group_admission_conflict")
         roster = group.receiving_roster()
@@ -3779,12 +3781,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 return 0
             assert runtime.service.messaging is not None
             if args.command == "reconcile-intake":
+                from .mailbox import tribe_group
                 from .messaging import GroupMessaging
 
                 groups = [
-                    channel
+                    tribe_group(channel)
                     for channel in runtime.service.messaging.channels.values()
-                    if isinstance(channel, GroupMessaging)
+                    if isinstance(tribe_group(channel), GroupMessaging)
                 ]
                 if len(groups) != 1:
                     raise ValueError("tribe_intake_owner_required")

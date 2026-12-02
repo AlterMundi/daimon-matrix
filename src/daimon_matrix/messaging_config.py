@@ -2341,7 +2341,11 @@ def load_application(
             messaging = view.service.messaging
             if messaging is None:
                 raise MessagingConfigError("messaging_group_composition_rejected")
-            loaded_group = messaging.channels[application["tribe"]["channel_id"]]
+            from .mailbox import tribe_group
+
+            loaded_group = tribe_group(
+                messaging.channels[application["tribe"]["channel_id"]]
+            )
             if not isinstance(loaded_group, GroupMessaging):
                 raise MessagingConfigError("messaging_group_composition_rejected")
             authorities = {}

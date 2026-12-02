@@ -1507,8 +1507,9 @@ class HostedWeave:
                         or context.deliveries.get(channel_id) is not channel
                     ):
                         raise ValueError
-                    if isinstance(channel, GroupMessaging):
-                        channel.validate(self)
+                    legacy = getattr(channel, "legacy", channel)
+                    if isinstance(legacy, GroupMessaging):
+                        legacy.validate(self)
                     continue
                 if (
                     not isinstance(channel_id, str)
@@ -1533,8 +1534,9 @@ class HostedWeave:
                         or context.channels.get(channel_id) is not delivery
                     ):
                         raise ValueError
-                    if isinstance(delivery, GroupMessaging):
-                        delivery.validate(self)
+                    legacy = getattr(delivery, "legacy", delivery)
+                    if isinstance(legacy, GroupMessaging):
+                        legacy.validate(self)
                     continue
                 if (
                     not isinstance(channel_id, str)

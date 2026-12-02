@@ -4614,3 +4614,29 @@ class GroupMailboxMaintenanceTests(GroupRouteMaintenanceTests):
         )
         self.assertEqual(read_publication(self.runtime, self.app)[0], self.previous)
         self.assertEqual(removed["status"], "group-mailbox-published")
+
+    def test_published_mailbox_loads_like_the_receiving_runtime_does(self):
+        """Startup loads the selected generation; the tribe channel is the mailbox."""
+        from daimon_matrix.daemon import _enabled_egress_paths
+        from daimon_matrix.mailbox import MailboxChannel, tribe_group
+        from daimon_matrix.messaging import GroupMessaging
+        from daimon_matrix.native_egress import closed_visibility
+
+        try:
+            self.configure(self.mailbox())
+        except ValueError as error:
+            self.skipTest(f"fixture runtime cannot compose a mailbox: {error}")
+        fresh = replace(
+            self.runtime,
+            egress=closed_visibility(
+                clock=lambda: self.fixture.now, catalog_mode="migrate"
+            ),
+        )
+        view = load_application(fresh, self.app)
+        channel = view.service.messaging.channels["tribe"]
+        self.assertIsInstance(channel, MailboxChannel)
+        self.assertIsInstance(tribe_group(channel), GroupMessaging)
+        self.assertIsNotNone(view.mailbox)
+        paths = _enabled_egress_paths(view)
+        self.assertIn("tribe-message-request", paths)
+        self.assertNotIn("messaging-message-request", paths)

@@ -1281,6 +1281,18 @@ class _IntakeHandler(BaseHTTPRequestHandler):
 ECHO_PART_CHARS = 4000
 
 
+def tribe_group(channel: Any) -> Any:
+    """The reader-gated group behind a tribe channel, if any.
+
+    During migration a mailbox channel keeps the replaced group for its old
+    intake, egress and authority views; code that needs the group itself
+    (authority resolution, egress paths, intake reconciliation) uses this.
+    """
+    if isinstance(channel, MailboxChannel):
+        return channel.legacy
+    return channel
+
+
 def journal_echo(
     *,
     socket_path: str,
