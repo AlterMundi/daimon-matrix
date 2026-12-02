@@ -1285,7 +1285,7 @@ def journal_echo(
     *,
     socket_path: str,
     surface_ref: str,
-    audience: Mapping[str, Any],
+    audience: Any,
     lifetime_ms: int = 600_000,
 ) -> Callable[[Mapping[str, Any]], None]:
     """Echo a mailbox send into the owner's conversation journal.
@@ -1323,7 +1323,7 @@ def journal_echo(
                 "binding_sha256": binding,
                 "not_after_ms": not_after,
                 "surface_ref": surface_ref,
-                "audience": dict(audience),
+                "audience": json.loads(json.dumps(audience)),
                 "part_index": index,
                 "part_count": min(len(parts), 32),
                 "text": part,
