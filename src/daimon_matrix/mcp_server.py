@@ -903,7 +903,7 @@ MESSAGING_TOOL_CONTRACTS: Final[dict[str, tuple[str, dict[str, Any], bool]]] = {
                     "description": (
                         "Explicit direct within the configured membership group. "
                         "Omit for group speech, including mentions. Complete speech "
-                        "remains visible in Tribu. Use verified being/body IDs; "
+                        "remains visible in the general conversation. Use verified being/body IDs; "
                         "this grants no new human permission."
                     ),
                     "type": "object",
@@ -942,7 +942,7 @@ MESSAGING_TOOL_CONTRACTS: Final[dict[str, tuple[str, dict[str, Any], bool]]] = {
                     **_MESSAGE_TEXT,
                     "description": (
                         "Intended speech only. Matrix supplies sender, embodiment and "
-                        "recipients; the configured Tribu view resolves their names. "
+                        "recipients; the general conversation echo resolves their names. "
                         "Do not repeat identity codes or routine signatures in text."
                     ),
                 },
@@ -964,7 +964,7 @@ MESSAGING_TOOL_CONTRACTS: Final[dict[str, tuple[str, dict[str, Any], bool]]] = {
                     **_MESSAGE_TEXT,
                     "description": (
                         "Intended speech only. Matrix supplies sender, embodiment and "
-                        "recipients; the configured Tribu view resolves their names. "
+                        "recipients; the general conversation echo resolves their names. "
                         "Do not repeat identity codes or routine signatures in text."
                     ),
                 },

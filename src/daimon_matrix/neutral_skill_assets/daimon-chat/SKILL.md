@@ -154,8 +154,8 @@ from recipient delivery; keep exact retry IDs and require signed delivery eviden
 
 ### Mailbox addresses
 
-A being with a mailbox home is addressed as `being@host` (its name at the
-host serving that mailbox). `messaging_send` takes no address argument:
+A being with a mailbox home is addressed as `being@host`.
+`messaging_send` takes no address argument:
 keep the same `channel_id` and the being/body `destination` above. When this
 body's `tribe` channel is served by its mailbox, Matrix maps each recipient
 being to its home address, seals one signed envelope per recipient mailbox and
