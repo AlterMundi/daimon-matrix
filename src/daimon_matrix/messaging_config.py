@@ -544,6 +544,45 @@ GROUP_APPLICATION_SCHEMA = _object(
         "client": APPLICATION_JSON_SCHEMA["properties"]["client"],
     }
 )
+# Optional daimon@host mailbox. Present: the tribe channel is served by the
+# host mailbox and its outbox instead of per-body reader-gated delivery.
+# Absent: every existing group configuration keeps its meaning.
+_MAILBOX_ROW = {"type": "string", "minLength": 3, "maxLength": 320}
+_MAILBOX = _object(
+    {
+        "address": _MAILBOX_ROW,
+        "listen": SPECIFICATION_SCHEMA["properties"]["listen"],
+        "store": _LEAF,
+        "outbox_store": _LEAF,
+        "bindings": _LEAF,
+        "homes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": _object({"being_ref": _TEXT, "address": _MAILBOX_ROW}),
+        },
+        "routes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 256,
+            "items": _object(
+                {
+                    "address": _MAILBOX_ROW,
+                    "endpoint": {"type": "string", "minLength": 8, "maxLength": 512},
+                }
+            ),
+        },
+    }
+)
+# Optional: this being's mailboxes on its other hosts, for /we messages.
+_MAILBOX["properties"]["we"] = {
+    "type": "array",
+    "minItems": 0,
+    "maxItems": 64,
+    "items": _MAILBOX_ROW,
+}
+for _group_schema in (GROUP_SPECIFICATION_SCHEMA, GROUP_APPLICATION_SCHEMA):
+    _group_schema["properties"]["mailbox"] = _MAILBOX
 
 
 def application_routes(application: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -789,6 +828,17 @@ def _validate_group_shape(application: Any, *, specification: bool) -> None:
     names += list(files)
     if len(set(names)) != len(names):
         raise ValueError()
+    mailbox = application.get("mailbox")
+    if mailbox is not None:
+        names += [mailbox["store"], mailbox["outbox_store"], mailbox["bindings"]]
+        ipaddress.IPv4Address(mailbox["listen"]["host"])
+        for row in mailbox["routes"]:
+            endpoint = urlsplit(row["endpoint"])
+            if endpoint.scheme not in {"http", "https"} or endpoint.hostname is None:
+                raise ValueError()
+            ipaddress.ip_address(endpoint.hostname)
+        if len(set(names)) != len(names):
+            raise ValueError()
     if not specification and application["client"]["secret_file"] != "client.key":
         raise ValueError()
 
@@ -1871,9 +1921,25 @@ def _compose_group(
             raise ValueError()
         read_capability_state(runtime, selected.descriptor)
 
+    tribe_channel: Any = group
+    mailbox_host = None
+    if "mailbox" in application:
+        from .mailbox import compose_mailbox
+
+        if runtime.peer_context is None:
+            raise MessagingConfigError("messaging_mailbox_custody_unavailable")
+        mailbox_host, tribe_channel = compose_mailbox(
+            application["mailbox"],
+            root=root,
+            lane=lane,
+            tribe_ref=application["tribe"]["policy"]["tribe_ref"],
+            sign=runtime.peer_context.custody.sign,
+            clock=service.clock,
+        )
+        controllers = []
     messaging = MessagingServiceContext(
-        channels={channel_id: group},
-        deliveries={channel_id: group},
+        channels={channel_id: tribe_channel},
+        deliveries={channel_id: tribe_channel},
         client_channels={capability.client_id: frozenset({channel_id})},
         capability_guard=capability_guard,
         labels=service.labels,
@@ -1895,6 +1961,7 @@ def _compose_group(
             ingresses["evidence"],
             ingresses["message"],
         ),
+        mailbox=mailbox_host,
     )
 
 

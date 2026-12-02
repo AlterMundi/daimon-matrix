@@ -380,6 +380,13 @@ def _we_conversation_entry(event: Mapping[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def _tribe_delivery(delivery: Any) -> bool:
+    """A tribe channel: reader-gated group delivery or the host mailbox."""
+    from .mailbox import MailboxChannel
+
+    return isinstance(delivery, (GroupMessaging, MailboxChannel))
+
+
 def _closed(value: Any, fields: set[str]) -> Mapping[str, Any]:
     if not isinstance(value, Mapping) or set(value) != fields:
         raise ServiceError("invalid_params")
@@ -1494,13 +1501,14 @@ class HostedWeave:
                 self.origin, require_active=True
             )
             for channel_id, channel in context.channels.items():
-                if isinstance(channel, GroupMessaging):
+                if _tribe_delivery(channel):
                     if (
                         _MESSAGING_CHANNEL_ID.fullmatch(channel_id) is None
                         or context.deliveries.get(channel_id) is not channel
                     ):
                         raise ValueError
-                    channel.validate(self)
+                    if isinstance(channel, GroupMessaging):
+                        channel.validate(self)
                     continue
                 if (
                     not isinstance(channel_id, str)
@@ -1519,13 +1527,14 @@ class HostedWeave:
                 ):
                     raise ValueError
             for channel_id, delivery in context.deliveries.items():
-                if isinstance(delivery, GroupMessaging):
+                if _tribe_delivery(delivery):
                     if (
                         _MESSAGING_CHANNEL_ID.fullmatch(channel_id) is None
                         or context.channels.get(channel_id) is not delivery
                     ):
                         raise ValueError
-                    delivery.validate(self)
+                    if isinstance(delivery, GroupMessaging):
+                        delivery.validate(self)
                     continue
                 if (
                     not isinstance(channel_id, str)
@@ -1548,7 +1557,7 @@ class HostedWeave:
         incoming: str | None = None,
     ) -> Callable[[], None]:
         delivery = context.deliveries[outgoing]
-        if isinstance(delivery, GroupMessaging):
+        if isinstance(delivery, GroupMessaging) or _tribe_delivery(delivery):
 
             def authorize_group() -> None:
                 current = self._messaging_context()
@@ -1661,12 +1670,12 @@ class HostedWeave:
             incoming = context.channels[value["received_channel_id"]]
             delivery = context.deliveries[value["channel_id"]]
             if "coordination" in value:
-                if not isinstance(delivery, GroupMessaging):
+                if not _tribe_delivery(delivery):
                     raise ValueError("coordination_requires_tribe")
                 from .execution_instruction import coordination_metadata
 
                 bound["coordination"] = coordination_metadata(value["coordination"])
-            if bound and not isinstance(delivery, GroupMessaging):
+            if bound and not _tribe_delivery(delivery):
                 raise ValueError("bounded_authoring_requires_tribe")
             if isinstance(delivery, MessagingDelivery) and not isinstance(
                 incoming, MessagingChannel
@@ -1755,16 +1764,16 @@ class HostedWeave:
                 raise ValueError
             delivery = context.deliveries[channel_id]
             if "coordination" in value:
-                if not isinstance(delivery, GroupMessaging):
+                if not _tribe_delivery(delivery):
                     raise ValueError("coordination_requires_tribe")
                 from .execution_instruction import coordination_metadata
 
                 bound["coordination"] = coordination_metadata(value["coordination"])
-            if bound and not isinstance(delivery, GroupMessaging):
+            if bound and not _tribe_delivery(delivery):
                 raise ValueError("bounded_authoring_requires_tribe")
             directed: dict[str, Any] = {}
             if "destination" in value:
-                if not isinstance(delivery, GroupMessaging):
+                if not _tribe_delivery(delivery):
                     raise ValueError("tribe_direct_channel_required")
                 from .tribe_conversation import direct_destination
 

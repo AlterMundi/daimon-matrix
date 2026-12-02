@@ -254,6 +254,7 @@ class HostedRuntime:
     peer_context: PeerClientContext | None = None
     peer_listen: tuple[str, int] | None = None
     messaging_http: MessagingHTTPContext | None = None
+    mailbox: Any = None
 
     def create_delivery_custody(self) -> DeliveryCustody:
         """Reuse loaded keys without reopening custody or enabling messaging."""
