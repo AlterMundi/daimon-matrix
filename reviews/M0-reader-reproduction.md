@@ -165,3 +165,23 @@ failing paths. The development venv has no pytest, so unittest is used. The new 
 imports `src` modules, `tests.reader_fixtures` and, for the end-to-end case, the existing
 `tests.test_group_messaging_runtime` fixture. It is not part of the installed-wheel or
 conformance test sets.
+
+
+## 5. Heartbeat attention (DaimonApp), finite and continuous
+
+Read on DaimonApp `origin/master` (2026-12-02), `src/store/heartbeat/producer.rs`.
+Each stop is named by its predicate in `heartbeat_begin_check`
+(the check-admission guard around line 1160) and `compact_resolved_on`.
+
+| Case | Predicate | Result today |
+|---|---|---|
+| Finite contract expiry | `!continuous_on(..) && (now >= contract.expires_at_unix_ms \|\| checks >= contract.max_checks)` | Checks stop by design. This is the budget the messaging plan removes (60 s, no budgets/expiry). The 2026-11-07 expiry and the last heartbeat turn on 2026-11-27 came from this and the next row. |
+| Return queue at capacity, continuous | `native_returns.len() >= metadata_limits(..).0` | Was a silent stall since 2026-11-27 (one pending `retained_unsent` held compaction; terminal unreported outcomes never retired). Fixed in DaimonApp #1241 (merged 2026-12-01): at capacity compaction retires oldest terminal entries and logs an error. Regression: `continuous_retirement_keeps_unresolved_originals_and_rejects_old_page_replay`. |
+| Return queue at capacity, finite | same predicate; `compact_resolved_on` returns early when `!continuous_on(..)` | Still stops: finite mode never compacts, so a full queue refuses every check until the contract is renewed. Logged as an error since #1241, not recovered. |
+| Attempted-source set full | `seen.len() >= 256` | Both modes stop admitting checks; continuous mode prunes `seen` only inside `compact_resolved_on`, so a held compaction (unresolved execution) keeps it full. |
+| One unresolved execution | `executions::unresolved_on(human, entry)` | Holds both new checks and compaction until it resolves. Correct for one-at-a-time attention; no alert if it never resolves (the plan's "loop stopped > 3 min" alert covers this). |
+
+What M2 (#586) must not repeat: a budget or expiry on message attention, a queue whose
+retirement depends on a mode, a stop that only logs, and a single held entry that stops
+all intake. Mail intake in the mailbox (#585) is independent of this loop.
+
