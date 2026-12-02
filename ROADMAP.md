@@ -115,3 +115,13 @@ See [the current delivery map](docs/runbooks/tribe-updates.md). Complete the
 remaining integration/receiving-use work under #302/#437 and owning component
 issues; do not replace it with a chat-only interpretation or duplicate DaimonApp
 fleet implementation. Species remains deferred.
+
+## Secure Drop simplification — 2026-12-02
+
+Nicolás asked to review Secure Drop and make it simpler as part of the general
+refactor. A Home-published form was served as a download; the working hosted
+route was recorded only in private session state. Immediate guidance fix:
+[Skills#424](https://github.com/AlterMundi/Skills/pull/424). Simplification
+scope (one command to create, publish on the recorded route, verify and
+retire; route discovered from the capability map; shorter SKILL.md; no
+cryptographic change): [Skills#425](https://github.com/AlterMundi/Skills/issues/425).
