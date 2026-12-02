@@ -4640,3 +4640,8 @@ class GroupMailboxMaintenanceTests(GroupRouteMaintenanceTests):
         paths = _enabled_egress_paths(view)
         self.assertIn("tribe-message-request", paths)
         self.assertNotIn("messaging-message-request", paths)
+        if self.runtime.service.receiving is not None or any(
+            capability.client_id.endswith(":receiving-controller")
+            for capability in fresh.service.capabilities.values()
+        ):
+            self.assertIsNotNone(view.service.receiving)

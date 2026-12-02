@@ -1954,7 +1954,8 @@ def _compose_group(
             clock=service.clock,
             legacy=group,
         )
-        controllers = []
+        # The receiving controller keeps observing the reader gate of the
+        # group this mailbox keeps during migration (maintenance relies on it).
     messaging = MessagingServiceContext(
         channels={channel_id: tribe_channel},
         deliveries={channel_id: tribe_channel},
