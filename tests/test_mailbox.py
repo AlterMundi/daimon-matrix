@@ -16,6 +16,7 @@ from daimon_matrix.mailbox import (
     DEFAULT_LIMITS,
     INTAKE_PATH,
     IntakeServer,
+    LaneDirectory,
     Limits,
     Mailbox,
     MailboxError,
@@ -399,6 +400,97 @@ class RelayTests(unittest.TestCase):
             (failed["state"], failed["error"]), ("fallo", "conflicting_message")
         )
         self.assertFalse(failed["retrying"])
+
+
+class FakeAuthority:
+    def __init__(
+        self, bodies: dict[str, bytes], inactive: tuple[str, ...] = ()
+    ) -> None:
+        self.manifest = type("M", (), {})()
+        self.manifest.value = {
+            "embodiments": [
+                {
+                    "embodiment_id": body,
+                    "embodiment_credential_id": "cred:" + body,
+                    "status": "retired" if body in inactive else "active",
+                }
+                for body in bodies
+            ]
+        }
+        self.credentials = {
+            "cred:" + body: {
+                "body": {"signing_key": {"public": b64url(ed25519_public(seed))}}
+            }
+            for body, seed in bodies.items()
+        }
+
+
+class FakeLane:
+    def __init__(self) -> None:
+        self.seeds = {
+            "bob-claude": generate_ed25519_seed(),
+            "bob-codex": generate_ed25519_seed(),
+        }
+        self.inactive: tuple[str, ...] = ()
+        self.members = [{"principal_id": BOB, "state": "active"}]
+
+    def _active(self, being_ref: str) -> FakeAuthority:
+        if being_ref != BOB:
+            raise ValueError("unknown")
+        return FakeAuthority(self.seeds, self.inactive)
+
+    def snapshot(self, tribe_ref: str, at_ms: int) -> Any:
+        snapshot = type("S", (), {})()
+        snapshot.value = {"members": self.members}
+        return snapshot
+
+
+class LaneDirectoryTests(unittest.TestCase):
+    def test_binding_counts_only_when_an_active_body_of_the_being_serves_it(
+        self,
+    ) -> None:
+        lane = FakeLane()
+        claude = lane.seeds["bob-claude"]
+        good = bind_address(
+            signer=seed_signer(claude),
+            address="bob@host-b",
+            being_ref=BOB,
+            mailbox_key=ed25519_public(claude),
+        )
+        stranger = generate_ed25519_seed()
+        foreign_key = bind_address(
+            signer=seed_signer(claude),
+            address="bob@host-c",
+            being_ref=BOB,
+            mailbox_key=ed25519_public(stranger),
+        )
+        forged = bind_address(
+            signer=seed_signer(stranger),
+            address="bob@host-d",
+            being_ref=BOB,
+            mailbox_key=ed25519_public(stranger),
+        )
+        directory = LaneDirectory(
+            lane=lane,
+            tribe_ref="tribe",
+            bindings=[good, foreign_key, forged],
+            clock=lambda: 1,
+        )
+        self.assertEqual(directory.address_being("bob@host-b"), BOB)
+        self.assertEqual(directory.mailbox_key("bob@host-b"), ed25519_public(claude))
+        self.assertIsNone(directory.address_being("bob@host-c"))
+        self.assertIsNone(directory.address_being("bob@host-d"))
+        self.assertEqual(
+            directory.author_key(BOB, "bob-codex"),
+            ed25519_public(lane.seeds["bob-codex"]),
+        )
+        self.assertTrue(directory.is_member(BOB))
+        self.assertFalse(directory.is_member(ALICE))
+        lane.inactive = ("bob-claude",)
+        self.assertIsNone(directory.mailbox_key("bob@host-b"))
+        self.assertIsNone(directory.author_key(BOB, "bob-claude"))
+        lane.members = [{"principal_id": BOB, "state": "revoked"}]
+        self.assertFalse(directory.is_member(BOB))
 
 
 if __name__ == "__main__":

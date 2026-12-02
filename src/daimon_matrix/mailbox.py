@@ -636,6 +636,87 @@ class Outbox:
         }
 
 
+class LaneDirectory:
+    """Directory over a verified tribe lane plus signed address bindings.
+
+    `lane` is the runtime's verified tribe conversation: `_active(being)`
+    returns the being's current root authority and `snapshot(tribe, at_ms)`
+    its membership. A binding counts only when an active body credential of
+    the bound being signed it and the mailbox key is that body's signing key,
+    so a mailbox is always served by an active body of its daimon.
+    """
+
+    def __init__(
+        self,
+        *,
+        lane: Any,
+        tribe_ref: str,
+        bindings: list[Mapping[str, Any]],
+        clock: Callable[[], int],
+    ) -> None:
+        self.lane = lane
+        self.tribe_ref = tribe_ref
+        self.clock = clock
+        self._bindings: dict[str, dict[str, Any]] = {}
+        for binding in bindings:
+            body = binding.get("binding") if isinstance(binding, Mapping) else None
+            being = body.get("being_ref") if isinstance(body, Mapping) else None
+            if not isinstance(being, str):
+                continue
+            keys = self._active_keys(being)
+            for key in keys.values():
+                try:
+                    verified = verify_binding(binding, being_key=key)
+                except MailboxError:
+                    continue
+                if verified["mailbox_key"] in keys.values():
+                    self._bindings[verified["address"]] = verified
+                break
+
+    def _active_keys(self, being_ref: str) -> dict[str, bytes]:
+        try:
+            authority = self.lane._active(being_ref)
+        except Exception:
+            return {}
+        keys: dict[str, bytes] = {}
+        for row in authority.manifest.value["embodiments"]:
+            if row.get("status") != "active":
+                continue
+            credential = authority.credentials.get(row["embodiment_credential_id"])
+            try:
+                public = credential["body"]["signing_key"]["public"]
+                keys[row["embodiment_id"]] = unb64url(public, length=32)
+            except (KeyError, TypeError, ValueError):
+                continue
+        return keys
+
+    def address_being(self, address: str) -> str | None:
+        found = self._bindings.get(address)
+        return None if found is None else str(found["being_ref"])
+
+    def mailbox_key(self, address: str) -> bytes | None:
+        found = self._bindings.get(address)
+        if found is None:
+            return None
+        # A body that stopped being active no longer serves the address.
+        active = self._active_keys(found["being_ref"]).values()
+        key = found["mailbox_key"]
+        return key if isinstance(key, bytes) and key in active else None
+
+    def author_key(self, being_ref: str, embodiment_id: str) -> bytes | None:
+        return self._active_keys(being_ref).get(embodiment_id)
+
+    def is_member(self, being_ref: str) -> bool:
+        try:
+            snapshot = self.lane.snapshot(self.tribe_ref, self.clock())
+        except Exception:
+            return False
+        return any(
+            member.get("principal_id") == being_ref and member.get("state") == "active"
+            for member in snapshot.value["members"]
+        )
+
+
 def http_transport(
     endpoint: Callable[[str], str | None], *, timeout: float = 15.0
 ) -> Transport:
