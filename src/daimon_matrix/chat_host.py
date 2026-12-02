@@ -234,6 +234,7 @@ def serve_views(views: list[HostedRuntime], stop: threading.Event) -> None:
     listeners.extend(
         v.peer_listen for v in views if v.peer_dispatcher and v.peer_listen
     )
+    listeners.extend(v.mailbox.listen for v in views if v.mailbox is not None)
     if len(listeners) != len(set(listeners)) or len(
         {v.socket_path for v in views}
     ) != len(views):
