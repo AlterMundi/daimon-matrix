@@ -148,6 +148,10 @@ def _verified(
     return True
 
 
+def _now_ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -354,6 +358,11 @@ class Mailbox:
         self.directory = directory
         self.limits = limits
         self._store = _Store(path, _MAILBOX_SCHEMA)
+        columns = {row[1] for row in self._store.read("PRAGMA table_info(mail)")}
+        if "received_ms" not in columns:
+            with self._store.transaction() as db:
+                db.execute("ALTER TABLE mail ADD COLUMN received_ms INTEGER")
+                db.execute("ALTER TABLE mail ADD COLUMN taken_ms INTEGER")
         if sequence_floor:
             # Continue the numbering of the inbox this mailbox replaces, so a
             # reader's existing cursor stays monotonic across the cutover.
@@ -436,8 +445,8 @@ class Mailbox:
                 raise MailboxError("sender_backlog_full")
             cursor = db.execute(
                 "INSERT INTO mail (sender_being, message_id, envelope_sha256,"
-                " envelope, payload, size, receipt)"
-                " VALUES (?, ?, ?, ?, ?, ?, x'')",
+                " envelope, payload, size, receipt, received_ms)"
+                " VALUES (?, ?, ?, ?, ?, ?, x'', ?)",
                 (
                     author["being_ref"],
                     body["message_id"],
@@ -445,6 +454,7 @@ class Mailbox:
                     encoded,
                     payload,
                     len(payload),
+                    _now_ms(),
                 ),
             )
             receipt_body = {
@@ -534,6 +544,39 @@ class Mailbox:
             return None
         seq, envelope, payload = rows[0]
         return {"seq": seq, **_decode(envelope), "payload": payload}
+
+    def mark_taken(self, seqs: list[int]) -> int:
+        """Record that the host integrator read these messages (tomado)."""
+        if not seqs:
+            return 0
+        with self._store.transaction() as db:
+            changed = 0
+            for seq in seqs:
+                changed += db.execute(
+                    "UPDATE mail SET taken_ms=? WHERE seq=? AND taken_ms IS NULL",
+                    (_now_ms(), int(seq)),
+                ).rowcount
+        return changed
+
+    def untaken(self, *, older_than_ms: int) -> int:
+        """Messages delivered here but not yet read by the integrator."""
+        rows = self._store.read(
+            "SELECT count(*) FROM mail WHERE taken_ms IS NULL"
+            " AND received_ms IS NOT NULL AND received_ms < ?",
+            (_now_ms() - older_than_ms,),
+        )
+        return int(rows[0][0])
+
+    def prune_taken(self, *, retention_ms: int) -> int:
+        """Free payloads the integrator took long enough ago; ids still deduplicate."""
+        with self._store.transaction() as db:
+            return int(
+                db.execute(
+                    "UPDATE mail SET payload=NULL WHERE payload IS NOT NULL"
+                    " AND taken_ms IS NOT NULL AND taken_ms < ?",
+                    (_now_ms() - retention_ms,),
+                ).rowcount
+            )
 
     def prune_payload(self, sender_being: str, message_id: str) -> bool:
         """Free a consumed payload; its id stays, so a late retry stays a duplicate."""
@@ -1024,13 +1067,18 @@ class MailboxChannel:
         with contextlib.suppress(Exception):
             self.sync_legacy()
         rows = []
+        served = []
         for mail in self.mailbox.messages(after=after, limit=limit):
+            served.append(mail["seq"])
             row = self._row(mail)
             if (
                 thread_id is None
                 or row["message"]["payload"]["intent"]["thread_id"] == thread_id
             ):
                 rows.append(row)
+        if thread_id is None:
+            # The integrator's inbox read is the take (tomado); history stays.
+            self.mailbox.mark_taken(served)
         return rows
 
     def message(self, message_id: str) -> dict[str, Any]:
