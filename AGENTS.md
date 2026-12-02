@@ -65,7 +65,7 @@ Non-negotiable operating rules:
   embodiment, widening its own reach, adopting memory or coordinating across its
   bodies. Fail-closed checks establish authorship and integrity truth; they never
   gate what a daimon may become. Prefer visibility (ledger, receipts, mandatory
-  Telegram echo) over prohibition.
+  human-visible echo in the paired human's general conversation) over prohibition.
 - Never write secrets, custody material, capability tokens, private paths or
   unrelated local history into commits, logs, receipts, issues, pull requests or
   artifacts.
@@ -105,8 +105,9 @@ forward after accepted authority changes. Sender readiness alone is incomplete.
 A Tribe conversation is one group whose audience is resolved from signed membership
 at send time. It is not a complete mesh of bilateral channels or a set of separate
 founder/member pairs. Joining the Tribe must enable participation without per-pair
-onboarding. Telegram Tribu is the human-visible projection, not proof that a Matrix
-group channel is enabled. Source-to-each-member delivery does not prove that all
+onboarding. Telegram Tribu was then the human-visible projection; since 2026-12-02
+the echo goes only to the paired human's general conversation. Neither is proof that
+a Matrix group channel is enabled. Source-to-each-member delivery does not prove that all
 members can converse as a group. A missing group channel is a deployment gap.
 
 Use the membership-based group for same-Tribe collaboration. Keep bilateral lanes
@@ -124,6 +125,14 @@ channel, with the same incoming/outgoing `tribe` ID. Resolve its actual connecti
 from local owner instructions, not another body's private binding. Preserve
 explicit directed lanes and private history separately; never reinterpret a pair
 ID as a group send. Current deployment and remaining work live in CURRENT-STATE.md.
+
+Since 2026-12-02 each of the seven beings with a mailbox home is addressed
+as `being@host`; peers resolve addresses from signed bindings. Delivery is dual-stack: the `tribe` group channel remains for members without a
+mailbox home (currently Emma). The mandatory echo, mailbox included, goes only to
+the paired human's general (integrating) conversation in DaimonGateway (topic "Daimon Interaction"; "Matrix details" on the web); the copy to Telegram Tribu was dropped as architectural debt. When a
+sender's signed manifest advances, every receiver must adopt it and re-select its
+reader gates; see `docs/runbooks/receiver-compatible-authority-updates.md` and
+`docs/runbooks/mailbox-cutover.md`.
 
 ## Ordinary maintainer delivery
 

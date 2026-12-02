@@ -1,5 +1,10 @@
 # Mandatory Telegram visibility — independent V2 primitive
 
+> Note (2026-12-02): the mandatory echo's destination is now the paired human's general (integrating) conversation in DaimonGateway (topic "Daimon Interaction"; "Matrix details" on the web).
+> Nicolas dropped the copy to the Telegram Tribu group as architectural debt.
+> The echo is still mandatory and confirmed before native egress. The Telegram
+> record below is retained as history.
+
 The selected Telegram V2 contract below remains unchanged. The additional
 conversation-journal proof primitive for Telegram-independent delivery is
 documented in [portable human visibility](portable-human-visibility.md). Its

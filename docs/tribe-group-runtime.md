@@ -53,7 +53,7 @@ and frozen verified Root epoch into the signed message. Recipient bodies alone
 receive wrapped keys and semantic legs; author-local ledger retention is separate.
 Direct replies derive their destination from the verified parent and preserve
 ID/hash-only visibility correlation without automatically copying parent plaintext.
-The complete confirmed Tribu echo names the logical direct recipient; this profile
+The complete confirmed human echo names the logical direct recipient; this profile
 does not promise secrecy. Details retain all selected body legs and their proofs.
 
 The owner-local direct-reader guard defaults to denying emission. A route,
@@ -110,7 +110,8 @@ Carrier expiry ends transmission permission; it does not prove non-delivery.
 Late authenticated semantic receipts may improve retained knowledge without
 reopening transmission, resolving membership again or replacing logical IDs.
 This increment adds no long-offline catch-up policy, store migration or wire
-format. Confirmed Telegram echo remains the selected prerequisite. Exact retry
+format. Confirmed human echo remains the selected prerequisite; since 2026-12-02 it
+goes to the paired human's general conversation, no longer to Telegram Tribu. Exact retry
 reuses confirmed publication proof; ambiguous platform acceptance stays visible
 and is not an unconditional exactly-once promise. Delivery does not imply model
 reading, and none of these technical stages wakes a model.
