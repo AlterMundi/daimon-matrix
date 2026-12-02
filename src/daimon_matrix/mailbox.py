@@ -20,15 +20,19 @@ Peer content is data. Nothing here interprets payloads or grants authority.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
@@ -57,6 +61,19 @@ ENVELOPE_FIELDS = {
     "payload_bytes",
 }
 MAX_BACKOFF_SECONDS = 3600.0
+INTAKE_PATH = "/dm-mailbox/v1/intake"
+# Refusals that a retry of the identical envelope can never change.
+TERMINAL_REFUSALS = frozenset(
+    {
+        "invalid_envelope",
+        "wrong_mailbox",
+        "unknown_sender_address",
+        "bad_signature",
+        "payload_too_large",
+        "payload_mismatch",
+        "conflicting_message",
+    }
+)
 
 
 class MailboxError(ValueError):
@@ -95,14 +112,21 @@ class Directory(Protocol):
 
 
 Transport = Callable[[str, Mapping[str, Any], bytes], Mapping[str, Any]]
+Signer = Callable[[bytes], bytes]
+"""Signs a preimage with a custody-held Ed25519 key (e.g. a body credential)."""
 
 
-def _sign(seed: bytes, domain: str, body: Mapping[str, Any]) -> str:
-    return str(
-        b64url(
-            Ed25519PrivateKey.from_private_bytes(seed).sign(domain_bytes(domain, body))
-        )
-    )
+def seed_signer(seed: bytes) -> Signer:
+    """A signer over a raw Ed25519 seed, for fixtures and local tools."""
+    key = Ed25519PrivateKey.from_private_bytes(seed)
+    return key.sign
+
+
+def _sign(signer: Signer, domain: str, body: Mapping[str, Any]) -> str:
+    signature = signer(domain_bytes(domain, body))
+    if not isinstance(signature, bytes) or len(signature) != 64:
+        raise MailboxError("signer_failed")
+    return str(b64url(signature))
 
 
 def _verified(
@@ -132,7 +156,7 @@ def _uuid(value: Any) -> bool:
 
 def seal(
     *,
-    seed: bytes,
+    signer: Signer,
     sender: str,
     recipient: str,
     author: Mapping[str, str],
@@ -160,11 +184,11 @@ def seal(
         "payload_bytes": len(payload),
     }
     _check_shape(body)
-    return {"envelope": body, "signature": _sign(seed, ENVELOPE_SCHEMA, body)}
+    return {"envelope": body, "signature": _sign(signer, ENVELOPE_SCHEMA, body)}
 
 
 def bind_address(
-    *, seed: bytes, address: str, being_ref: str, mailbox_key: bytes
+    *, signer: Signer, address: str, being_ref: str, mailbox_key: bytes
 ) -> dict[str, Any]:
     """The being's signed statement: its mailbox for `address` uses this key."""
     if (
@@ -179,7 +203,7 @@ def bind_address(
         "being_ref": being_ref,
         "mailbox_key": b64url(mailbox_key),
     }
-    return {"binding": body, "signature": _sign(seed, BINDING_SCHEMA, body)}
+    return {"binding": body, "signature": _sign(signer, BINDING_SCHEMA, body)}
 
 
 def verify_binding(
@@ -238,7 +262,9 @@ def _check_shape(body: Any) -> None:
 
 
 def _connect(path: Path) -> sqlite3.Connection:
-    connection = sqlite3.connect(path, isolation_level=None, timeout=30)
+    connection = sqlite3.connect(
+        path, isolation_level=None, timeout=30, check_same_thread=False
+    )
     connection.execute("PRAGMA journal_mode=WAL")
     connection.execute("PRAGMA synchronous=FULL")
     return connection
@@ -248,24 +274,38 @@ class _Store:
     def __init__(self, path: Path, schema: str) -> None:
         self.db = _connect(Path(path))
         self.db.executescript(schema)
+        self.lock = threading.RLock()
 
     def transaction(self) -> _Transaction:
-        return _Transaction(self.db)
+        return _Transaction(self.db, self.lock)
+
+    def read(self, sql: str, parameters: tuple[Any, ...] = ()) -> list[Any]:
+        with self.lock:
+            return self.db.execute(sql, parameters).fetchall()
 
     def close(self) -> None:
         self.db.close()
 
 
 class _Transaction:
-    def __init__(self, db: sqlite3.Connection) -> None:
+    def __init__(self, db: sqlite3.Connection, lock: threading.RLock) -> None:
         self.db = db
+        self.lock = lock
 
     def __enter__(self) -> sqlite3.Connection:
-        self.db.execute("BEGIN IMMEDIATE")
+        self.lock.acquire()
+        try:
+            self.db.execute("BEGIN IMMEDIATE")
+        except BaseException:
+            self.lock.release()
+            raise
         return self.db
 
     def __exit__(self, kind: Any, *_: Any) -> None:
-        self.db.execute("ROLLBACK" if kind else "COMMIT")
+        try:
+            self.db.execute("ROLLBACK" if kind else "COMMIT")
+        finally:
+            self.lock.release()
 
 
 _MAILBOX_SCHEMA = """
@@ -291,14 +331,14 @@ class Mailbox:
         path: Path,
         *,
         address: str,
-        seed: bytes,
+        signer: Signer,
         directory: Directory,
         limits: Limits = DEFAULT_LIMITS,
     ) -> None:
         if not ADDRESS.match(address):
             raise MailboxError("invalid_address")
         self.address = address
-        self._seed = seed
+        self._signer = signer
         self.directory = directory
         self.limits = limits
         self._store = _Store(path, _MAILBOX_SCHEMA)
@@ -378,7 +418,7 @@ class Mailbox:
             }
             receipt = {
                 "receipt": receipt_body,
-                "signature": _sign(self._seed, RECEIPT_SCHEMA, receipt_body),
+                "signature": _sign(self._signer, RECEIPT_SCHEMA, receipt_body),
             }
             db.execute(
                 "UPDATE mail SET receipt=? WHERE seq=?",
@@ -388,11 +428,11 @@ class Mailbox:
 
     def messages(self, *, after: int = 0, limit: int = 64) -> list[dict[str, Any]]:
         """Stored mail in arrival order; payload is None once pruned."""
-        rows = self._store.db.execute(
-            "SELECT seq, envelope, payload FROM mail WHERE seq > ? ORDER BY seq LIMIT "
-            "?",
+        rows = self._store.read(
+            "SELECT seq, envelope, payload FROM mail WHERE seq > ? ORDER BY seq"
+            " LIMIT ?",
             (after, max(1, min(limit, 1024))),
-        ).fetchall()
+        )
         return [
             {"seq": seq, **_decode(envelope), "payload": payload}
             for seq, envelope, payload in rows
@@ -437,7 +477,7 @@ CREATE TABLE IF NOT EXISTS outbox (
   envelope_sha256 TEXT NOT NULL,
   envelope BLOB NOT NULL,
   payload BLOB NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('enviado', 'entregado')),
+  state TEXT NOT NULL CHECK (state IN ('enviado', 'entregado', 'fallo')),
   attempts INTEGER NOT NULL DEFAULT 0,
   last_error TEXT,
   receipt BLOB
@@ -519,10 +559,10 @@ class Outbox:
     def deliver_due(self, *, limit: int = 32) -> list[dict[str, Any]]:
         """Try every due message once. Failures back off; nothing is dropped."""
         now = self.clock()
-        rows = self._store.db.execute(
+        rows = self._store.read(
             "SELECT message_id, recipient, envelope, payload, attempts FROM outbox"
             " WHERE state='enviado' ORDER BY rowid"
-        ).fetchall()
+        )
         results: list[dict[str, Any]] = []
         for message_id, recipient, envelope, payload, attempts in rows:
             if len(results) >= limit:
@@ -544,11 +584,13 @@ class Outbox:
                     if isinstance(error, MailboxError)
                     else type(error).__name__
                 )
+                terminal = code in TERMINAL_REFUSALS
+                state = "fallo" if terminal else "enviado"
                 with self._store.transaction() as db:
                     db.execute(
-                        "UPDATE outbox SET attempts=attempts+1, last_error=?"
-                        " WHERE message_id=?",
-                        (code, message_id),
+                        "UPDATE outbox SET attempts=attempts+1, last_error=?,"
+                        " state=? WHERE message_id=?",
+                        (code, state, message_id),
                     )
                 self._due[message_id] = now + min(
                     MAX_BACKOFF_SECONDS, 2.0 ** min(attempts + 1, 12)
@@ -556,8 +598,8 @@ class Outbox:
                 results.append(
                     {
                         "message_id": message_id,
-                        "state": "enviado",
-                        "retrying": True,
+                        "state": state,
+                        "retrying": not terminal,
                         "error": code,
                     }
                 )
@@ -575,13 +617,14 @@ class Outbox:
         return results
 
     def status(self, message_id: str) -> dict[str, Any] | None:
-        row = self._store.db.execute(
+        found = self._store.read(
             "SELECT state, attempts, last_error, receipt FROM outbox"
             " WHERE message_id=?",
             (message_id,),
-        ).fetchone()
-        if row is None:
+        )
+        if not found:
             return None
+        row = found[0]
         state, attempts, error, receipt = row
         return {
             "message_id": message_id,
@@ -591,6 +634,113 @@ class Outbox:
             "last_error": error,
             "receipt": _decode(receipt) if receipt else None,
         }
+
+
+def http_transport(
+    endpoint: Callable[[str], str | None], *, timeout: float = 15.0
+) -> Transport:
+    """Deliver to the recipient host's intake endpoint over plain HTTP.
+
+    The envelope and receipt are signed, so the route only needs reachability
+    between hosts (today an encrypted overlay network between tribe hosts).
+    """
+
+    def send(recipient: str, wire: Mapping[str, Any], payload: bytes) -> dict[str, Any]:
+        url = endpoint(recipient)
+        if url is None:
+            raise MailboxError("no_route")
+        parts = urlsplit(url)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise MailboxError("no_route")
+        body = canonical_bytes({"wire": dict(wire), "payload": b64url(payload)})
+        kind = (
+            http.client.HTTPSConnection
+            if parts.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        connection = kind(parts.hostname, parts.port, timeout=timeout)
+        try:
+            connection.request(
+                "POST",
+                parts.path or INTAKE_PATH,
+                body=body,
+                headers={"Content-Type": "application/json"},
+            )
+            response = connection.getresponse()
+            raw = response.read(1024 * 1024)
+        finally:
+            connection.close()
+        answer = json.loads(raw) if raw else None
+        if response.status == 200 and isinstance(answer, dict):
+            return answer
+        if isinstance(answer, dict) and isinstance(answer.get("error"), str):
+            raise MailboxError(answer["error"])
+        raise ConnectionError(f"intake_status_{response.status}")
+
+    return send
+
+
+class IntakeServer(ThreadingHTTPServer):
+    """One HTTP intake for every mailbox served on this host."""
+
+    daemon_threads = True
+
+    def __init__(
+        self,
+        address: tuple[str, int],
+        mailboxes: Mapping[str, Mailbox],
+        *,
+        max_request_bytes: int = 2 * 1024 * 1024,
+    ) -> None:
+        self.mailboxes = dict(mailboxes)
+        self.max_request_bytes = max_request_bytes
+        super().__init__(address, _IntakeHandler)
+
+
+class _IntakeHandler(BaseHTTPRequestHandler):
+    server: IntakeServer
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def _answer(self, status: int, value: Mapping[str, Any]) -> None:
+        raw = canonical_bytes(dict(value))
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_POST(self) -> None:
+        if self.path != INTAKE_PATH:
+            self._answer(404, {"error": "not_found"})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            length = -1
+        if not 0 < length <= self.server.max_request_bytes:
+            self._answer(413, {"error": "request_too_large"})
+            return
+        try:
+            request = json.loads(self.rfile.read(length))
+            wire = request["wire"]
+            payload = unb64url(request["payload"])
+            mailbox = self.server.mailboxes.get(wire["envelope"]["to"])
+            if set(request) != {"wire", "payload"} or mailbox is None:
+                raise MailboxError("wrong_mailbox")
+            receipt = mailbox.intake(wire, payload)
+        except MailboxError as error:
+            status = 503 if error.code == "mailbox_full" else 400
+            self._answer(status, {"error": error.code})
+            return
+        except (ValueError, KeyError, TypeError):
+            self._answer(400, {"error": "invalid_envelope"})
+            return
+        except sqlite3.Error:
+            self._answer(503, {"error": "mailbox_unavailable"})
+            return
+        self._answer(200, receipt)
 
 
 def _decode(raw: bytes) -> dict[str, Any]:

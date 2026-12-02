@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import sqlite3
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from typing import Any
@@ -13,12 +14,16 @@ from daimon_core.canonical import b64url
 from daimon_core.identity import ed25519_public, generate_ed25519_seed
 from daimon_matrix.mailbox import (
     DEFAULT_LIMITS,
+    INTAKE_PATH,
+    IntakeServer,
     Limits,
     Mailbox,
     MailboxError,
     Outbox,
     bind_address,
+    http_transport,
     seal,
+    seed_signer,
     verify_binding,
 )
 
@@ -77,7 +82,7 @@ class MailboxTests(unittest.TestCase):
         return Mailbox(
             self.root / "bob.sqlite",
             address="bob@host-b",
-            seed=self.directory.mailbox_seed,
+            signer=seed_signer(self.directory.mailbox_seed),
             directory=self.directory,
             limits=limits,
         )
@@ -102,7 +107,7 @@ class MailboxTests(unittest.TestCase):
 
     def wire(self, payload: bytes = b"hola", **kwargs: Any) -> dict[str, Any]:
         return seal(
-            seed=self.directory.author_seed,
+            signer=seed_signer(self.directory.author_seed),
             sender="alice@host-a",
             recipient="bob@host-b",
             author=ALICE_BODY,
@@ -216,7 +221,7 @@ class MailboxTests(unittest.TestCase):
             self.mailbox.intake(wire, b"hola")
         self.assertEqual(refused.exception.code, "unknown_sender_address")
         misaddressed = seal(
-            seed=self.directory.author_seed,
+            signer=seed_signer(self.directory.author_seed),
             sender="alice@host-a",
             recipient="carol@host-a",
             author=ALICE_BODY,
@@ -284,7 +289,7 @@ class MailboxTests(unittest.TestCase):
             generate_ed25519_seed(),
             self.directory.mailbox_seed,
         )
-        self.mailbox._seed = real
+        self.mailbox._signer = seed_signer(real)
         [result] = self.outbox.deliver_due()
         self.assertEqual(result["error"], "receipt_unverified")
         self.assertEqual(
@@ -295,7 +300,10 @@ class MailboxTests(unittest.TestCase):
         being_seed = generate_ed25519_seed()
         key = ed25519_public(self.directory.mailbox_seed)
         binding = bind_address(
-            seed=being_seed, address="bob@host-b", being_ref=BOB, mailbox_key=key
+            signer=seed_signer(being_seed),
+            address="bob@host-b",
+            being_ref=BOB,
+            mailbox_key=key,
         )
         self.assertEqual(
             verify_binding(binding, being_key=ed25519_public(being_seed)),
@@ -311,6 +319,86 @@ class MailboxTests(unittest.TestCase):
         ):
             with self.assertRaises(MailboxError):
                 verify_binding(candidate, being_key=ed25519_public(signer))
+
+
+class RelayTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.directory = Directory()
+        self.mailbox = Mailbox(
+            root / "bob.sqlite",
+            address="bob@host-b",
+            signer=seed_signer(self.directory.mailbox_seed),
+            directory=self.directory,
+            limits=Limits(payload_bytes=64, mailbox_bytes=64, mailbox_messages=8),
+        )
+        self.server = IntakeServer(("127.0.0.1", 0), {"bob@host-b": self.mailbox})
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        port = self.server.server_address[1]
+        routes = {"bob@host-b": f"http://127.0.0.1:{port}{INTAKE_PATH}"}
+        self.clock = Clock()
+        self.outbox = Outbox(
+            root / "alice-outbox.sqlite",
+            sender="alice@host-a",
+            directory=self.directory,
+            transport=http_transport(routes.get, timeout=5),
+            clock=self.clock,
+        )
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(5)
+        self.mailbox.close()
+        self.outbox.close()
+        self.tmp.cleanup()
+
+    def wire(self, payload: bytes, **kwargs: Any) -> dict[str, Any]:
+        return seal(
+            signer=seed_signer(self.directory.author_seed),
+            sender="alice@host-a",
+            recipient="bob@host-b",
+            author=ALICE_BODY,
+            payload=payload,
+            **kwargs,
+        )
+
+    def test_http_relay_delivers_once_with_the_mailbox_receipt(self) -> None:
+        wire = self.wire(b"hola")
+        self.outbox.send(wire, b"hola")
+        [result] = self.outbox.deliver_due()
+        self.assertEqual(result["state"], "entregado")
+        self.assertEqual(len(self.mailbox.messages()), 1)
+
+    def test_a_terminal_refusal_stops_retrying_and_a_full_mailbox_retries(self) -> None:
+        first = self.wire(b"a" * 60)
+        self.outbox.send(first, b"a" * 60)
+        self.outbox.deliver_due()
+        full = self.wire(b"b" * 10)
+        self.outbox.send(full, b"b" * 10)
+        [retry] = self.outbox.deliver_due()
+        self.assertEqual((retry["state"], retry["error"]), ("enviado", "mailbox_full"))
+        self.assertTrue(retry["retrying"])
+        conflict = self.wire(b"c", message_id=first["envelope"]["message_id"])
+        # A different sender outbox cannot reuse an id the mailbox already holds.
+        other = Outbox(
+            Path(self.tmp.name) / "other.sqlite",
+            sender="alice@host-a",
+            directory=self.directory,
+            transport=self.outbox.transport,
+            clock=self.clock,
+        )
+        try:
+            other.send(conflict, b"c")
+            [failed] = other.deliver_due()
+        finally:
+            other.close()
+        self.assertEqual(
+            (failed["state"], failed["error"]), ("fallo", "conflicting_message")
+        )
+        self.assertFalse(failed["retrying"])
 
 
 if __name__ == "__main__":
