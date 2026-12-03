@@ -226,6 +226,9 @@ changing existing project writers or moving existing workspaces.
 
 ## Topic workspaces and repositories
 
+The [topic contract](topic-contract.md) is the full definition; this section
+summarises it.
+
 Each topic has one permanent workspace allocated by Gateway. Its execution
 directory and its per-turn output directories live inside that workspace and
 are resolved once per topic, never pointing at a shared checkout. Repositories

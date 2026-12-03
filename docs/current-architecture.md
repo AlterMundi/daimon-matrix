@@ -188,7 +188,7 @@ retain their original provenance but cannot override current contracts or state.
 
 ## Project contract and portability roadmap
 
-The [project contract](project-contract.md) defines projects, Git repositories,
+The [topic contract](topic-contract.md) defines what every topic has from creation, and the [project contract](project-contract.md) defines projects, Git repositories,
 distributed issues, topic workspaces and the house standard. Its acceptance milestones for moving
 conversations and projects between harnesses and bodies are kept in the
 private planning record.
