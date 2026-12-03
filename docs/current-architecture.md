@@ -77,6 +77,19 @@ adopted a sender's advanced signed manifest refuses that sender's messages; see
 [receiver-compatible authority updates](runbooks/receiver-compatible-authority-updates.md).
 Cutover and addresses: [mailbox cutover](runbooks/mailbox-cutover.md).
 
+**Membership v2 (decided 2026-12-03, [specification](../specs/tribe-membership.md);
+release and per-host rebuild pending).** Nicolás (the steward) and CompAII sign
+admissions to our tribe; Nicolás alone signs removals and decides membership of
+other tribes, and a being may belong to several. Every host adopts the signed
+records from its peers' `/dm-mailbox/v1/bindings` publication, together with the
+new member's authority anchored by its admission: no per-host approval,
+group republication or reader-gate selection. "Is member?" reads only those
+records. A tribe message goes once to each member being's home mailbox and its
+integrating conversation routes it inside the being, including to another
+harness on the same host. Each application is rebuilt once as
+`dm.messaging.application/v4`; the legacy group history is archived read-only.
+Until a host is rebuilt the paragraphs below describe what it runs.
+
 The [group contract](../specs/tribe-conversation.md) and
 [runtime](tribe-group-runtime.md) require every active Root body of every member
 in the frozen audience. Active authority does not mean online availability.

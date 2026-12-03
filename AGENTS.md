@@ -137,6 +137,18 @@ sender's signed manifest advances, every receiver must adopt it and re-select it
 reader gates; see `docs/runbooks/receiver-compatible-authority-updates.md` and
 `docs/runbooks/mailbox-cutover.md`.
 
+## Tribe membership v2 — Nicolas, 2026-12-03
+
+Normative: [`specs/tribe-membership.md`](specs/tribe-membership.md). Admission to
+our tribe is signed by Nicolás and CompAII and by nobody else; removal is
+signed by Nicolás alone; a being may belong to several tribes and Nicolás
+decides membership of the others. Every host adopts those signed records from
+its peers by itself (no per-pair approval, no group republication). A tribe
+message is delivered to the being's home mailbox and its integrating
+conversation routes it inside the being. Group applications are rebuilt once
+as v4, archiving their history read-only; nothing is deleted. Until a host is
+rebuilt, the dual-stack paragraph above describes what it runs.
+
 ## Ordinary maintainer delivery
 
 For directly human-authorized work, use the existing `Human-Authorization:`

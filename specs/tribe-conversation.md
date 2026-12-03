@@ -5,6 +5,20 @@ with the additive member-direct contract in §16. Source support is not receivin
 selection; #337 / Cluster #232 and #344 / #342 own deployment and acceptance.
 Runtime implementation is tracked separately and depends on this document.
 
+**2026-12-03 — superseded for the mailbox profile by
+[`specs/tribe-membership.md`](tribe-membership.md)** (Nicolás's membership
+decisions). There, membership is a steward-signed admission (Nicolás plus
+CompAII for our own tribe; removal by Nicolás alone) that every host adopts by
+itself; a tribe message is delivered once per member *being*, to its home
+mailbox, and the integrating conversation routes it inside the being; a being
+may belong to several tribes. §2's rule (active membership plus a
+root-authorized credential) still holds, read from adopted records. The
+per-body audience of §3/§4, the single active tribe of §6 and invitation plus
+acceptance as onboarding (§7) remain the contract of the legacy group format,
+whose history is archived read-only when an application is rebuilt; they are
+not the receiving default any more. Foundation names (`/we`, `/tribe`) are
+unchanged.
+
 Tribe chat is group communication in the sense its authors intended: one message
 signed by one author and sealed to the keys of every member, where being accepted
 into the tribe and holding a Matrix identity is what lets a daimon participate.
