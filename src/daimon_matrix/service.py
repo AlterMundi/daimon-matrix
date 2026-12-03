@@ -306,6 +306,18 @@ OPERATOR_CAPABILITY_PROFILES: Final = {
 Clock = Callable[[], int]
 
 
+# Reply refusals that mean the parent's audience could not be preserved exactly.
+_REPLY_AUDIENCE_REFUSALS = frozenset(
+    {
+        "tribe_reply_audience_unresolved",
+        "tribe_reply_channel_mismatch",
+        "tribe_reply_destination_mismatch",
+        "tribe_reply_parent_unknown",
+        "tribe_reply_thread_mismatch",
+    }
+)
+
+
 class ServiceError(ValueError):
     """A fully authenticated method request was invalid or refused."""
 
@@ -1709,6 +1721,11 @@ class HostedWeave:
             )
         except LedgerAuthoringExpired:
             raise ServiceError("messaging_authoring_authority_expired") from None
+        except ValueError as error:
+            if str(error) in _REPLY_AUDIENCE_REFUSALS:
+                # The parent's audience could not be kept exactly: nothing sent.
+                raise ServiceError("messaging_reply_audience_unresolved") from None
+            raise ServiceError("messaging_rejected") from None
         except Exception:
             raise ServiceError("messaging_rejected") from None
 

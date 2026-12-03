@@ -1740,6 +1740,76 @@ class GroupRuntimeTests(unittest.TestCase):
         self.assertNotIn("text", projection["reply_to"])
         self.assertEqual(projection["reply_to"]["event_id"], first["message_id"])
 
+    def test_being_direct_reply_keeps_being_granularity_and_single_recipient(self):
+        # Regression (2026-12-03): a reply to a direct message must never widen
+        # to the tribe group when the caller names no destination.
+        sender, receiver = self.groups
+        sender.direct_reader_ready = receiver.direct_reader_ready = lambda row: True
+        arguments = self.direct_arguments(sender, receiver)
+        first = self.send_and_settle(sender, **arguments)
+        reply = self.send_and_settle(
+            receiver,
+            client_id="test",
+            send_id=str(uuid.uuid4()),
+            thread_id=arguments["thread_id"],
+            text="direct response",
+            response_to=(receiver, first["message_id"]),
+        )
+        self.assertEqual(reply["schema"], "dm.tribe.direct-delivery/v1")
+        self.assertEqual(reply["destination"]["kind"], "being")
+        self.assertEqual(reply["destination"]["being_ref"], sender.lane.being_ref)
+        self.assertNotIn("embodiment_id", reply["destination"])
+        self.assertEqual(
+            [row["being_ref"] for row in reply["audience"]], [sender.lane.being_ref]
+        )
+        self.assertEqual(reply["thread_id"], arguments["thread_id"])
+        self.assertEqual(reply["response_context"]["message_id"], first["message_id"])
+
+    def test_reply_audience_mismatch_fails_closed_before_any_effect(self):
+        sender, receiver = self.groups
+        sender.direct_reader_ready = receiver.direct_reader_ready = lambda row: True
+        direct = self.direct_arguments(sender, receiver)
+        first = self.send_and_settle(sender, **direct)
+        group = dict(
+            client_id="test",
+            send_id=str(uuid.uuid4()),
+            thread_id=str(uuid.uuid4()),
+            text="group original",
+        )
+        group_first = self.send_and_settle(sender, **group)
+        count = len(receiver.ledger.events())
+        refusals = (
+            # Direct parent answered to the group or to someone else.
+            (
+                first,
+                direct["thread_id"],
+                {"kind": "being", "being_ref": receiver.lane.being_ref},
+                "tribe_reply_destination_mismatch",
+            ),
+            # Group parent answered as a direct message.
+            (
+                group_first,
+                group["thread_id"],
+                {"kind": "being", "being_ref": sender.lane.being_ref},
+                "tribe_reply_destination_mismatch",
+            ),
+            (first, str(uuid.uuid4()), None, "tribe_reply_thread_mismatch"),
+        )
+        for parent, thread_id, destination, code in refusals:
+            with (
+                self.subTest(code=code, destination=destination),
+                self.assertRaisesRegex(ValueError, code),
+            ):
+                receiver.send(
+                    client_id="test",
+                    send_id=str(uuid.uuid4()),
+                    thread_id=thread_id,
+                    text="must not leave",
+                    response_to=(receiver, parent["message_id"]),
+                    **({"destination": destination} if destination is not None else {}),
+                )
+        self.assertEqual(len(receiver.ledger.events()), count)
+
     def test_owned_ack_and_refusal_recheck_authority_before_actual_http_writer(self):
         sender, receiver = self.groups
         ingress = receiver.intake_ingresses["message"]
