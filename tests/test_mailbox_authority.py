@@ -16,8 +16,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from daimon_core.canonical import b64url
-from daimon_core.identity import ed25519_public
+from daimon_matrix.canonical import b64url
+from daimon_matrix.identity import ed25519_public
 from daimon_matrix.authority_epochs import create_embodiment_enrollment
 from daimon_matrix.identity import (
     create_embodiment_credential,
