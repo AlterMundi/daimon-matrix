@@ -24,8 +24,9 @@ one step:
   source, current state, decisions with their date and source, and next steps.
   The topic keeps it current; it is what a new session reads first.
 - **A room** in the house navigation (see the house standard in the project
-  contract), reachable from the bridge and leading to everything linked to the
-  topic.
+  contract), generated from the topic's records by the
+  [space generator](space-generator-contract.md), reachable from the bridge and
+  leading to everything linked to the topic.
 
 ## Repositories
 
