@@ -626,6 +626,13 @@ def _tribe_application_schemas() -> tuple[dict[str, Any], dict[str, Any]]:
             "store": _LEAF,
         }
     )
+    # Optional: admissions and removals carried by the rebuilt application.
+    membership["properties"]["records"] = {
+        "type": "array",
+        "minItems": 0,
+        "maxItems": 4096,
+        "items": {"type": "object"},
+    }
     specification = _object(
         {
             "schema": {"const": APPLICATION_SCHEMA_V4},

@@ -4629,7 +4629,7 @@ class GroupMailboxMaintenanceTests(GroupRouteMaintenanceTests):
         from daimon_core.canonical import b64url
         from daimon_core.identity import ed25519_public
         from daimon_matrix.mailbox import seed_signer
-        from daimon_matrix.tribe_membership import sign_policy
+        from daimon_matrix.tribe_membership import sign_admission, sign_policy
 
         steward = hashlib.sha256(b"steward-fixture").digest()
         policy = sign_policy(
@@ -4638,9 +4638,22 @@ class GroupMailboxMaintenanceTests(GroupRouteMaintenanceTests):
             steward_public=ed25519_public(steward),
             issued_at_ms=self.fixture.now,
         )
+        own = self.runtime.service.ledger.authority
+        own = getattr(own, "active", own)
+        admission = sign_admission(
+            tribe_ref=tribe_ref,
+            being_ref=own.manifest.being_ref,
+            authority_manifest_hash=own.manifest.digest,
+            home="founder@host-a",
+            endpoint=None,
+            steward=seed_signer(steward),
+            steward_public=ed25519_public(steward),
+            issued_at_ms=self.fixture.now,
+        )
         return {
             "steward": b64url(ed25519_public(steward)),
             "policies": [policy],
+            "records": [admission],
             "store": "membership.sqlite",
         }
 
@@ -4698,7 +4711,13 @@ class GroupMailboxMaintenanceTests(GroupRouteMaintenanceTests):
         # The member check reads the steward-signed registry, never the group.
         own = view.service.ledger.authority
         own_ref = getattr(own, "active", own).manifest.being_ref
-        self.assertFalse(view.mailbox.directory.is_member(own_ref))
+        directory = view.mailbox.directory
+        self.assertTrue(directory.is_member(own_ref))
+        self.assertFalse(directory.is_member("dm:being:v1:" + "Z" * 43))
+        self.assertEqual(
+            [r["receipt"]["record_schema"] for r in directory.membership.receipts()],
+            ["dm.tribe.admission-policy/v1", "dm.tribe.admission/v1"],
+        )
         # Repeating recovers the same generation.
         again = rebuild_tribe_application(
             self.fresh(), self.app, membership, expected_application_sha256=expected

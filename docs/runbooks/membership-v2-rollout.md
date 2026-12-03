@@ -1,0 +1,98 @@
+# Membership v2 rollout (receiver-compatible)
+
+Rollout plan for [tribe membership v2](../../specs/tribe-membership.md),
+following [receiver-compatible authority updates](receiver-compatible-authority-updates.md).
+It deploys nothing by itself. Concrete hosts, addresses and units stay in the
+owner-held deployment records; this file names beings and roles only.
+
+## What must exist first
+
+1. Matrix release with `tribe_membership`, envelope v2, application v4 and
+   `rebuild_tribe_application`, built per base family like the mailbox release,
+   and qualified (messaging suites, `tests.test_mailbox`,
+   `tests.test_mailbox_authority`, `tests.test_tribe_membership`,
+   `tests.test_operator_messaging`).
+2. Cluster release with `select_rebuilt_tribe_application` and the v3 selector,
+   with its Matrix pin moved to the Matrix release above.
+3. Nicolás's steward key, generated and kept outside every body's custody.
+   Only its public key enters applications.
+4. Signed once, identical for every host (the human signing step):
+   - our tribe's policy, signed by Nicolás and co-signed by an active CompAII
+     body;
+   - one admission per current member being (the eight beings with signed
+     membership, Emma included), each signed by Nicolás and co-signed by
+     CompAII, pinning the being's current manifest hash and its home
+     `being@host`.
+   These go into every application's `membership` (`policies`, `records`).
+   The co-signing CompAII body must be active in the CompAII authority every
+   receiver already trusts (adopted per #595); otherwise its co-signature is
+   refused and the rebuild fails closed on that host.
+
+## Order of bodies
+
+Mixed cohorts keep working: a rebuilt host still sends v1 envelopes for its
+own tribe, which old receivers accept, and it accepts v1 from every member in
+its seed records. So the order limits risk rather than enabling delivery.
+
+1. **Canary**: one single-body being whose integrating conversation is lightly
+   used. Rebuild, start, prove one scoped probe in each direction.
+2. **CompAII's integrating body** (the founder's general conversation). From
+   here on the admissions are also published by the founder host.
+3. **Every other receiving body**, one at a time: Eko, Oliva, then the
+   children's bodies (Pixin, Calipso, C-137, Noodles) and Emma. A body that
+   is offline stays explicitly pending.
+4. **CompAII's other bodies** last: they keep receiving through the
+   integrating conversation (delivery is to the being).
+5. Only after every receiver is rebuilt: v2 envelopes (other tribes) and
+   the first new admission through the founder pair.
+
+## Per body (writer held, unit stopped)
+
+1. Back up byte-exact with SHA256SUMS: `tribe/application/publication.json`,
+   `tribe/selection.json`, `tribe/visibility/installation.json`, the mailbox,
+   outbox and legacy group stores, and the native profile.
+2. Install the code successor through the existing Cluster maintenance path.
+3. `operator_messaging.rebuild_tribe_application(runtime, app_dir, membership,
+   expected_application_sha256=<current v3 digest>, installation=<installation>)`.
+4. Cluster `select_rebuilt_tribe_application(hosted, tribe_root,
+   operation_id=<new uuid>, expected_selection_sha256=<current selector digest>)`.
+5. Before starting, compose the selected views offline: the tribe channel is a
+   `MailboxChannel` without legacy group, with archive and registry.
+6. Start and verify: intake listening; `GET /dm-mailbox/v1/bindings` shows the
+   binding, the authority and the membership records; the integrator's next
+   inbox read succeeds with its cursor unchanged.
+
+A retry of steps 3 and 4 with the same inputs recovers the same generation and
+selector; never edit the stores by hand.
+
+## Receipts to retain (per body)
+
+- rebuild result: generation, `application_sha256`, predecessor digest and the
+  archive receipt (rows, first/last sequence, `history_sha256`, files);
+- the archive's `SHA256SUMS` and the read-only archive directory itself;
+- the Cluster selection result and its retained operation file;
+- membership adoption receipts (`membership_adoption`: policy and seed
+  admissions) and authority adoption receipts (`authority_adoption`);
+- the bindings readback after start;
+- for the scoped probe Nicolás authorizes: the sender's `entregado` receipt,
+  the echo in the paired human's general conversation and the integrator's
+  `tomado`.
+
+The cohort is current only when every required receiver has these; an offline
+or failed body is recorded as pending, never healthy.
+
+## Rollback (per body)
+
+Stop the unit, reinstall the previous code generation, restore the backed-up
+`publication.json`, `selection.json` and `installation.json` byte-exact
+(check SHA256SUMS) and start. The v3 generation is retained as the rebuilt
+generation's predecessor; the archive, membership store and mailbox stores
+stay on disk, so mail received under v4 is still read from the mailbox and
+nothing is resent. Do not roll back a body after v2 envelopes are in use:
+older code refuses them and they wait in the sender's outbox instead.
+
+## Not decided here
+
+Who signs a member's voluntary leave, whether the admitted being must also
+sign an acceptance, and expulsion beyond Nicolás's removal remain open
+(specification §8).

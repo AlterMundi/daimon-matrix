@@ -137,8 +137,12 @@ reply keeps its parent's audience (#601).
 ## 7. Continuity: rebuild without the old format
 
 Every host's tribe application is rebuilt once as `dm.messaging.application/v4`
-(mailbox, pinned steward and policies, membership store, archive). The rebuild
-runs under the runtime writer with the unit stopped and:
+(mailbox, pinned steward and policies, membership store, archive). The
+application MAY carry `records`: the admissions of the members at migration,
+signed once under §3 (Nicolás and CompAII for our tribe) and identical on every
+host, so a rebuilt host recognizes the existing members without waiting for a
+peer. Later admissions and removals travel as in §4. The rebuild runs under the
+runtime writer with the unit stopped and:
 
 1. completes the import of every message the legacy group admitted after the
    mailbox cutover into the mailbox, so the integrator's cursor stays
@@ -154,6 +158,9 @@ A v4 runtime never composes the legacy group, its roster, its reader gates or
 its relationship snapshot. A v3 application that carries a mailbox is refused
 at load (`messaging_application_rebuild_required`) once the rebuild release is
 installed; only the rebuild operation reads it. Nothing is deleted.
+
+Rollout order, receipts and rollback:
+[membership v2 rollout](../docs/runbooks/membership-v2-rollout.md).
 
 ## 8. Open questions (not decided here)
 

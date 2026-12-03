@@ -2074,6 +2074,14 @@ def compose_mailbox(
             raise MailboxError("membership_rejected") from error
         if registry.policy(tribe_ref) is None:
             raise MailboxError("membership_policy_missing")
+        # Admissions this host's application carries from its rebuild (the
+        # members at migration); later ones arrive from peers' publications.
+        _, refusals = registry.adopt_all(
+            list(membership.get("records", [])),  # type: ignore[union-attr]
+            source="application",
+        )
+        if refusals:
+            raise MailboxError("membership_rejected")
     address = config["address"]
     # The local active body states its own address; peers read it from intake.
     own = bind_address(
