@@ -10,7 +10,8 @@ import threading
 import unittest
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
+from unittest.mock import patch
 
 from daimon_matrix.canonical import b64url
 from daimon_matrix.identity import ed25519_public, generate_ed25519_seed
@@ -926,6 +927,303 @@ class ChannelTests(unittest.TestCase):
                 break
             threading.Event().wait(0.05)
         self.assertEqual(echo_state, {"state": "failed", "error": "ConnectionError"})
+
+
+CAROL = "dm:being:v1:" + b64url(b"c" * 32)
+
+
+class ReplyAudienceTests(unittest.TestCase):
+    """A reply keeps the parent's audience exactly, or nothing is sent.
+
+    Regression for the 2026-12-03 incident: a reply to a signed direct message
+    went out as a tribe message to every member mailbox.
+    """
+
+    HOMES: ClassVar[dict[str, str]] = {
+        ALICE: "alice@host-a",
+        BOB: "bob@host-b",
+        CAROL: "carol@host-c",
+    }
+    BODIES: ClassVar[dict[str, str]] = {
+        ALICE: "alice-claude",
+        BOB: "bob-codex",
+        CAROL: "carol-hermes",
+    }
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        root = Path(self.tmp.name)
+        self.seeds = {being: generate_ed25519_seed() for being in self.HOMES}
+        homes, bodies, seeds = self.HOMES, self.BODIES, self.seeds
+        addresses = {address: being for being, address in homes.items()}
+
+        class Tribe:
+            def address_being(self, address: str) -> str | None:
+                return addresses.get(address)
+
+            def mailbox_key(self, address: str) -> bytes | None:
+                being = addresses.get(address)
+                return None if being is None else ed25519_public(seeds[being])
+
+            def author_key(self, being_ref: str, embodiment_id: str) -> bytes | None:
+                if bodies.get(being_ref) != embodiment_id:
+                    return None
+                return ed25519_public(seeds[being_ref])
+
+            def is_member(self, being_ref: str) -> bool:
+                return being_ref in homes
+
+        directory = Tribe()
+        self.mailboxes: dict[str, Mailbox] = {}
+        self.channels: dict[str, MailboxChannel] = {}
+
+        def transport(recipient: str, wire: Any, payload: bytes) -> Any:
+            return self.mailboxes[recipient].intake(wire, payload)
+
+        def recipients(destination: Any) -> list[str]:
+            # The same resolution compose_mailbox uses: a destination is its
+            # being's home mailbox, no destination is every member mailbox.
+            if destination is not None:
+                home = homes.get(destination.get("being_ref", ""))
+                return [] if home is None else [home]
+            return list(homes.values())
+
+        for being, address in homes.items():
+            mailbox = Mailbox(
+                root / f"{address}.sqlite",
+                address=address,
+                signer=seed_signer(seeds[being]),
+                directory=directory,
+            )
+            outbox = Outbox(
+                root / f"{address}-out.sqlite",
+                sender=address,
+                directory=directory,
+                transport=transport,
+            )
+            self.mailboxes[address] = mailbox
+            self.channels[being] = MailboxChannel(
+                mailbox=mailbox,
+                outbox=outbox,
+                author={"being_ref": being, "embodiment_id": bodies[being]},
+                signer=seed_signer(seeds[being]),
+                recipients=recipients,
+                policy={"channel": "tribe"},
+            )
+
+    def tearDown(self) -> None:
+        for channel in self.channels.values():
+            channel.mailbox.close()
+            channel.outbox.close()
+        self.tmp.cleanup()
+
+    def inbox(self, being: str) -> list[dict[str, Any]]:
+        return [
+            row["message"]
+            for row in self.channels[being].page(after=0, limit=100, thread_id=None)
+        ]
+
+    def original(
+        self, destination: dict[str, Any] | None
+    ) -> tuple[str, dict[str, Any]]:
+        thread_id = str(uuid.uuid4())
+        self.channels[ALICE].send(
+            client_id="c",
+            send_id=str(uuid.uuid4()),
+            thread_id=thread_id,
+            text="original",
+            destination=destination,
+        )
+        [parent] = self.inbox(BOB)
+        return thread_id, parent
+
+    def reply(
+        self, thread_id: str, parent: dict[str, Any], **changes: Any
+    ) -> dict[str, Any]:
+        bob = self.channels[BOB]
+        return bob.send(
+            **{
+                "client_id": "c",
+                "send_id": str(uuid.uuid4()),
+                "thread_id": thread_id,
+                "text": "answer",
+                "response_to": (bob, parent["event_id"]),
+                **changes,
+            }
+        )
+
+    def test_reply_to_a_being_direct_goes_only_to_its_author(self) -> None:
+        thread_id, parent = self.original({"kind": "being", "being_ref": BOB})
+        self.assertEqual(parent["scope"], "direct")
+        self.assertEqual(self.inbox(CAROL), [])
+        sent = self.reply(thread_id, parent)
+        self.assertEqual(
+            [leg["recipient"] for leg in sent["recipients"]], ["alice@host-a"]
+        )
+        self.assertEqual(self.inbox(CAROL), [])
+        [answer] = self.inbox(ALICE)
+        self.assertEqual(answer["scope"], "direct")
+        self.assertEqual(answer["from"], "bob@host-b")
+        self.assertEqual(answer["payload"]["intent"]["thread_id"], thread_id)
+        body = answer["payload"]["body"]
+        self.assertEqual(body["destination"], {"kind": "being", "being_ref": ALICE})
+        self.assertEqual(body["response_context"], {"in_reply_to": parent["event_id"]})
+
+    def test_reply_to_a_body_direct_keeps_body_granularity(self) -> None:
+        thread_id, parent = self.original(
+            {"kind": "body", "being_ref": BOB, "embodiment_id": "bob-codex"}
+        )
+        sent = self.reply(thread_id, parent)
+        self.assertEqual(
+            [leg["recipient"] for leg in sent["recipients"]], ["alice@host-a"]
+        )
+        self.assertEqual(self.inbox(CAROL), [])
+        [answer] = self.inbox(ALICE)
+        self.assertEqual(answer["scope"], "direct")
+        self.assertEqual(
+            answer["payload"]["body"]["destination"],
+            {"kind": "body", "being_ref": ALICE, "embodiment_id": "alice-claude"},
+        )
+
+    def test_reply_to_a_group_message_stays_a_group_reply(self) -> None:
+        thread_id, parent = self.original(None)
+        self.assertEqual(parent["scope"], "tribe")
+        sent = self.reply(thread_id, parent)
+        self.assertEqual(
+            sorted(leg["recipient"] for leg in sent["recipients"]),
+            ["alice@host-a", "carol@host-c"],
+        )
+        for being in (ALICE, CAROL):
+            answers = [
+                row
+                for row in self.inbox(being)
+                if row["payload"]["body"]["response_context"] is not None
+            ]
+            self.assertEqual(len(answers), 1)
+            self.assertEqual(answers[0]["scope"], "tribe")
+            self.assertIsNone(answers[0]["payload"]["body"]["destination"])
+            self.assertEqual(
+                answers[0]["payload"]["body"]["response_context"],
+                {"in_reply_to": parent["event_id"]},
+            )
+
+    def test_explicit_destination_matching_the_parent_is_accepted(self) -> None:
+        thread_id, parent = self.original({"kind": "being", "being_ref": BOB})
+        sent = self.reply(
+            thread_id, parent, destination={"kind": "being", "being_ref": ALICE}
+        )
+        self.assertEqual(
+            [leg["recipient"] for leg in sent["recipients"]], ["alice@host-a"]
+        )
+
+    def assert_nothing_sent(self, send: Any, code: str) -> None:
+        bob = self.channels[BOB]
+        before = {being: len(self.inbox(being)) for being in (ALICE, CAROL)}
+        with self.assertRaises(MailboxError) as raised:
+            send()
+        self.assertEqual(str(raised.exception), code)
+        self.assertEqual(bob.outbox._store.read("SELECT count(*) FROM outbox")[0][0], 0)
+        self.assertEqual(
+            {being: len(self.inbox(being)) for being in (ALICE, CAROL)}, before
+        )
+
+    def test_unresolvable_reply_audience_fails_closed_without_sending(self) -> None:
+        thread_id, parent = self.original({"kind": "being", "being_ref": BOB})
+        self.assert_nothing_sent(
+            lambda: self.reply(
+                thread_id, parent, destination={"kind": "being", "being_ref": CAROL}
+            ),
+            "tribe_reply_destination_mismatch",
+        )
+        self.assert_nothing_sent(
+            lambda: self.reply(thread_id, parent, destination={"kind": "we"}),
+            "tribe_reply_destination_mismatch",
+        )
+        self.assert_nothing_sent(
+            lambda: self.reply(str(uuid.uuid4()), parent),
+            "tribe_reply_thread_mismatch",
+        )
+        self.assert_nothing_sent(
+            lambda: self.reply(thread_id, {**parent, "event_id": str(uuid.uuid4())}),
+            "tribe_reply_parent_unknown",
+        )
+        self.assert_nothing_sent(
+            lambda: self.reply(
+                thread_id,
+                parent,
+                response_to=(self.channels[CAROL], parent["event_id"]),
+            ),
+            "tribe_reply_channel_mismatch",
+        )
+
+    def test_a_direct_parent_without_a_signed_destination_is_refused(self) -> None:
+        # Authentic but inconsistent: scope direct with no destination selector.
+        thread_id, message_id = str(uuid.uuid4()), str(uuid.uuid4())
+        payload = text_payload("sin destino")
+        wire = seal(
+            signer=seed_signer(self.seeds[ALICE]),
+            sender="alice@host-a",
+            recipient="bob@host-b",
+            author={"being_ref": ALICE, "embodiment_id": "alice-claude"},
+            payload=payload,
+            scope="direct",
+            message_id=message_id,
+            conversation_id=thread_id,
+        )
+        self.mailboxes["bob@host-b"].intake(wire, payload)
+        [parent] = self.inbox(BOB)
+        self.assert_nothing_sent(
+            lambda: self.reply(thread_id, parent), "tribe_reply_audience_unresolved"
+        )
+
+    def test_a_legacy_parent_without_its_audience_is_refused(self) -> None:
+        bob = self.channels[BOB]
+        message_id = str(uuid.uuid4())
+        bob.mailbox.import_legacy({"event_id": message_id, "being_ref": ALICE}, 1)
+        self.assert_nothing_sent(
+            lambda: self.reply(str(uuid.uuid4()), {"event_id": message_id}),
+            "tribe_reply_audience_unresolved",
+        )
+
+    def test_owner_reply_method_reports_the_unresolved_audience(self) -> None:
+        from types import SimpleNamespace
+
+        from daimon_matrix.service import HostedWeave, ServiceError
+
+        _, parent = self.original({"kind": "being", "being_ref": BOB})
+        bob = self.channels[BOB]
+        context = SimpleNamespace(
+            client_channels={"test": frozenset({"tribe"})},
+            channels={"tribe": bob},
+            deliveries={"tribe": bob},
+        )
+        service = SimpleNamespace(
+            _messaging_context=lambda: context,
+            _messaging_guard=lambda *args: lambda: None,
+        )
+        request = {
+            "channel_id": "tribe",
+            "received_channel_id": "tribe",
+            "send_id": str(uuid.uuid4()),
+            "message_id": parent["event_id"],
+            "text": "answer",
+        }
+        sent = HostedWeave._messaging_reply(service, request, client_id="test")
+        self.assertEqual(
+            [leg["recipient"] for leg in sent["recipients"]], ["alice@host-a"]
+        )
+        self.assertEqual(self.inbox(CAROL), [])
+        with (
+            patch.object(bob, "message", return_value={**parent, "scope": "we"}),
+            self.assertRaises(ServiceError) as raised,
+        ):
+            HostedWeave._messaging_reply(
+                service,
+                {**request, "send_id": str(uuid.uuid4())},
+                client_id="test",
+            )
+        self.assertEqual(raised.exception.code, "messaging_reply_audience_unresolved")
+        self.assertEqual(self.inbox(CAROL), [])
 
 
 class ComposeTests(unittest.TestCase):
