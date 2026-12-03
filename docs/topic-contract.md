@@ -56,6 +56,27 @@ topic is resuming after a pause. Moving a topic to this layout keeps the same
 native session for every harness. Goals, holds and pauses belong to the topic
 and can be read and changed from any topic and any harness.
 
+
+## Development and publication modes
+
+Every topic has a **development mode** and a **publication mode**, and both
+work the same in the ship and on the web, because every projection reads the
+same records and permissions.
+
+- **Development mode** is the paired human and the daimon at work: everything
+  in the topic room (conversation, workspace state, checkouts and their
+  project links, issues, goals, per-turn results). Opening a topic in
+  development mode on the web shows the same as its room in the ship.
+- **Publication mode** opens the topic's space to others. Visitors see the
+  published results, organised by project, at their exact revisions, and
+  can act within the permissions they were granted, for example reporting
+  issues into the project's issue record.
+- The bridge works the same way: on the web it unfolds the same stations with
+  the same information as in the ship.
+
+Permissions decide what each person sees and can do in each mode; the mode
+never widens a grant by itself.
+
 ## Lifecycle
 
 A topic is active, paused, blocked, finished, archived or resumable, and shows
