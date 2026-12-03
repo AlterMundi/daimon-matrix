@@ -888,6 +888,7 @@ class LaneDirectory:
             or not isinstance(being, str)
         ):
             raise MailboxError("invalid_authority")
+        assert isinstance(document, Mapping)
         try:
             current = self._current(being)
         except Exception as error:
