@@ -1953,6 +1953,7 @@ def _compose_group(
             sign=runtime.peer_context.custody.sign,
             clock=service.clock,
             legacy=group,
+            state_root=runtime.state_root,
         )
         # The receiving controller keeps observing the reader gate of the
         # group this mailbox keeps during migration (maintenance relies on it).

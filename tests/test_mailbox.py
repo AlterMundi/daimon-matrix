@@ -988,6 +988,8 @@ class ComposeTests(unittest.TestCase):
             finally:
                 host.mailbox.close()
                 host.outbox.close()
+                assert host.directory is not None
+                host.directory.close()
 
 
 if __name__ == "__main__":
