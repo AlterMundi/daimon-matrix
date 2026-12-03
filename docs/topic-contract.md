@@ -46,7 +46,11 @@ distributed issue record (see the project contract); the topic links the issues
 it opened or works on. Each turn writes its files to the per-turn output
 directory inside the topic workspace; nothing is published from another topic's
 folder. Deliverables are published at an exact revision and shown in the
-topic's room and its web view.
+topic's room and its web view. To deliver a result, link its exact published
+revision; for an entrance people keep using, link the stable alias of the
+selected edition. A projected return keeps its original and its audience and
+never turns a local path into a publication. The operating guide for giving a
+person something is the Home skill's "Delivering results to people".
 
 ## Continuity across sessions and harnesses
 
