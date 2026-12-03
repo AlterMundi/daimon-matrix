@@ -1260,6 +1260,66 @@ class MailboxChannel:
             raise MailboxError("unknown_message")
         return dict(self._row(found)["message"])
 
+    def _reply_destination(
+        self,
+        response_to: tuple[Any, str],
+        thread_id: str,
+        requested: Mapping[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """The audience of a reply: the parent's, resolved or refused.
+
+        A direct parent is answered to its author with the same granularity
+        (being or body), a `/we` parent to the being's other bodies and a
+        tribe parent to the tribe group. Anything that cannot be resolved
+        exactly refuses the send before any envelope is written.
+        """
+        if response_to[0] is not self:
+            raise MailboxError("tribe_reply_channel_mismatch")
+        try:
+            parent = self.message(response_to[1])
+        except MailboxError:
+            raise MailboxError("tribe_reply_parent_unknown") from None
+        try:
+            parent_thread = parent["payload"]["intent"]["thread_id"]
+            original = parent["payload"]["body"].get("destination")
+            sender = parent["being_ref"]
+            sender_body = parent["origin"]["embodiment_id"]
+        except (KeyError, TypeError, AttributeError):
+            raise MailboxError("tribe_reply_audience_unresolved") from None
+        if parent_thread != thread_id:
+            raise MailboxError("tribe_reply_thread_mismatch")
+        scope = parent.get("scope")
+        own = self.author["being_ref"]
+        reply: dict[str, Any] | None
+        if original is None:
+            if scope not in (None, "tribe"):
+                raise MailboxError("tribe_reply_audience_unresolved")
+            reply = None
+        elif not isinstance(original, Mapping) or not isinstance(sender, str):
+            raise MailboxError("tribe_reply_audience_unresolved")
+        elif original.get("kind") == "we":
+            if scope != "we" or sender != own:
+                raise MailboxError("tribe_reply_audience_unresolved")
+            reply = {"kind": "we"}
+        elif original.get("kind") in ("being", "body"):
+            if (
+                scope not in (None, "direct")
+                or original.get("being_ref") != own
+                or sender == own
+                or not BEING_REF.fullmatch(sender)
+            ):
+                raise MailboxError("tribe_reply_audience_unresolved")
+            reply = {"kind": original["kind"], "being_ref": sender}
+            if original["kind"] == "body":
+                if not isinstance(sender_body, str) or not sender_body:
+                    raise MailboxError("tribe_reply_audience_unresolved")
+                reply["embodiment_id"] = sender_body
+        else:
+            raise MailboxError("tribe_reply_audience_unresolved")
+        if requested is not None and dict(requested) != reply:
+            raise MailboxError("tribe_reply_destination_mismatch")
+        return reply
+
     def send(
         self,
         *,
@@ -1278,6 +1338,10 @@ class MailboxChannel:
             authorize()
         if not _uuid(send_id) or not _uuid(thread_id):
             raise MailboxError("invalid_send")
+        if response_to is not None:
+            # A reply keeps the parent's signed audience; it never falls back
+            # to the whole tribe because the caller named no destination.
+            destination = self._reply_destination(response_to, thread_id, destination)
         we = destination is not None and destination.get("kind") == "we"
         payload = text_payload(
             text,
