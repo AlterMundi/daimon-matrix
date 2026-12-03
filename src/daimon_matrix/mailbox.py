@@ -332,6 +332,12 @@ CREATE TABLE IF NOT EXISTS mail (
   UNIQUE (sender_being, message_id)
 );
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS mail_admissions (
+  seq INTEGER PRIMARY KEY REFERENCES mail(seq),
+  job TEXT NOT NULL UNIQUE,
+  destination TEXT NOT NULL,
+  taken_ms INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS echo (
   send_id TEXT PRIMARY KEY,
   state TEXT NOT NULL CHECK (state IN ('pending', 'published', 'failed')),
@@ -547,24 +553,70 @@ class Mailbox:
         seq, envelope, payload = rows[0]
         return {"seq": seq, **_decode(envelope), "payload": payload}
 
-    def mark_taken(self, seqs: list[int]) -> int:
-        """Record that the host integrator read these messages (tomado)."""
-        if not seqs:
-            return 0
+    def record_admission(
+        self,
+        *,
+        sender_being: str,
+        message_id: str,
+        envelope_sha256: str,
+        job: str,
+        destination: str,
+    ) -> dict[str, Any]:
+        """Record a committed Gateway admission from the trusted local writer."""
+        if (
+            not _uuid(job)
+            or not _uuid(message_id)
+            or not re.fullmatch(r"[0-9a-f]{64}", envelope_sha256)
+            or not destination.strip()
+            or len(destination.encode()) > 256
+        ):
+            raise MailboxError("invalid_admission")
         with self._store.transaction() as db:
-            changed = 0
-            for seq in seqs:
-                changed += db.execute(
-                    "UPDATE mail SET taken_ms=? WHERE seq=? AND taken_ms IS NULL",
-                    (_now_ms(), int(seq)),
-                ).rowcount
-        return changed
+            selected = db.execute(
+                "SELECT seq FROM mail WHERE sender_being=? AND message_id=?"
+                " AND envelope_sha256=? AND length(receipt)>0",
+                (sender_being, message_id, envelope_sha256),
+            ).fetchone()
+            if selected is None:
+                raise MailboxError("unknown_admitted_mail")
+            (sequence,) = selected
+            previous = db.execute(
+                "SELECT seq,job,destination,taken_ms FROM mail_admissions"
+                " WHERE seq=? OR job=?",
+                (sequence, job),
+            ).fetchall()
+            if previous:
+                if len(previous) != 1 or previous[0][:3] != (
+                    sequence,
+                    job,
+                    destination,
+                ):
+                    raise MailboxError("admission_conflict")
+                taken_ms = previous[0][3]
+            else:
+                taken_ms = _now_ms()
+                db.execute(
+                    "INSERT INTO mail_admissions VALUES (?,?,?,?)",
+                    (sequence, job, destination, taken_ms),
+                )
+                db.execute(
+                    "UPDATE mail SET taken_ms=? WHERE seq=?", (taken_ms, sequence)
+                )
+        return {
+            "state": "tomado",
+            "mailbox_seq": sequence,
+            "message_id": message_id,
+            "job": job,
+            "destination": destination,
+            "taken_ms": taken_ms,
+        }
 
     def untaken(self, *, older_than_ms: int) -> int:
-        """Messages delivered here but not yet read by the integrator."""
+        """Messages delivered here without a committed integrator admission."""
         rows = self._store.read(
-            "SELECT count(*) FROM mail WHERE taken_ms IS NULL"
-            " AND received_ms IS NOT NULL AND received_ms < ?",
+            "SELECT count(*) FROM mail m WHERE m.received_ms IS NOT NULL"
+            " AND m.received_ms < ? AND NOT EXISTS"
+            " (SELECT 1 FROM mail_admissions a WHERE a.seq=m.seq)",
             (_now_ms() - older_than_ms,),
         )
         return int(rows[0][0])
@@ -575,7 +627,8 @@ class Mailbox:
             return int(
                 db.execute(
                     "UPDATE mail SET payload=NULL WHERE payload IS NOT NULL"
-                    " AND taken_ms IS NOT NULL AND taken_ms < ?",
+                    " AND EXISTS (SELECT 1 FROM mail_admissions a"
+                    " WHERE a.seq=mail.seq AND a.taken_ms < ?)",
                     (_now_ms() - retention_ms,),
                 ).rowcount
             )
@@ -1069,18 +1122,13 @@ class MailboxChannel:
         with contextlib.suppress(Exception):
             self.sync_legacy()
         rows = []
-        served = []
         for mail in self.mailbox.messages(after=after, limit=limit):
-            served.append(mail["seq"])
             row = self._row(mail)
             if (
                 thread_id is None
                 or row["message"]["payload"]["intent"]["thread_id"] == thread_id
             ):
                 rows.append(row)
-        if thread_id is None:
-            # The integrator's inbox read is the take (tomado); history stays.
-            self.mailbox.mark_taken(served)
         return rows
 
     def message(self, message_id: str) -> dict[str, Any]:

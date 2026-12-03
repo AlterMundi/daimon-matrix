@@ -10,6 +10,7 @@ import threading
 import unittest
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from daimon_core.canonical import b64url
@@ -33,6 +34,7 @@ from daimon_matrix.mailbox import (
     text_payload,
     verify_binding,
 )
+from daimon_matrix.service import HostedWeave, ServiceError
 
 ALICE = "dm:being:v1:" + b64url(b"a" * 32)
 BOB = "dm:being:v1:" + b64url(b"b" * 32)
@@ -296,11 +298,26 @@ class MailboxTests(unittest.TestCase):
         )
 
     def test_taken_is_recorded_and_untaken_mail_is_visible(self) -> None:
-        self.mailbox.intake(self.wire(), b"hola")
+        receipt = self.mailbox.intake(self.wire(), b"hola")["receipt"]
         self.assertEqual(self.mailbox.untaken(older_than_ms=-1), 1)
         [mail] = self.mailbox.messages()
-        self.assertEqual(self.mailbox.mark_taken([mail["seq"]]), 1)
-        self.assertEqual(self.mailbox.mark_taken([mail["seq"]]), 0)
+        # An old reader may have marked this row before a Gateway crash.
+        with self.mailbox._store.transaction() as db:
+            db.execute("UPDATE mail SET taken_ms=1 WHERE seq=?", (mail["seq"],))
+        self.assertEqual(self.mailbox.prune_taken(retention_ms=-1), 0)
+        self.assertEqual(self.mailbox.untaken(older_than_ms=-1), 1)
+        selection = dict(
+            sender_being=receipt["sender_being"],
+            message_id=receipt["message_id"],
+            envelope_sha256=receipt["envelope_sha256"],
+            job=str(uuid.uuid4()),
+            destination="gateway:general",
+        )
+        taken = self.mailbox.record_admission(**selection)
+        self.assertEqual(taken["state"], "tomado")
+        self.assertEqual(self.mailbox.record_admission(**selection), taken)
+        with self.assertRaises(MailboxError):
+            self.mailbox.record_admission(**dict(selection, destination="other"))
         self.assertEqual(self.mailbox.untaken(older_than_ms=-1), 0)
         self.assertEqual(self.mailbox.prune_taken(retention_ms=-1), 1)
         self.assertIsNone(self.mailbox.messages()[0]["payload"])
@@ -774,6 +791,37 @@ class ChannelTests(unittest.TestCase):
             channel.outbox.close()
         self.tmp.cleanup()
 
+    def test_passive_reader_confirms_mailbox_and_leaves_signed_mail_unadmitted(
+        self,
+    ) -> None:
+        alice, bob = self.channels["alice@host-a"], self.channels["bob@host-b"]
+        alice.send(
+            client_id="writer",
+            send_id=str(uuid.uuid4()),
+            thread_id=str(uuid.uuid4()),
+            text="hello",
+        )
+        context = SimpleNamespace(
+            client_channels={"reader": frozenset({"tribe"})},
+            channels={"tribe": bob},
+        )
+        host = SimpleNamespace(_messaging_context=lambda: context, clock=lambda: 0)
+        request = {
+            "channel_id": "tribe",
+            "after": 0,
+            "limit": 1,
+            "passive_mailbox": True,
+        }
+        result = HostedWeave._messaging_inbox(host, request, client_id="reader")
+        self.assertIs(result["mailbox_read_only"], True)
+        self.assertEqual(result["items"][0]["message"]["from"], "alice@host-a")
+        self.assertEqual(bob.mailbox.untaken(older_than_ms=-1), 1)
+        with self.assertRaisesRegex(ServiceError, "messaging_rejected"):
+            HostedWeave._messaging_inbox(host, request, client_id="unselected")
+        context.channels["tribe"] = object()
+        with self.assertRaisesRegex(ServiceError, "messaging_rejected"):
+            HostedWeave._messaging_inbox(host, request, client_id="reader")
+
     def test_send_page_reply_and_inspect(self) -> None:
         send_id, thread_id = str(uuid.uuid4()), str(uuid.uuid4())
         alice, bob = self.channels["alice@host-a"], self.channels["bob@host-b"]
@@ -785,6 +833,8 @@ class ChannelTests(unittest.TestCase):
             [leg["recipient"] for leg in sent["recipients"]], ["bob@host-b"]
         )
         [row] = bob.page(after=0, limit=10)
+        self.assertEqual(bob.mailbox.untaken(older_than_ms=-1), 1)
+        self.assertEqual(bob.mailbox.prune_taken(retention_ms=-1), 0)
         message = row["message"]
         self.assertEqual(row["inbox_sequence"], 1)
         self.assertEqual(message["being_ref"], ALICE)

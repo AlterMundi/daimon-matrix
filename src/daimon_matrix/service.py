@@ -1456,9 +1456,11 @@ class HostedWeave:
                 result = verified["result"]
                 if (
                     not isinstance(result, Mapping)
-                    or set(result) != {"channel_id", "items", "policy_hash"}
+                    or set(result) != set(current)
                     or result["channel_id"] != current["channel_id"]
                     or result["policy_hash"] != current["policy_hash"]
+                    or result.get("mailbox_read_only")
+                    != current.get("mailbox_read_only")
                     or not isinstance(result["items"], list)
                     or result["items"] != current["items"][: len(result["items"])]
                 ):
@@ -1807,7 +1809,12 @@ class HostedWeave:
         fields = {"channel_id", "after", "limit"}
         if isinstance(params, Mapping) and "thread_id" in params:
             fields.add("thread_id")
+        if isinstance(params, Mapping) and "passive_mailbox" in params:
+            if params["passive_mailbox"] is not True:
+                raise ServiceError("invalid_params")
+            fields.add("passive_mailbox")
         value = _closed(params, fields)
+        passive = value.get("passive_mailbox") is True
         thread_id = _uuid(value["thread_id"]) if "thread_id" in value else None
         channel_id = value["channel_id"]
         if (
@@ -1822,6 +1829,11 @@ class HostedWeave:
             if channel_id not in context.client_channels.get(client_id, frozenset()):
                 raise ServiceError("messaging_rejected")
             channel = context.channels[channel_id]
+            if passive:
+                from .mailbox import MailboxChannel
+
+                if not isinstance(channel, MailboxChannel):
+                    raise ServiceError("messaging_rejected")
             policy_hash = channel._policy_hash(self.clock())
             inbox = channel.inbox
             items = channel.page(
@@ -1841,6 +1853,7 @@ class HostedWeave:
                 "channel_id": channel_id,
                 "items": items,
                 "policy_hash": policy_hash,
+                **({"mailbox_read_only": True} if passive else {}),
             }
         except Exception:
             # This owner-local boundary never serializes custody/store exceptions.

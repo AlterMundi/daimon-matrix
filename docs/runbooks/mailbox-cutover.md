@@ -83,6 +83,14 @@ Stop the unit, restore the backed-up files byte-exact (check SHA256SUMS),
 start. The mailbox stores stay on disk; mail received meanwhile is read from
 them, never resent.
 
+## Admission receipts
+
+A passive `messaging.inbox` read leaves every message pending. A message counts
+as taken only after a durable distribution admission records the signed sender,
+message and envelope digest against its exact job and destination. Historical
+read markers do not make mail eligible for pruning. Gateway must leave passive
+observation disabled until its admission and acknowledgment path is qualified.
+
 ## Alerts
 
 daimon-alerts `attention_heartbeat` (Gateway attention stopped or stale) and
