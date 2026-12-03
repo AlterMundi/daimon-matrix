@@ -136,6 +136,7 @@ BUILD_INPUTS: Final = (
     Path("src/daimon_matrix/synthetic_species.py"),
     Path("src/daimon_matrix/synthetic_sources.py"),
     Path("src/daimon_matrix/tribe_conversation.py"),
+    Path("src/daimon_matrix/tribe_membership.py"),
     Path("src/daimon_matrix/we_messaging.py"),
     Path("src/daimon_matrix/weave.py"),
 )

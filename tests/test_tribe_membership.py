@@ -1,0 +1,834 @@
+#!/usr/bin/env python3
+"""Tribe membership v2 (specs/tribe-membership.md).
+
+- a receiver that never saw a being recognizes it from a founder-pair admission;
+- admissions not signed by the founder pair and removals not signed by the
+  steward alone are refused; a steward removal is adopted by every receiver;
+- a tribe message is delivered to the being's home and routed inside it;
+- a being in two tribes keeps independent rosters and delivery;
+- rebuilding a group application keeps every message (archive, no loss).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import tempfile
+import threading
+import unittest
+import uuid
+from pathlib import Path
+from typing import Any
+
+from daimon_core.identity import ed25519_public
+from daimon_matrix.identity import (
+    create_embodiment_credential,
+    create_incarnation_authorization,
+    create_synthetic_genesis_in_process,
+    verify_genesis,
+    x25519_public,
+)
+from daimon_matrix.mailbox import (
+    INTAKE_PATH,
+    ArchivedHistory,
+    IntakeServer,
+    LaneDirectory,
+    Mailbox,
+    MailboxChannel,
+    MailboxError,
+    Outbox,
+    archive_group_history,
+    bind_address,
+    seal,
+    seed_signer,
+    text_payload,
+)
+from daimon_matrix.tribe_membership import (
+    MembershipError,
+    MembershipRegistry,
+    sign_admission,
+    sign_policy,
+    sign_removal,
+)
+from daimon_matrix.weave import BeingManifest, RootAuthority
+from tests.test_dm022_ledger import NOW, seed, transport
+
+AUTHORITY_SCHEMA = "dm.operator.authority/v1"
+OUR_TRIBE = "dm:tribe:v1:our-tribe"
+OTHER_TRIBE = "dm:tribe:v1:other-tribe"
+
+
+class Being:
+    """A root-bound being with active bodies, built like the ledger fixture."""
+
+    def __init__(self, name: str, bodies: tuple[str, ...]) -> None:
+        roots = [seed(f"{name}-root-{i}") for i in range(3)]
+        recovery = [seed(f"{name}-recovery-{i}") for i in range(3)]
+        self.genesis = create_synthetic_genesis_in_process(
+            roots, 2, recovery, 2, created_at_ms=NOW - 1_000, nonce=seed(name)
+        )
+        state = verify_genesis(self.genesis)
+        self.seeds: dict[str, bytes] = {}
+        credentials: dict[str, Any] = {}
+        incarnations: dict[str, Any] = {}
+        rows = []
+        for label in bodies:
+            signing = seed(f"{name}-{label}-signing")
+            embodiment_id = f"embodiment:{name}-{label}"
+            credential = create_embodiment_credential(
+                state,
+                roots,
+                signing,
+                x25519_public(seed(f"{name}-{label}-encryption")),
+                embodiment_id=embodiment_id,
+                body_ref=f"cluster:{label}:{name}",
+                purposes=["dm.we", "messages"],
+                valid_from_ms=NOW - 100,
+                valid_until_ms=NOW + 100_000,
+                transport_principals=[transport(f"{name}-{label}", f"{name}@{label}")],
+            )
+            incarnation = create_incarnation_authorization(
+                credential,
+                signing,
+                incarnation_id=f"incarnation:{name}-{label}:0",
+                incarnation_sequence=0,
+                started_at_ms=NOW - 10,
+            )
+            credentials[credential["artifact_id"]] = credential
+            incarnations[incarnation["artifact_id"]] = incarnation
+            self.seeds[embodiment_id] = signing
+            rows.append(
+                {
+                    "body_ref": f"cluster:{label}:{name}",
+                    "embodiment_credential_id": credential["artifact_id"],
+                    "embodiment_id": embodiment_id,
+                    "incarnation_authorization_id": incarnation["artifact_id"],
+                    "incarnation_id": f"incarnation:{name}-{label}:0",
+                    "status": "active",
+                }
+            )
+        rows.sort(key=lambda row: (row["embodiment_id"], row["incarnation_id"]))
+        manifest = BeingManifest.from_value(
+            {
+                "schema": "being-manifest/v2",
+                "being_ref": state.being_ref,
+                "control_head": state.head,
+                "history_binding_id": None,
+                "revision": 1,
+                "embodiments": rows,
+            }
+        )
+        self.authority = RootAuthority(manifest, state, credentials, incarnations)
+        self.ref = state.being_ref
+        self.bodies = sorted(self.seeds)
+
+    def publication(self) -> dict[str, Any]:
+        authority = self.authority
+        return {
+            "document": {
+                "schema": AUTHORITY_SCHEMA,
+                "control_artifacts": [self.genesis],
+                "control_head": authority.state.head,
+                "manifest": authority.manifest.value,
+                "credentials": list(authority.credentials.values()),
+                "incarnations": list(authority.incarnations.values()),
+            },
+            "history": [],
+        }
+
+    def signer(self, index: int = 0) -> Any:
+        return seed_signer(self.seeds[self.bodies[index]])
+
+    def public(self, index: int = 0) -> bytes:
+        return ed25519_public(self.seeds[self.bodies[index]])
+
+    def binding(self, address: str, index: int = 0) -> dict[str, Any]:
+        return bind_address(
+            signer=self.signer(index),
+            address=address,
+            being_ref=self.ref,
+            mailbox_key=self.public(index),
+        )
+
+
+class Lane:
+    """What a receiver trusts already. It has no group snapshot to read."""
+
+    def __init__(self, *beings: Being) -> None:
+        self.known = {being.ref: being.authority for being in beings}
+
+    def _active(self, being_ref: str) -> Any:
+        return self.known[being_ref]
+
+    def snapshot(self, tribe_ref: str, at_ms: int) -> Any:
+        raise AssertionError("membership must not read the legacy group snapshot")
+
+
+class Fixture(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.steward_seed = seed("steward-nicolas")
+        self.steward = seed_signer(self.steward_seed)
+        self.steward_public = ed25519_public(self.steward_seed)
+        self.founder = Being("compaii", ("alpha", "beta"))
+        self.member = Being("eko", ("beta",))
+        self.newcomer = Being("noodles", ("gamma",))
+        self.policy = sign_policy(
+            tribe_ref=OUR_TRIBE,
+            steward=self.steward,
+            steward_public=self.steward_public,
+            co_signer_being_ref=self.founder.ref,
+            co_signer=(self.founder.bodies[0], self.founder.signer()),
+            issued_at_ms=NOW,
+        )
+        self.other_policy = sign_policy(
+            tribe_ref=OTHER_TRIBE,
+            steward=self.steward,
+            steward_public=self.steward_public,
+            issued_at_ms=NOW,
+        )
+        self.counter = 0
+
+    def admit(
+        self,
+        being: Being,
+        home: str,
+        *,
+        tribe: str = OUR_TRIBE,
+        endpoint: str | None = None,
+        steward: Any = None,
+        steward_public: bytes | None = None,
+        co_signer: Any = "founder",
+    ) -> dict[str, Any]:
+        if co_signer == "founder":
+            co_signer = (
+                (self.founder.bodies[0], self.founder.signer())
+                if tribe == OUR_TRIBE
+                else None
+            )
+        return sign_admission(
+            tribe_ref=tribe,
+            being_ref=being.ref,
+            authority_manifest_hash=being.authority.manifest.digest,
+            home=home,
+            endpoint=endpoint,
+            steward=steward or self.steward,
+            steward_public=steward_public or self.steward_public,
+            co_signer=co_signer,
+            issued_at_ms=NOW,
+        )
+
+    def registry(self, name: str) -> MembershipRegistry:
+        known = {
+            being.ref: {
+                body: ed25519_public(being.seeds[body]) for body in being.bodies
+            }
+            for being in (self.founder, self.member)
+        }
+        registry = MembershipRegistry(
+            self.root / f"{name}-membership.sqlite",
+            steward=self.steward_public,
+            author_keys=lambda being: known.get(being, {}),
+            signer=seed_signer(seed(f"{name}-receipts")),
+            clock=lambda: NOW,
+        )
+        self.addCleanup(registry.close)
+        return registry
+
+    def directory(
+        self, name: str, lane: Lane, *policies: dict[str, Any], tribe: str = OUR_TRIBE
+    ) -> LaneDirectory:
+        registry = self.registry(name)
+        directory = LaneDirectory(
+            lane=lane,
+            tribe_ref=tribe,
+            bindings=[],
+            clock=lambda: NOW,
+            store=self.root / f"{name}-authority.sqlite",
+            signer=seed_signer(seed(f"{name}-receipts")),
+            membership=registry,
+        )
+        self.addCleanup(directory.close)
+        registry.pin(list(policies or (self.policy,)))
+        return directory
+
+    def serve(self, **published: Any) -> str:
+        server = IntakeServer(("127.0.0.1", 0), {}, **published)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def stop() -> None:
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+
+        self.addCleanup(stop)
+        return f"http://127.0.0.1:{server.server_address[1]}{INTAKE_PATH}"
+
+    def envelope(
+        self, being: Being, sender: str, recipient: str, *, tribe: str | None = None
+    ) -> tuple[dict[str, Any], bytes]:
+        payload = text_payload("hola")
+        wire = seal(
+            signer=being.signer(),
+            sender=sender,
+            recipient=recipient,
+            author={"being_ref": being.ref, "embodiment_id": being.bodies[0]},
+            payload=payload,
+            scope="tribe",
+            tribe_ref=tribe,
+        )
+        return wire, payload
+
+
+class AdmissionTests(Fixture):
+    def test_founder_pair_admission_is_adopted_by_a_receiver_that_never_saw_it(
+        self,
+    ) -> None:
+        # The founder's host holds the admission; the newcomer's host publishes
+        # its own authority and binding. The receiver knows neither record.
+        founder_registry = self.registry("founder")
+        founder_registry.pin([self.policy])
+        newcomer_url = self.serve(
+            bindings=[self.newcomer.binding("noodles@host-c")],
+            authorities=[self.newcomer.publication()],
+        )
+        admission = self.admit(self.newcomer, "noodles@host-c", endpoint=newcomer_url)
+        self.assertIsNotNone(founder_registry.adopt(admission))
+        founder_url = self.serve(membership=founder_registry)
+
+        receiver = self.directory("receiver", Lane(self.founder, self.member))
+        receiver.add(self.member.binding("eko@host-b"))
+        mailbox = Mailbox(
+            self.root / "eko.sqlite",
+            address="eko@host-b",
+            signer=self.member.signer(),
+            directory=receiver,
+        )
+        self.addCleanup(mailbox.close)
+        wire, payload = self.envelope(self.newcomer, "noodles@host-c", "eko@host-b")
+        with self.assertRaises(MailboxError) as refused:
+            mailbox.intake(wire, payload)
+        self.assertEqual(refused.exception.code, "sender_address_unbound")
+        self.assertFalse(receiver.is_member(self.newcomer.ref))
+
+        # No operator step: reading the founder host adopts the admission, and
+        # its intake hint leads to the newcomer's own publication.
+        receiver.fetch(founder_url)
+        self.assertTrue(receiver.is_member(self.newcomer.ref, OUR_TRIBE))
+        self.assertEqual(
+            receiver.membership.endpoints(), {"noodles@host-c": newcomer_url}
+        )
+        self.assertEqual(receiver.fetch(newcomer_url), 1)
+        receipt = mailbox.intake(wire, payload)
+        self.assertEqual(receipt["receipt"]["state"], "entregado")
+
+        [authority] = receiver.adoptions()
+        self.assertEqual(authority["receipt"]["anchor"], "admission")
+        self.assertIsNone(authority["receipt"]["previous_manifest_hash"])
+        kinds = [r["receipt"]["record_schema"] for r in receiver.membership.receipts()]
+        self.assertEqual(
+            kinds, ["dm.tribe.admission-policy/v1", "dm.tribe.admission/v1"]
+        )
+        # Durable: a restarted receiver keeps both the member and its authority.
+        restarted = self.directory("receiver", Lane(self.founder, self.member))
+        self.assertTrue(restarted.is_member(self.newcomer.ref))
+        self.assertIsNotNone(
+            restarted.author_key(self.newcomer.ref, self.newcomer.bodies[0])
+        )
+
+    def test_admission_not_signed_by_the_founder_pair_is_refused(self) -> None:
+        receiver = self.directory("receiver", Lane(self.founder, self.member))
+        registry = receiver.membership
+        stranger = seed("not-nicolas")
+        attempts = {
+            "steward alone": self.admit(
+                self.newcomer, "noodles@host-c", co_signer=None
+            ),
+            "founder alone": self.admit(
+                self.newcomer,
+                "noodles@host-c",
+                steward=self.founder.signer(),
+                steward_public=self.founder.public(),
+            ),
+            "another member co-signs": self.admit(
+                self.newcomer,
+                "noodles@host-c",
+                co_signer=(self.member.bodies[0], self.member.signer()),
+            ),
+            "member forges the founder body": self.admit(
+                self.newcomer,
+                "noodles@host-c",
+                co_signer=(self.founder.bodies[0], self.member.signer()),
+            ),
+            "unknown steward key": self.admit(
+                self.newcomer,
+                "noodles@host-c",
+                steward=seed_signer(stranger),
+                steward_public=ed25519_public(stranger),
+            ),
+        }
+        for label, record in attempts.items():
+            with self.subTest(label), self.assertRaises(MembershipError) as refused:
+                registry.adopt(record)
+            self.assertEqual(refused.exception.code, "membership_admission_unsigned")
+        tampered = self.admit(self.newcomer, "noodles@host-c")
+        tampered["record"]["home"] = "mallory@host-c"
+        with self.assertRaises(MembershipError):
+            registry.adopt(tampered)
+        self.assertFalse(receiver.is_member(self.newcomer.ref))
+        # And without an admission its authority is never enrolled.
+        with self.assertRaises(MailboxError) as unknown:
+            receiver.adopt(self.newcomer.publication())
+        self.assertEqual(unknown.exception.code, "authority_being_unknown")
+
+    def test_policy_for_a_pinned_tribe_cannot_be_replaced(self) -> None:
+        receiver = self.directory("receiver", Lane(self.founder, self.member))
+        weaker = sign_policy(
+            tribe_ref=OUR_TRIBE,
+            steward=self.steward,
+            steward_public=self.steward_public,
+            issued_at_ms=NOW + 1,
+        )
+        with self.assertRaises(MembershipError) as refused:
+            receiver.membership.adopt(weaker)
+        self.assertEqual(refused.exception.code, "membership_policy_conflict")
+        unsigned = sign_policy(
+            tribe_ref="dm:tribe:v1:third",
+            steward=self.steward,
+            steward_public=self.steward_public,
+            co_signer_being_ref=self.founder.ref,
+            issued_at_ms=NOW,
+        )
+        with self.assertRaises(MembershipError) as refused:
+            receiver.membership.adopt(unsigned)
+        self.assertEqual(refused.exception.code, "membership_admission_unsigned")
+
+
+class RemovalTests(Fixture):
+    def test_only_a_steward_signed_removal_ends_membership_on_every_receiver(
+        self,
+    ) -> None:
+        admission = self.admit(self.member, "eko@host-b")
+        receivers = [
+            self.directory(name, Lane(self.founder, self.member))
+            for name in ("alpha", "beta")
+        ]
+        source = self.registry("source")
+        source.pin([self.policy])
+        source.adopt(admission)
+        admission_id = admission["record"]["admission_id"]
+
+        def removal(signer: Any, public: bytes, **extra: Any) -> dict[str, Any]:
+            return sign_removal(
+                tribe_ref=OUR_TRIBE,
+                admission_id=admission_id,
+                being_ref=self.member.ref,
+                signer=signer,
+                signer_public=public,
+                issued_at_ms=NOW + 5,
+                **extra,
+            )
+
+        refused_removals = {
+            "CompAII alone": removal(self.founder.signer(), self.founder.public()),
+            "another member": removal(self.member.signer(), self.member.public()),
+            "steward with a co-signature": removal(
+                self.steward,
+                self.steward_public,
+                co_signer=(self.founder.bodies[0], self.founder.signer()),
+            ),
+        }
+        for label, record in refused_removals.items():
+            with self.subTest(label), self.assertRaises(MembershipError) as refused:
+                source.adopt(record)
+            self.assertEqual(refused.exception.code, "membership_removal_not_steward")
+
+        url = self.serve(membership=source)
+        for receiver in receivers:
+            receiver.fetch(url)
+            self.assertTrue(receiver.is_member(self.member.ref))
+        self.assertIsNotNone(source.adopt(removal(self.steward, self.steward_public)))
+        for receiver in receivers:
+            receiver.fetch(url)
+            self.assertFalse(receiver.is_member(self.member.ref))
+            receiver.add(self.member.binding("eko@host-b"))
+            mailbox = Mailbox(
+                self.root / f"{id(receiver)}.sqlite",
+                address="compaii@host-a",
+                signer=self.founder.signer(),
+                directory=receiver,
+            )
+            self.addCleanup(mailbox.close)
+            wire, payload = self.envelope(self.member, "eko@host-b", "compaii@host-a")
+            with self.assertRaises(MailboxError) as intake:
+                mailbox.intake(wire, payload)
+            self.assertEqual(intake.exception.code, "sender_not_member")
+            schemas = [
+                r["receipt"]["record_schema"] for r in receiver.membership.receipts()
+            ]
+            self.assertEqual(schemas[-1], "dm.tribe.removal/v1")
+
+    def test_removal_before_its_admission_is_retried_not_guessed(self) -> None:
+        registry = self.registry("early")
+        registry.pin([self.policy])
+        admission = self.admit(self.member, "eko@host-b")
+        removal = sign_removal(
+            tribe_ref=OUR_TRIBE,
+            admission_id=admission["record"]["admission_id"],
+            being_ref=self.member.ref,
+            signer=self.steward,
+            signer_public=self.steward_public,
+            issued_at_ms=NOW + 5,
+        )
+        with self.assertRaises(MembershipError) as refused:
+            registry.adopt(removal)
+        self.assertEqual(refused.exception.code, "membership_admission_unknown")
+        receipts, refusals = registry.adopt_all([removal, admission])
+        self.assertEqual(len(receipts), 2)
+        self.assertEqual(refusals, [])
+        self.assertFalse(registry.is_member(self.member.ref, OUR_TRIBE))
+
+
+class World(Fixture):
+    """Hosts sharing one trusted view; transport is in memory."""
+
+    def build(
+        self, admissions: list[dict[str, Any]], policies: list[dict[str, Any]]
+    ) -> None:
+        lane = Lane(self.founder, self.member, self.newcomer)
+        self.world = self.directory("world", lane, *policies)
+        for record in admissions:
+            self.world.membership.adopt(record)
+        self.mailboxes: dict[str, Mailbox] = {}
+        self.channels: dict[str, MailboxChannel] = {}
+        hosts = {
+            "compaii@host-a": (self.founder, 0),
+            "compaii@host-b": (self.founder, 1),
+            "eko@host-b": (self.member, 0),
+            "noodles@host-c": (self.newcomer, 0),
+        }
+        for address, (being, index) in hosts.items():
+            self.world.add(being.binding(address, index))
+        registry = self.world.membership
+
+        def recipients_for(tribe: str) -> Any:
+            def recipients(destination: Any) -> list[str]:
+                homes = registry.homes(tribe)
+                if destination is not None:
+                    home = homes.get(destination.get("being_ref", ""))
+                    return [] if home is None else [home]
+                return list(homes.values())
+
+            return recipients
+
+        for address, (being, index) in hosts.items():
+            mailbox = Mailbox(
+                self.root / f"{address}.sqlite",
+                address=address,
+                signer=being.signer(index),
+                directory=self.world,
+            )
+            outbox = Outbox(
+                self.root / f"{address}-outbox.sqlite",
+                sender=address,
+                directory=self.world,
+                transport=lambda to, wire, payload: self.mailboxes[to].intake(
+                    wire, payload
+                ),
+            )
+            self.addCleanup(mailbox.close)
+            self.addCleanup(outbox.close)
+            self.mailboxes[address] = mailbox
+            self.channels[address] = MailboxChannel(
+                mailbox=mailbox,
+                outbox=outbox,
+                author={"being_ref": being.ref, "embodiment_id": being.bodies[index]},
+                signer=being.signer(index),
+                recipients=recipients_for(OUR_TRIBE),
+                policy={"address": address},
+                we=tuple(
+                    other
+                    for other, (peer, _) in hosts.items()
+                    if peer is being and other != address
+                ),
+                tribe_ref=OUR_TRIBE,
+                recipients_for=recipients_for,
+                membership=registry,
+            )
+
+    def send(self, channel: MailboxChannel, text: str) -> dict[str, Any]:
+        return channel.send(
+            client_id="c",
+            send_id=str(uuid.uuid4()),
+            thread_id=str(uuid.uuid4()),
+            text=text,
+        )
+
+
+class DeliveryToBeingTests(World):
+    def test_tribe_message_reaches_the_being_once_and_the_integrator_routes_it(
+        self,
+    ) -> None:
+        self.build(
+            [
+                self.admit(self.founder, "compaii@host-a"),
+                self.admit(self.member, "eko@host-b"),
+            ],
+            [self.policy],
+        )
+        sent = self.send(self.channels["eko@host-b"], "noticia para la tribu")
+        # CompAII has two active bodies but one home: one envelope, one receipt.
+        self.assertEqual(
+            [(leg["recipient"], leg["state"]) for leg in sent["recipients"]],
+            [("compaii@host-a", "entregado")],
+        )
+        self.assertEqual(self.channels["compaii@host-b"].page(after=0, limit=10), [])
+
+        integrator = self.channels["compaii@host-a"]
+        [row] = integrator.page(after=0, limit=10)
+        message_id = row["message"]["event_id"]
+        routed = integrator.route_within_being(message_id, to="compaii@host-b")
+        self.assertEqual((routed["kind"], routed["state"]), ("forward", "entregado"))
+        [forwarded] = self.channels["compaii@host-b"].page(after=0, limit=10)
+        message = forwarded["message"]
+        self.assertEqual(message["scope"], "we")
+        self.assertEqual(message["payload"]["body"]["text"], "noticia para la tribu")
+        self.assertEqual(message["routed"]["original_message_id"], message_id)
+        self.assertEqual(
+            message["routed"]["original_author"]["being_ref"], self.member.ref
+        )
+        self.assertEqual(message["routed"]["routed_by"]["being_ref"], self.founder.ref)
+        # Repeating the route is idempotent: same id, no second copy.
+        integrator.route_within_being(message_id, to="compaii@host-b")
+        self.assertEqual(len(self.mailboxes["compaii@host-b"].messages()), 1)
+
+        # Another harness of the same being on this host: a local handoff.
+        local = integrator.route_within_being(message_id, to=self.founder.bodies[1])
+        self.assertEqual(local["kind"], "local_handoff")
+        self.assertEqual(
+            [r["kind"] for r in self.mailboxes["compaii@host-a"].routes_of(message_id)],
+            ["forward", "local_handoff"],
+        )
+        with self.assertRaises(MailboxError) as refused:
+            integrator.route_within_being(message_id, to=self.member.bodies[0])
+        self.assertEqual(refused.exception.code, "route_target_unknown")
+
+    def test_forged_route_and_foreign_we_are_refused(self) -> None:
+        self.build(
+            [
+                self.admit(self.founder, "compaii@host-a"),
+                self.admit(self.member, "eko@host-b"),
+            ],
+            [self.policy],
+        )
+        payload = text_payload("me hago pasar")
+        foreign = seal(
+            signer=self.member.signer(),
+            sender="eko@host-b",
+            recipient="compaii@host-b",
+            author={
+                "being_ref": self.member.ref,
+                "embodiment_id": self.member.bodies[0],
+            },
+            payload=payload,
+            scope="we",
+        )
+        with self.assertRaises(MailboxError) as refused:
+            self.mailboxes["compaii@host-b"].intake(foreign, payload)
+        self.assertEqual(refused.exception.code, "we_foreign_being")
+        bogus = json.dumps(
+            {
+                "schema": "dm.mailbox.routed/v1",
+                "original": {"wire": {"envelope": {}, "signature": "x"}, "payload": ""},
+                "routed_by": {},
+            }
+        ).encode()
+        own = seal(
+            signer=self.founder.signer(),
+            sender="compaii@host-a",
+            recipient="compaii@host-b",
+            author={
+                "being_ref": self.founder.ref,
+                "embodiment_id": self.founder.bodies[0],
+            },
+            payload=bogus,
+            scope="we",
+        )
+        with self.assertRaises(MailboxError) as refused:
+            self.mailboxes["compaii@host-b"].intake(own, bogus)
+        self.assertEqual(refused.exception.code, "routed_original_unverified")
+
+
+class SeveralTribesTests(World):
+    def test_being_in_two_tribes_has_independent_rosters_and_delivery(self) -> None:
+        self.build(
+            [
+                self.admit(self.founder, "compaii@host-a"),
+                self.admit(self.member, "eko@host-b"),
+                self.admit(self.member, "eko@host-b", tribe=OTHER_TRIBE),
+                self.admit(self.newcomer, "noodles@host-c", tribe=OTHER_TRIBE),
+            ],
+            [self.policy, self.other_policy],
+        )
+        registry = self.world.membership
+        self.assertEqual(registry.tribes_of(self.member.ref), [OTHER_TRIBE, OUR_TRIBE])
+        self.assertEqual(
+            set(registry.homes(OUR_TRIBE)), {self.founder.ref, self.member.ref}
+        )
+        self.assertEqual(
+            set(registry.homes(OTHER_TRIBE)), {self.member.ref, self.newcomer.ref}
+        )
+        eko = self.channels["eko@host-b"]
+        ours = self.send(eko, "a nuestra tribu")
+        self.assertEqual(
+            [leg["recipient"] for leg in ours["recipients"]], ["compaii@host-a"]
+        )
+        other = self.send(eko.for_tribe(OTHER_TRIBE), "a la otra tribu")
+        self.assertEqual(
+            [(leg["recipient"], leg["state"]) for leg in other["recipients"]],
+            [("noodles@host-c", "entregado")],
+        )
+        [row] = self.channels["noodles@host-c"].page(after=0, limit=10)
+        self.assertEqual(row["message"]["tribe_ref"], OTHER_TRIBE)
+        [mail] = self.mailboxes["noodles@host-c"].messages()
+        self.assertEqual(mail["envelope"]["schema"], "dm.mailbox.envelope/v2")
+        # CompAII is not in the other tribe: it cannot speak there, and a forged
+        # envelope naming that tribe is refused at intake.
+        with self.assertRaises(MailboxError) as refused:
+            self.channels["compaii@host-a"].for_tribe(OTHER_TRIBE)
+        self.assertEqual(refused.exception.code, "sender_not_member")
+        wire, payload = self.envelope(
+            self.founder, "compaii@host-a", "noodles@host-c", tribe=OTHER_TRIBE
+        )
+        with self.assertRaises(MailboxError) as refused:
+            self.mailboxes["noodles@host-c"].intake(wire, payload)
+        self.assertEqual(refused.exception.code, "sender_not_member")
+        # A v2 envelope to a recipient outside that tribe is refused too.
+        wire, payload = self.envelope(
+            self.member, "eko@host-b", "compaii@host-a", tribe=OTHER_TRIBE
+        )
+        with self.assertRaises(MailboxError) as refused:
+            self.mailboxes["compaii@host-a"].intake(wire, payload)
+        self.assertEqual(refused.exception.code, "recipient_not_member")
+
+        # Nicolas removes Eko from the other tribe only.
+        admission = registry.admission_of(self.member.ref, OTHER_TRIBE)
+        registry.adopt(
+            sign_removal(
+                tribe_ref=OTHER_TRIBE,
+                admission_id=admission["admission_id"],
+                being_ref=self.member.ref,
+                signer=self.steward,
+                signer_public=self.steward_public,
+                issued_at_ms=NOW + 9,
+            )
+        )
+        with self.assertRaises(MailboxError) as refused:
+            eko.for_tribe(OTHER_TRIBE)
+        self.assertEqual(refused.exception.code, "sender_not_member")
+        again = self.send(eko, "sigo en nuestra tribu")
+        self.assertEqual(again["state"], "entregado")
+
+
+class LegacyGroup:
+    def __init__(self, count: int) -> None:
+        self.rows: list[dict[str, Any]] = [
+            {
+                "inbox_sequence": sequence,
+                "message": {
+                    "event_id": str(uuid.uuid4()),
+                    "being_ref": "dm:being:v1:" + "A" * 43,
+                    "payload": {"body": {"text": f"mensaje {sequence}"}},
+                },
+            }
+            for sequence in range(1, count + 1)
+        ]
+
+    def page(self, *, after: int, limit: int) -> list[dict[str, Any]]:
+        return [row for row in self.rows if row["inbox_sequence"] > after][:limit]
+
+
+class RebuildHistoryTests(Fixture):
+    def test_rebuild_archives_every_message_and_imports_the_rest(self) -> None:
+        legacy = LegacyGroup(7)
+        stores = {}
+        for name in ("records.sqlite", "envelopes.sqlite"):
+            path = self.root / name
+            path.write_bytes(os.urandom(512))
+            stores[name] = path
+        originals = {name: path.read_bytes() for name, path in stores.items()}
+
+        class Open:
+            def address_being(self, address: str) -> None:
+                return None
+
+        mailbox = Mailbox(
+            self.root / "mailbox.sqlite",
+            address="compaii@host-a",
+            signer=seed_signer(seed("mbx")),
+            directory=Open(),  # type: ignore[arg-type]
+            sequence_floor=4,
+        )
+        self.addCleanup(mailbox.close)
+        # One message admitted after cutover was already imported before.
+        mailbox.import_legacy(legacy.rows[4]["message"], 5)
+        archive = self.root / "archive" / "tribe-v3"
+        archive.parent.mkdir()
+        receipt = archive_group_history(
+            legacy=legacy,
+            mailbox=mailbox,
+            archive_dir=archive,
+            store_files=stores,
+            floor=4,
+            page_limit=2,
+        )
+        self.assertEqual(receipt["rows"], 7)
+        self.assertEqual((receipt["first_sequence"], receipt["last_sequence"]), (1, 7))
+        self.assertEqual(receipt["imported_after_cutover"], 2)
+        self.assertEqual(receipt["legacy_after"], 7)
+        # The mailbox holds exactly the post-cutover messages, once each.
+        imported = [m["legacy"]["event_id"] for m in mailbox.messages(after=0)]
+        self.assertEqual(
+            imported, [row["message"]["event_id"] for row in legacy.rows[4:]]
+        )
+        # The archive holds everything, read-only, and the originals are intact.
+        history = ArchivedHistory(archive)
+        self.assertEqual(
+            [row["message"] for row in history.rows(after=0)],
+            [row["message"] for row in legacy.rows],
+        )
+        self.assertEqual([r["inbox_sequence"] for r in history.rows(after=5)], [6, 7])
+        for name, raw in originals.items():
+            self.assertEqual(stores[name].read_bytes(), raw)
+            self.assertEqual((archive / "stores" / name).read_bytes(), raw)
+        for path in [archive, *archive.rglob("*")]:
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o222, 0)
+        sums = (archive / "SHA256SUMS").read_text()
+        self.assertIn("history.jsonl", sums)
+        # Repeating the rebuild verifies and returns the same receipt.
+        self.assertEqual(
+            archive_group_history(
+                legacy=legacy,
+                mailbox=mailbox,
+                archive_dir=archive,
+                store_files=stores,
+                floor=4,
+            ),
+            receipt,
+        )
+        self.assertEqual(len(mailbox.messages(after=0)), 3)
+
+    def tearDown(self) -> None:
+        # Read-only archives must stay removable by the test's cleanup.
+        for path in Path(self.tmp.name).rglob("*"):
+            if path.is_dir():
+                path.chmod(0o755)
+        Path(self.tmp.name).chmod(0o755)
+
+
+if __name__ == "__main__":
+    unittest.main()

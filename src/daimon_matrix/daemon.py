@@ -493,9 +493,17 @@ def _enabled_egress_paths(runtime: HostedRuntime) -> set[str]:
         paths.update({"messaging-evidence-result", "messaging-message-result"})
     messaging = runtime.service.messaging
     if messaging is not None and messaging.deliveries:
-        paths.update({"messaging-evidence-request", "messaging-message-request"})
-        from .mailbox import tribe_group
+        from .mailbox import MailboxChannel, tribe_group
         from .messaging import GroupMessaging
+
+        if all(
+            isinstance(delivery, MailboxChannel) and delivery.legacy is None
+            for delivery in messaging.deliveries.values()
+        ):
+            # A rebuilt (v4) tribe application sends only through its mailbox
+            # outbox; it releases no native messaging egress.
+            return paths
+        paths.update({"messaging-evidence-request", "messaging-message-request"})
 
         if any(
             isinstance(tribe_group(delivery), GroupMessaging)

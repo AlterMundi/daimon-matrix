@@ -1,0 +1,618 @@
+"""Tribe membership v2: steward-signed records every host adopts by itself.
+
+Normative contract: `specs/tribe-membership.md`. Membership of a being in a
+tribe is an adopted admission with no adopted removal. Admission is signed by
+the steward (Nicolas) plus, when the tribe's policy names one, its co-signer
+(CompAII for our own tribe). Removal is signed by the steward alone. A being
+may be a member of several tribes; every question takes the tribe explicitly.
+
+Records travel next to the mailbox bindings; each host verifies them itself and
+keeps a receipt of what it adopted. Nothing here grants a resource, reads the
+legacy group application or starts any attention.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+import threading
+import uuid
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from daimon_core.canonical import b64url, canonical_bytes, domain_bytes, unb64url
+
+POLICY_SCHEMA = "dm.tribe.admission-policy/v1"
+ADMISSION_SCHEMA = "dm.tribe.admission/v1"
+REMOVAL_SCHEMA = "dm.tribe.removal/v1"
+ADOPTION_SCHEMA = "dm.tribe.membership-adoption/v1"
+BEING_REF = re.compile(r"^dm:being:v1:[A-Za-z0-9_-]{43}$")
+ADDRESS = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,252}$")
+HASH = re.compile(r"^[0-9a-f]{64}$")
+MAX_RECORDS = 4096
+
+_FIELDS = {
+    POLICY_SCHEMA: {
+        "schema",
+        "tribe_ref",
+        "steward_kid",
+        "co_signer_being_ref",
+        "issued_at_ms",
+    },
+    ADMISSION_SCHEMA: {
+        "schema",
+        "tribe_ref",
+        "admission_id",
+        "being_ref",
+        "authority_manifest_hash",
+        "home",
+        "endpoint",
+        "issued_at_ms",
+    },
+    REMOVAL_SCHEMA: {
+        "schema",
+        "tribe_ref",
+        "removal_id",
+        "admission_id",
+        "being_ref",
+        "issued_at_ms",
+    },
+}
+# Order in which a publication is adopted: a removal needs its admission and
+# an admission needs its tribe's policy.
+ORDER = (POLICY_SCHEMA, ADMISSION_SCHEMA, REMOVAL_SCHEMA)
+
+Signer = Callable[[bytes], bytes]
+"""Signs a preimage with an Ed25519 key held outside this process's models."""
+
+
+class MembershipError(ValueError):
+    """A refused record; `code` is stable and safe to show."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _text(value: Any, maximum: int = 240) -> bool:
+    return isinstance(value, str) and 0 < len(value) <= maximum
+
+
+def _uuid(value: Any) -> bool:
+    try:
+        return isinstance(value, str) and str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
+def _signature(signer: Signer, schema: str, body: Mapping[str, Any]) -> str:
+    raw = signer(domain_bytes(schema, body))
+    if not isinstance(raw, bytes) or len(raw) != 64:
+        raise MembershipError("membership_signer_failed")
+    return str(b64url(raw))
+
+
+def _verified(public: bytes | None, schema: str, body: Any, signature: Any) -> bool:
+    if public is None or not isinstance(signature, str):
+        return False
+    try:
+        Ed25519PublicKey.from_public_bytes(public).verify(
+            unb64url(signature, length=64), domain_bytes(schema, body)
+        )
+    except (InvalidSignature, ValueError):
+        return False
+    return True
+
+
+def steward_kid(public: bytes) -> str:
+    """Stable id of the steward key: its SHA-256 over the raw public key."""
+    if not isinstance(public, bytes) or len(public) != 32:
+        raise MembershipError("membership_steward_invalid")
+    return "steward:" + hashlib.sha256(public).hexdigest()[:32]
+
+
+def record_digest(record: Mapping[str, Any]) -> str:
+    return hashlib.sha256(canonical_bytes(dict(record))).hexdigest()
+
+
+def _signed(
+    body: dict[str, Any],
+    *,
+    steward: Signer,
+    co_signer: tuple[str, Signer] | None,
+) -> dict[str, Any]:
+    _check_body(body)
+    schema = body["schema"]
+    signatures: dict[str, Any] = {
+        "steward": {
+            "kid": body.get("steward_kid") or "",
+            "signature": _signature(steward, schema, body),
+        }
+    }
+    if co_signer is not None:
+        embodiment_id, sign = co_signer
+        signatures["co_signer"] = {
+            "embodiment_id": embodiment_id,
+            "signature": _signature(sign, schema, body),
+        }
+    return {"record": body, "signatures": signatures}
+
+
+def sign_policy(
+    *,
+    tribe_ref: str,
+    steward: Signer,
+    steward_public: bytes,
+    co_signer_being_ref: str | None = None,
+    co_signer: tuple[str, Signer] | None = None,
+    issued_at_ms: int,
+) -> dict[str, Any]:
+    """The tribe's admission policy, signed by the steward (and co-signer)."""
+    body = {
+        "schema": POLICY_SCHEMA,
+        "tribe_ref": tribe_ref,
+        "steward_kid": steward_kid(steward_public),
+        "co_signer_being_ref": co_signer_being_ref,
+        "issued_at_ms": issued_at_ms,
+    }
+    return _signed(body, steward=steward, co_signer=co_signer)
+
+
+def sign_admission(
+    *,
+    tribe_ref: str,
+    being_ref: str,
+    authority_manifest_hash: str,
+    home: str,
+    endpoint: str | None,
+    steward: Signer,
+    steward_public: bytes,
+    co_signer: tuple[str, Signer] | None = None,
+    issued_at_ms: int,
+    admission_id: str | None = None,
+) -> dict[str, Any]:
+    """Admit one being to one tribe; the co-signer signs when policy names one."""
+    body = {
+        "schema": ADMISSION_SCHEMA,
+        "tribe_ref": tribe_ref,
+        "admission_id": admission_id or str(uuid.uuid4()),
+        "being_ref": being_ref,
+        "authority_manifest_hash": authority_manifest_hash,
+        "home": home,
+        "endpoint": endpoint,
+        "issued_at_ms": issued_at_ms,
+    }
+    record = _signed(body, steward=steward, co_signer=co_signer)
+    record["signatures"]["steward"]["kid"] = steward_kid(steward_public)
+    return record
+
+
+def sign_removal(
+    *,
+    tribe_ref: str,
+    admission_id: str,
+    being_ref: str,
+    signer: Signer,
+    signer_public: bytes,
+    issued_at_ms: int,
+    removal_id: str | None = None,
+    co_signer: tuple[str, Signer] | None = None,
+) -> dict[str, Any]:
+    """End one admission. Only the steward's signature is valid for this."""
+    body = {
+        "schema": REMOVAL_SCHEMA,
+        "tribe_ref": tribe_ref,
+        "removal_id": removal_id or str(uuid.uuid4()),
+        "admission_id": admission_id,
+        "being_ref": being_ref,
+        "issued_at_ms": issued_at_ms,
+    }
+    record = _signed(body, steward=signer, co_signer=co_signer)
+    record["signatures"]["steward"]["kid"] = steward_kid(signer_public)
+    return record
+
+
+def _check_body(body: Any) -> None:
+    if not isinstance(body, dict):
+        raise MembershipError("membership_record_invalid")
+    schema = body.get("schema")
+    fields = _FIELDS.get(schema) if isinstance(schema, str) else None
+    if fields is None or set(body) != fields:
+        raise MembershipError("membership_record_invalid")
+    issued = body["issued_at_ms"]
+    if not _text(body["tribe_ref"]) or type(issued) is not int or issued < 0:
+        raise MembershipError("membership_record_invalid")
+    if schema == POLICY_SCHEMA:
+        co = body["co_signer_being_ref"]
+        if not _text(body["steward_kid"]) or not (
+            co is None or (isinstance(co, str) and BEING_REF.match(co))
+        ):
+            raise MembershipError("membership_record_invalid")
+        return
+    if not isinstance(body["being_ref"], str) or not BEING_REF.match(body["being_ref"]):
+        raise MembershipError("membership_record_invalid")
+    if not _uuid(body["admission_id"]):
+        raise MembershipError("membership_record_invalid")
+    if schema == ADMISSION_SCHEMA:
+        endpoint = body["endpoint"]
+        if (
+            not isinstance(body["authority_manifest_hash"], str)
+            or not HASH.match(body["authority_manifest_hash"])
+            or not isinstance(body["home"], str)
+            or not ADDRESS.match(body["home"])
+            or not (
+                endpoint is None
+                or (
+                    _text(endpoint, 512)
+                    and endpoint.startswith(("http://", "https://"))
+                )
+            )
+        ):
+            raise MembershipError("membership_record_invalid")
+        return
+    if not _uuid(body["removal_id"]):
+        raise MembershipError("membership_record_invalid")
+
+
+def _shape(record: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    if (
+        not isinstance(record, Mapping)
+        or set(record) != {"record", "signatures"}
+        or not isinstance(record["signatures"], Mapping)
+    ):
+        raise MembershipError("membership_record_invalid")
+    body = record["record"]
+    _check_body(body)
+    signatures = dict(record["signatures"])
+    if not set(signatures) <= {"steward", "co_signer"}:
+        raise MembershipError("membership_record_invalid")
+    for name, fields in (
+        ("steward", {"kid", "signature"}),
+        ("co_signer", {"embodiment_id", "signature"}),
+    ):
+        value = signatures.get(name)
+        if value is not None and (
+            not isinstance(value, Mapping) or set(value) != fields
+        ):
+            raise MembershipError("membership_record_invalid")
+    return dict(body), signatures
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS membership_record (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  record_id TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  tribe_ref TEXT NOT NULL,
+  raw BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS membership_adoption (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  receipt BLOB NOT NULL
+);
+"""
+
+
+class MembershipRegistry:
+    """Adopted tribe membership on this host, per tribe, with receipts.
+
+    `steward` is the pinned steward public key. `pinned` are this host's own
+    policies, adopted first and never replaced. `author_keys(being)` returns
+    the active body signing keys of a being this host trusts; it verifies
+    co-signatures. `signer` signs adoption receipts (the host mailbox key).
+    """
+
+    def __init__(
+        self,
+        path: Path | None,
+        *,
+        steward: bytes,
+        pinned: list[Mapping[str, Any]] = (),  # type: ignore[assignment]
+        author_keys: Callable[[str], Mapping[str, bytes]] | None = None,
+        signer: Signer | None = None,
+        clock: Callable[[], int] | None = None,
+    ) -> None:
+        self.steward = steward
+        self.kid = steward_kid(steward)
+        self.author_keys = author_keys or (lambda being: {})
+        self.signer = signer
+        self.clock = clock or (lambda: 0)
+        self._lock = threading.RLock()
+        self._policies: dict[str, dict[str, Any]] = {}
+        self._admissions: dict[str, dict[str, Any]] = {}
+        self._removals: dict[str, dict[str, Any]] = {}
+        self._raw: dict[str, dict[str, Any]] = {}
+        self._db: sqlite3.Connection | None = None
+        if path is not None:
+            self._db = sqlite3.connect(
+                Path(path), isolation_level=None, timeout=30, check_same_thread=False
+            )
+            self._db.execute("PRAGMA journal_mode=WAL")
+            self._db.execute("PRAGMA synchronous=FULL")
+            self._db.executescript(_SCHEMA)
+        if self._db is not None:
+            rows = self._db.execute(
+                "SELECT raw FROM membership_record ORDER BY seq"
+            ).fetchall()
+            for (raw,) in rows:
+                # Integrity on restart: the steward signature is re-verified;
+                # a co-signature was verified at adoption time (its body may
+                # have retired since without undoing the admission).
+                record = json.loads(raw)
+                self._remember(record, *self._verify(record, at_adoption=False))
+        # The host's own policies: identical ones are already held, a
+        # different policy for a pinned tribe is a configuration conflict.
+        self.pin(list(pinned))
+
+    def pin(self, policies: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """Adopt this host's own policies (from its signed application)."""
+        receipts = []
+        for record in policies:
+            body, _ = _shape(record)
+            if body["schema"] != POLICY_SCHEMA:
+                raise MembershipError("membership_record_invalid")
+            receipt = self.adopt(record, source="pinned")
+            if receipt is not None:
+                receipts.append(receipt)
+        return receipts
+
+    def close(self) -> None:
+        if self._db is not None:
+            self._db.close()
+
+    # -- verification -------------------------------------------------
+
+    def _verify(
+        self, record: Mapping[str, Any], *, at_adoption: bool = True
+    ) -> tuple[dict[str, Any], str]:
+        body, signatures = _shape(record)
+        schema = body["schema"]
+        steward = signatures.get("steward")
+        if (
+            steward is None
+            or steward["kid"] != self.kid
+            or not _verified(self.steward, schema, body, steward["signature"])
+        ):
+            raise MembershipError(
+                "membership_removal_not_steward"
+                if schema == REMOVAL_SCHEMA
+                else "membership_admission_unsigned"
+            )
+        if schema == REMOVAL_SCHEMA:
+            # Removal is the steward's alone: any other signature is refused.
+            if "co_signer" in signatures:
+                raise MembershipError("membership_removal_not_steward")
+            return body, record_digest(record)
+        if schema == POLICY_SCHEMA:
+            if body["steward_kid"] != self.kid:
+                raise MembershipError("membership_admission_unsigned")
+            co_being = body["co_signer_being_ref"]
+        else:
+            policy = self._policies.get(body["tribe_ref"])
+            if policy is None:
+                raise MembershipError("membership_policy_unknown")
+            co_being = policy["co_signer_being_ref"]
+        co = signatures.get("co_signer")
+        if co_being is None:
+            if co is not None:
+                raise MembershipError("membership_record_invalid")
+        elif co is None:
+            raise MembershipError("membership_admission_unsigned")
+        elif at_adoption:
+            key = dict(self.author_keys(co_being)).get(co["embodiment_id"])
+            if not _verified(key, schema, body, co["signature"]):
+                raise MembershipError("membership_admission_unsigned")
+        return body, record_digest(record)
+
+    def _remember(
+        self, record: Mapping[str, Any], body: dict[str, Any], _: str
+    ) -> None:
+        schema = body["schema"]
+        if schema == POLICY_SCHEMA:
+            self._policies[body["tribe_ref"]] = body
+            self._raw["policy:" + body["tribe_ref"]] = dict(record)
+        elif schema == ADMISSION_SCHEMA:
+            self._admissions[body["admission_id"]] = body
+            self._raw["admission:" + body["admission_id"]] = dict(record)
+        else:
+            self._removals[body["admission_id"]] = body
+            self._raw["removal:" + body["admission_id"]] = dict(record)
+
+    @staticmethod
+    def _record_id(body: Mapping[str, Any]) -> str:
+        schema = body["schema"]
+        if schema == POLICY_SCHEMA:
+            return "policy:" + str(body["tribe_ref"])
+        if schema == ADMISSION_SCHEMA:
+            return "admission:" + str(body["admission_id"])
+        return "removal:" + str(body["admission_id"])
+
+    # -- adoption -----------------------------------------------------
+
+    def adopt(
+        self, record: Mapping[str, Any], *, source: str = ""
+    ) -> dict[str, Any] | None:
+        """Verify and keep one record; its receipt, or None when already held."""
+        with self._lock:
+            body, _ = _shape(record)
+            record_id = self._record_id(body)
+            held = self._raw.get(record_id)
+            if held is not None and record_digest(held) == record_digest(record):
+                return None
+            body, digest = self._verify(record)
+            if held is not None:
+                raise MembershipError(
+                    "membership_policy_conflict"
+                    if body["schema"] == POLICY_SCHEMA
+                    else "membership_record_conflict"
+                )
+            if len(self._raw) >= MAX_RECORDS:
+                raise MembershipError("membership_registry_full")
+            if body["schema"] == ADMISSION_SCHEMA:
+                if self.is_member(body["being_ref"], body["tribe_ref"]):
+                    raise MembershipError("membership_already_active")
+            elif body["schema"] == REMOVAL_SCHEMA:
+                admitted = self._admissions.get(body["admission_id"])
+                if admitted is None:
+                    # Retryable: the admission has not reached this host yet.
+                    raise MembershipError("membership_admission_unknown")
+                if (admitted["tribe_ref"], admitted["being_ref"]) != (
+                    body["tribe_ref"],
+                    body["being_ref"],
+                ):
+                    raise MembershipError("membership_record_invalid")
+            receipt_body = {
+                "schema": ADOPTION_SCHEMA,
+                "record_id": record_id,
+                "record_schema": body["schema"],
+                "tribe_ref": body["tribe_ref"],
+                "being_ref": body.get("being_ref"),
+                "record_sha256": digest,
+                "source": source[:512],
+                "adopted_at_ms": int(self.clock()),
+            }
+            receipt: dict[str, Any] = {"receipt": receipt_body}
+            if self.signer is not None:
+                receipt["signature"] = _signature(
+                    self.signer, ADOPTION_SCHEMA, receipt_body
+                )
+            if self._db is not None:
+                self._db.execute("BEGIN IMMEDIATE")
+                try:
+                    self._db.execute(
+                        "INSERT INTO membership_record"
+                        " (record_id, kind, tribe_ref, raw) VALUES (?, ?, ?, ?)",
+                        (
+                            record_id,
+                            body["schema"],
+                            body["tribe_ref"],
+                            canonical_bytes(dict(record)),
+                        ),
+                    )
+                    self._db.execute(
+                        "INSERT INTO membership_adoption (receipt) VALUES (?)",
+                        (canonical_bytes(receipt),),
+                    )
+                except BaseException:
+                    self._db.execute("ROLLBACK")
+                    raise
+                self._db.execute("COMMIT")
+            self._remember(record, body, digest)
+            return receipt
+
+    def adopt_all(
+        self, records: Any, *, source: str = ""
+    ) -> tuple[list[dict[str, Any]], list[str]]:
+        """Adopt a peer's publication in dependency order; (receipts, refusals)."""
+        if not isinstance(records, list):
+            return [], ["membership_record_invalid"]
+        receipts: list[dict[str, Any]] = []
+        refusals: list[str] = []
+
+        def rank(record: Any) -> int:
+            try:
+                return ORDER.index(record["record"]["schema"])
+            except (KeyError, TypeError, ValueError):
+                return len(ORDER)
+
+        for record in sorted(records[:MAX_RECORDS], key=rank):
+            try:
+                receipt = self.adopt(record, source=source)
+            except MembershipError as error:
+                refusals.append(error.code)
+                continue
+            if receipt is not None:
+                receipts.append(receipt)
+        return receipts, refusals
+
+    # -- reading ------------------------------------------------------
+
+    def _active(self) -> list[dict[str, Any]]:
+        return [
+            body
+            for admission_id, body in self._admissions.items()
+            if admission_id not in self._removals
+        ]
+
+    def is_member(self, being_ref: str, tribe_ref: str) -> bool:
+        with self._lock:
+            return any(
+                body["being_ref"] == being_ref and body["tribe_ref"] == tribe_ref
+                for body in self._active()
+            )
+
+    def members(self, tribe_ref: str) -> list[dict[str, Any]]:
+        """Active admissions of one tribe, one per being, sorted by being."""
+        with self._lock:
+            rows = [
+                dict(body) for body in self._active() if body["tribe_ref"] == tribe_ref
+            ]
+        return sorted(rows, key=lambda row: row["being_ref"])
+
+    def tribes_of(self, being_ref: str) -> list[str]:
+        with self._lock:
+            return sorted(
+                {b["tribe_ref"] for b in self._active() if b["being_ref"] == being_ref}
+            )
+
+    def anchors(self, being_ref: str) -> set[str]:
+        """Authority manifest hashes pinned by this being's active admissions."""
+        with self._lock:
+            return {
+                b["authority_manifest_hash"]
+                for b in self._active()
+                if b["being_ref"] == being_ref
+            }
+
+    def admission_of(self, being_ref: str, tribe_ref: str) -> dict[str, Any] | None:
+        with self._lock:
+            for body in self._active():
+                if body["being_ref"] == being_ref and body["tribe_ref"] == tribe_ref:
+                    return dict(body)
+        return None
+
+    def homes(self, tribe_ref: str) -> dict[str, str]:
+        """being_ref -> home mailbox address of every member of one tribe."""
+        return {row["being_ref"]: row["home"] for row in self.members(tribe_ref)}
+
+    def endpoints(self) -> dict[str, str]:
+        """home address -> intake endpoint hint, across every active admission."""
+        with self._lock:
+            return {
+                b["home"]: b["endpoint"]
+                for b in self._active()
+                if isinstance(b["endpoint"], str)
+            }
+
+    def policy(self, tribe_ref: str) -> dict[str, Any] | None:
+        with self._lock:
+            found = self._policies.get(tribe_ref)
+        return None if found is None else dict(found)
+
+    def records(self) -> list[dict[str, Any]]:
+        """Every adopted record, as published to peers (dependency order)."""
+        with self._lock:
+            values = list(self._raw.values())
+        return sorted(
+            values,
+            key=lambda r: (
+                ORDER.index(r["record"]["schema"]),
+                self._record_id(r["record"]),
+            ),
+        )
+
+    def receipts(self) -> list[dict[str, Any]]:
+        if self._db is None:
+            return []
+        return [
+            json.loads(raw)
+            for (raw,) in self._db.execute(
+                "SELECT receipt FROM membership_adoption ORDER BY seq"
+            ).fetchall()
+        ]

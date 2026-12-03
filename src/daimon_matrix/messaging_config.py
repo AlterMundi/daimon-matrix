@@ -31,6 +31,9 @@ from .weave import RootAuthority
 APPLICATION_SCHEMA = "dm.messaging.application/v1"
 APPLICATION_SCHEMA_V2 = "dm.messaging.application/v2"
 APPLICATION_SCHEMA_V3 = "dm.messaging.application/v3"
+# The rebuilt tribe application: mailbox + steward-signed membership, no group
+# roster, reader gates or relationship snapshot (specs/tribe-membership.md §7).
+APPLICATION_SCHEMA_V4 = "dm.messaging.application/v4"
 BINDING_SCHEMA = "dm.messaging.operator-binding/v1"
 BINDING_DOMAIN = b"daimon/messaging-operator-binding/v1\x00"
 CAPABILITY_STATE_SCHEMA = "dm.messaging.capability-state/v1"
@@ -602,6 +605,83 @@ for _group_schema in (GROUP_SPECIFICATION_SCHEMA, GROUP_APPLICATION_SCHEMA):
     _group_schema["properties"]["mailbox"] = _MAILBOX
 
 
+def _tribe_application_schemas() -> tuple[dict[str, Any], dict[str, Any]]:
+    import copy
+
+    mailbox = copy.deepcopy(_MAILBOX)
+    # Homes come from adopted admissions; routes are optional static hints.
+    del mailbox["properties"]["homes"]
+    mailbox["required"] = [
+        name for name in mailbox["required"] if name not in ("homes", "routes")
+    ]
+    membership = _object(
+        {
+            "steward": {"type": "string", "minLength": 43, "maxLength": 43},
+            "policies": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 64,
+                "items": {"type": "object"},
+            },
+            "store": _LEAF,
+        }
+    )
+    specification = _object(
+        {
+            "schema": {"const": APPLICATION_SCHEMA_V4},
+            "relationship_mode": SPECIFICATION_SCHEMA["properties"][
+                "relationship_mode"
+            ],
+            "tribe": _object({"channel_id": _LEAF, "tribe_ref": _TEXT}),
+            "membership": membership,
+            "mailbox": mailbox,
+        }
+    )
+    # Present on a rebuilt application: the read-only legacy history.
+    specification["properties"]["archive"] = _object(
+        {"directory": _LEAF, "receipt_sha256": _HASH, "predecessor_sha256": _HASH}
+    )
+    application = copy.deepcopy(specification)
+    application["properties"]["client"] = APPLICATION_JSON_SCHEMA["properties"][
+        "client"
+    ]
+    application["required"] = [*application["required"], "client"]
+    return specification, application
+
+
+TRIBE_SPECIFICATION_SCHEMA, TRIBE_APPLICATION_SCHEMA = _tribe_application_schemas()
+
+
+def _validate_tribe_shape(application: Any, *, specification: bool) -> None:
+    import ipaddress
+    from urllib.parse import urlsplit
+
+    mailbox = application["mailbox"]
+    ipaddress.IPv4Address(mailbox["listen"]["host"])
+    for row in mailbox.get("routes", []):
+        endpoint = urlsplit(row["endpoint"])
+        if endpoint.scheme not in {"http", "https"} or endpoint.hostname is None:
+            raise ValueError()
+        ipaddress.ip_address(endpoint.hostname)
+    names = [
+        "application.json",
+        "binding.json",
+        "client.json",
+        "client.key",
+        "publication.json",
+        mailbox["store"],
+        mailbox["outbox_store"],
+        mailbox["bindings"],
+        application["membership"]["store"],
+    ]
+    if "archive" in application:
+        names.append(application["archive"]["directory"])
+    if len(set(names)) != len(names):
+        raise ValueError()
+    if not specification and application["client"]["secret_file"] != "client.key":
+        raise ValueError()
+
+
 def application_routes(application: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """Transport registrations, never conversation membership or recipients."""
     if application["schema"] == APPLICATION_SCHEMA_V3:
@@ -705,6 +785,18 @@ def validate_shape(application: Any, *, specification: bool = False) -> None:
     try:
         import copy
 
+        if (
+            isinstance(application, dict)
+            and application.get("schema") == APPLICATION_SCHEMA_V4
+        ):
+            _shape(
+                application,
+                TRIBE_SPECIFICATION_SCHEMA
+                if specification
+                else TRIBE_APPLICATION_SCHEMA,
+            )
+            _validate_tribe_shape(application, specification=specification)
+            return
         group = (
             isinstance(application, dict)
             and application.get("schema") == APPLICATION_SCHEMA_V3
@@ -1345,6 +1437,14 @@ def _compose(
     metadata_root: Path | None = None,
     capability_predecessor: Mapping[str, Any] | None = None,
 ) -> HostedRuntime:
+    if application["schema"] == APPLICATION_SCHEMA_V4:
+        return _compose_tribe_mailbox(
+            runtime,
+            root,
+            application,
+            metadata_root=metadata_root,
+            capability_predecessor=capability_predecessor,
+        )
     if application["schema"] == APPLICATION_SCHEMA_V3:
         return _compose_group(
             runtime,
@@ -1985,6 +2085,157 @@ def _compose_group(
     )
 
 
+class _RuntimeAuthorityLane:
+    """The trusted authority view a mailbox needs, without any group lane."""
+
+    def __init__(self, runtime: HostedRuntime, resolver: Callable[[str], Any]) -> None:
+        history = runtime.service.ledger.authority
+        authority = (
+            history.active if isinstance(history, RootHistoryAuthority) else history
+        )
+        if not isinstance(authority, RootAuthority):
+            raise MessagingConfigError("messaging_binding_rejected")
+        self.authority = authority
+        self.local_embodiment_id = runtime.service.origin["embodiment_id"]
+        rows = [
+            row
+            for row in authority.manifest.value["embodiments"]
+            if row["embodiment_id"] == self.local_embodiment_id
+            and row["status"] == "active"
+        ]
+        if len(rows) != 1:
+            raise MessagingConfigError("messaging_binding_rejected")
+        self.local_credential_id = rows[0]["embodiment_credential_id"]
+        self._resolver = resolver
+
+    def _active(self, being_ref: str) -> RootAuthority:
+        resolved = self._resolver(being_ref)
+        authority = (
+            resolved.active if isinstance(resolved, RootHistoryAuthority) else resolved
+        )
+        if (
+            not isinstance(authority, RootAuthority)
+            or authority.manifest.being_ref != being_ref
+        ):
+            raise MessagingConfigError("messaging_relationship_authority_mismatch")
+        return authority
+
+    def snapshot(self, tribe_ref: str, at_ms: int) -> Any:
+        # Membership comes from the steward-signed registry only.
+        raise MessagingConfigError("messaging_group_snapshot_retired")
+
+
+def _compose_tribe_mailbox(
+    runtime: HostedRuntime,
+    root: Path,
+    application: Any,
+    *,
+    metadata_root: Path | None,
+    capability_predecessor: Mapping[str, Any] | None,
+) -> HostedRuntime:
+    """Compose a v4 tribe application: mailbox channel, registry membership."""
+    from dataclasses import replace
+
+    from .local_api import LocalCapability
+    from .mailbox import ArchivedHistory, MailboxError, compose_mailbox
+    from .service import MESSAGING_METHODS, MessagingServiceContext
+
+    service, ordinary = runtime.service, runtime.service.relationships
+    if ordinary is None or ordinary.authority_resolver is None:
+        raise MessagingConfigError("messaging_relationship_composition_rejected")
+    if application["relationship_mode"] != {
+        "mode": "shared",
+        "runtime_id": service.runtime_id,
+        "state_root": str(runtime.state_root),
+        "store_filename": ordinary.store.path.name,
+    }:
+        raise MessagingConfigError("messaging_relationship_composition_rejected")
+    if runtime.peer_context is None:
+        raise MessagingConfigError("messaging_mailbox_custody_unavailable")
+    client = application["client"]
+    key = protected_read(root / client["secret_file"], size=32)
+    if hashlib.sha256(key).hexdigest() != client["secret_sha256"]:
+        raise MessagingConfigError("messaging_key_rejected")
+    capability = LocalCapability.from_value(client["descriptor"], key)
+    if (
+        set(capability.methods) != MESSAGING_METHODS
+        or not capability.active_at(service.clock())
+        or capability.capability_id in service.capabilities
+        or any(
+            other.client_id == capability.client_id
+            for other in service.capabilities.values()
+        )
+    ):
+        raise MessagingConfigError("messaging_capability_state_rejected")
+    expected_client = {
+        "schema": "dm.local.client-config/v3",
+        "capability": capability.descriptor,
+        "expected_server": dict(service.origin),
+        "runtime_id": service.runtime_id,
+        "runtime_label": service.runtime_label,
+    }
+    if read_document((metadata_root or root) / "client.json") != expected_client:
+        raise MessagingConfigError("messaging_capability_state_rejected")
+    read_capability_state(
+        runtime,
+        capability.descriptor
+        if capability_predecessor is None
+        else capability_predecessor,
+    )
+    lane = _RuntimeAuthorityLane(
+        runtime, ordinary.store.authority_resolver or ordinary.authority_resolver
+    )
+    archive = None
+    if "archive" in application:
+        try:
+            archive = ArchivedHistory(root / application["archive"]["directory"])
+        except (OSError, ValueError) as error:
+            raise MessagingConfigError("messaging_archive_rejected") from error
+        if config_digest(archive.receipt) != application["archive"]["receipt_sha256"]:
+            raise MessagingConfigError("messaging_archive_rejected")
+    tribe = application["tribe"]
+    try:
+        mailbox_host, channel = compose_mailbox(
+            application["mailbox"],
+            root=root,
+            lane=lane,
+            tribe_ref=tribe["tribe_ref"],
+            sign=runtime.peer_context.custody.sign,
+            clock=service.clock,
+            state_root=runtime.state_root,
+            membership=application["membership"],
+            archive=archive,
+        )
+    except MailboxError as error:
+        raise MessagingConfigError("messaging_mailbox_rejected") from error
+    channel_id = tribe["channel_id"]
+    tribe_channel: Any = channel
+
+    def capability_guard(selected: LocalCapability) -> None:
+        if selected.capability_id != capability.capability_id:
+            raise ValueError()
+        read_capability_state(runtime, selected.descriptor)
+
+    messaging = MessagingServiceContext(
+        channels={channel_id: tribe_channel},
+        deliveries={channel_id: tribe_channel},
+        client_channels={capability.client_id: frozenset({channel_id})},
+        capability_guard=capability_guard,
+        labels=service.labels,
+    )
+    return replace(
+        runtime,
+        service=replace(
+            service,
+            messaging=messaging,
+            receiving=None,
+            capabilities={**service.capabilities, capability.capability_id: capability},
+        ),
+        messaging_http=None,
+        mailbox=mailbox_host,
+    )
+
+
 def _read_publication(
     root: Path, verify: Callable[[Any, Any], None]
 ) -> tuple[Any, Path]:
@@ -2245,6 +2496,9 @@ def _verify_historical_transport(
 
 def _selected_store_files(application: Mapping[str, Any]) -> dict[str, str]:
     """Exclude the reserved local relationship leaf for a shared runtime."""
+    if application["schema"] == APPLICATION_SCHEMA_V4:
+        # Mailbox, outbox and membership stores are owned by the mailbox.
+        return {}
     return {
         name: filename
         for name, filename in application["stores"].items()
@@ -2280,6 +2534,10 @@ def load_application(
         validate_shape(application)
         if config_digest(application) != packet["body"]["application_sha256"]:
             raise MessagingConfigError("messaging_publication_rejected")
+        if application["schema"] == APPLICATION_SCHEMA_V3 and "mailbox" in application:
+            # The old group format is not loaded any more: rebuild it once
+            # (operator_messaging.rebuild_tribe_application), keeping history.
+            raise MessagingConfigError("messaging_application_rebuild_required")
         from .service import LoadedStoreBinding
 
         paths = {
