@@ -19,8 +19,7 @@ owner-held deployment records; this file names beings and roles only.
 4. Signed once, identical for every host (the human signing step):
    - our tribe's policy, signed by Nicolás and co-signed by an active CompAII
      body;
-   - one admission per current member being (the eight beings with signed
-     membership, Emma included), each signed by Nicolás and co-signed by
+   - one admission per current member being (every being with signed membership), each signed by Nicolás and co-signed by
      CompAII, pinning the being's current manifest hash and its home
      `being@host`.
    These go into every application's `membership` (`policies`, `records`).
@@ -38,9 +37,9 @@ its seed records. So the order limits risk rather than enabling delivery.
    used. Rebuild, start, prove one scoped probe in each direction.
 2. **CompAII's integrating body** (the founder's general conversation). From
    here on the admissions are also published by the founder host.
-3. **Every other receiving body**, one at a time: Eko, Oliva, then the
-   children's bodies (Pixin, Calipso, C-137, Noodles) and Emma. A body that
-   is offline stays explicitly pending.
+3. **Every other receiving body**, one at a time, adults' beings first and
+   then the children's beings, following the owner-held inventory. A body
+   that is offline stays explicitly pending.
 4. **CompAII's other bodies** last: they keep receiving through the
    integrating conversation (delivery is to the being).
 5. Only after every receiver is rebuilt: v2 envelopes (other tribes) and
