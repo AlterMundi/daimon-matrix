@@ -83,6 +83,10 @@ Non-negotiable operating rules:
   bypass the gate. Tooling enforces it: `build-guard` shims refuse heavy builds
   below the floor and `worktree-reap` removes build outputs of merged, idle
   worktrees (Skills `computer-health`, `references/build-storage.md`).
+- Delegate long or parallel work to subagents and keep the main turn short so
+  human messages, merges and deploys are never blocked: follow the Skills
+  `subagent-orchestration` skill (self-contained brief, one worktree per writer,
+  PRs, the session merges and deploys, verify the real result).
 
 Evidence discipline — these three cost a red head and a corrected public record:
 
