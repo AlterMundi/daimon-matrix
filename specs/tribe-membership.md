@@ -47,6 +47,24 @@ optional `co_signer_being_ref`.
   different policy for the same tribe is refused (`membership_policy_conflict`).
   A host's own pinned policies take precedence over anything it fetches.
 
+### 2.1 Prior trust in the co-signer
+
+Pinning a policy that names a co-signer verifies the co-signature with an
+active body key of that being, so the host must already trust the co-signer's
+authority. A host rebuilt from v3 already does. A **new being** does not: its
+v4 application MAY carry `membership.co_signers`, the co-signer's published
+authority (`{document, history}`, the same publication peers serve).
+
+- It is accepted only for a being named as `co_signer_being_ref` by a policy
+  in the same application whose steward signature verifies with the pinned
+  steward key, and only through the being's self-certifying chain from its
+  genesis (the validator peers use for adoption).
+- The adoption leaves a receipt with `anchor: policy`. Later epochs of the
+  co-signer follow the ordinary successor rule; authority the runtime already
+  trusts is never replaced by this field.
+- Without it, a policy naming a co-signer the host does not trust is refused
+  (`membership_admission_unsigned`), and the application does not compose.
+
 ## 3. Signed records
 
 All records are `{"record": body, "signatures": {...}}`. Each signature
@@ -153,6 +171,13 @@ runtime writer with the unit stopped and:
    reader; counts and digests are retained in a migration receipt;
 3. publishes the v4 generation with the v3 generation retained as its
    predecessor for rollback.
+
+A **new being** has no v3 application to rebuild: its v4 application is
+prepared directly by the ordinary `prepare` operation (no `archive`, no
+`records`, no transport secret files), with `co_signers` when it does not
+yet trust the tribe's co-signer (§2.1), and served by its admitted native
+daemon. It learns the members, their authorities and bindings from peers'
+publications (§4).
 
 A v4 runtime never composes the legacy group, its roster, its reader gates or
 its relationship snapshot. A v3 application that carries a mailbox is refused

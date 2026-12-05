@@ -21,6 +21,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from daimon_core.canonical import b64url
 from daimon_core.identity import ed25519_public
 from daimon_matrix.identity import (
     create_embodiment_credential,
@@ -404,6 +405,111 @@ class AdmissionTests(Fixture):
         with self.assertRaises(MembershipError) as refused:
             receiver.membership.adopt(unsigned)
         self.assertEqual(refused.exception.code, "membership_admission_unsigned")
+
+
+class CoSignerTrustTests(Fixture):
+    """§2.1: a new being trusts its tribe's co-signer before pinning the policy."""
+
+    def fresh(self, name: str) -> tuple[LaneDirectory, MembershipRegistry]:
+        # The new being's host knows only itself: never the founder.
+        registry = MembershipRegistry(
+            self.root / f"{name}-membership.sqlite",
+            steward=self.steward_public,
+            signer=seed_signer(seed(f"{name}-receipts")),
+            clock=lambda: NOW,
+        )
+        self.addCleanup(registry.close)
+        directory = LaneDirectory(
+            lane=Lane(self.newcomer),
+            tribe_ref=OUR_TRIBE,
+            bindings=[],
+            clock=lambda: NOW,
+            store=self.root / f"{name}-authority.sqlite",
+            signer=seed_signer(seed(f"{name}-receipts")),
+            membership=registry,
+        )
+        self.addCleanup(directory.close)
+        return directory, registry
+
+    def test_without_prior_trust_the_policy_cannot_be_pinned(self) -> None:
+        _, registry = self.fresh("newcomer")
+        with self.assertRaises(MembershipError) as refused:
+            registry.pin([self.policy])
+        self.assertEqual(refused.exception.code, "membership_admission_unsigned")
+
+    def test_named_co_signer_authority_is_anchored_by_the_policy(self) -> None:
+        directory, registry = self.fresh("newcomer")
+        named = registry.named_co_signers([self.policy])
+        self.assertEqual(named, {self.founder.ref})
+        [receipt] = directory.anchor_co_signers([self.founder.publication()], named)
+        self.assertEqual(receipt["receipt"]["anchor"], "policy")
+        self.assertEqual(receipt["receipt"]["being_ref"], self.founder.ref)
+        self.assertIsNone(receipt["receipt"]["previous_manifest_hash"])
+        registry.pin([self.policy])
+        self.assertEqual(
+            registry.policy(OUR_TRIBE)["co_signer_being_ref"], self.founder.ref
+        )
+        # Admissions the founder pair signed are now adopted from a peer.
+        self.assertIsNotNone(registry.adopt(self.admit(self.newcomer, "carol@host-c")))
+        self.assertTrue(directory.is_member(self.newcomer.ref, OUR_TRIBE))
+        # A restarted host re-verifies the stored authority: no new receipt.
+        directory.close()
+        registry.close()
+        again, again_registry = self.fresh("newcomer")
+        self.assertEqual(
+            again.anchor_co_signers([self.founder.publication()], named), []
+        )
+        again_registry.pin([self.policy])
+        self.assertEqual(len(again.adoptions()), 1)
+        self.assertIsNotNone(again.author_key(self.founder.ref, self.founder.bodies[0]))
+
+    def test_only_a_steward_named_co_signer_is_anchored(self) -> None:
+        directory, registry = self.fresh("newcomer")
+        named = registry.named_co_signers([self.policy])
+        # Another being's authority is not anchored by a policy naming the founder.
+        with self.assertRaises(MailboxError) as refused:
+            directory.anchor_co_signers([self.member.publication()], named)
+        self.assertEqual(refused.exception.code, "co_signer_not_named")
+        self.assertEqual(directory.adoptions(), [])
+        # A policy the steward did not sign names nobody.
+        stranger = seed("not-steward")
+        forged = sign_policy(
+            tribe_ref=OUR_TRIBE,
+            steward=seed_signer(stranger),
+            steward_public=ed25519_public(stranger),
+            co_signer_being_ref=self.member.ref,
+            co_signer=(self.member.bodies[0], self.member.signer()),
+            issued_at_ms=NOW,
+        )
+        with self.assertRaises(MembershipError):
+            registry.named_co_signers([forged])
+        # A tampered authority does not verify.
+        tampered = self.founder.publication()
+        credential = tampered["document"]["credentials"][0]
+        credential["body"]["signing_key"]["public"] = b64url(self.member.public())
+        with self.assertRaises(MailboxError) as broken:
+            directory.anchor_co_signers([tampered], named)
+        self.assertEqual(broken.exception.code, "authority_unverified")
+
+    def test_authority_the_runtime_already_trusts_is_not_replaced(self) -> None:
+        registry = MembershipRegistry(
+            None, steward=self.steward_public, clock=lambda: NOW
+        )
+        directory = LaneDirectory(
+            lane=Lane(self.founder, self.newcomer),
+            tribe_ref=OUR_TRIBE,
+            bindings=[],
+            clock=lambda: NOW,
+            store=self.root / "trusted-authority.sqlite",
+            membership=registry,
+        )
+        self.addCleanup(directory.close)
+        named = registry.named_co_signers([self.policy])
+        self.assertEqual(
+            directory.anchor_co_signers([self.founder.publication()], named), []
+        )
+        self.assertEqual(directory.adoptions(), [])
+        registry.pin([self.policy])
 
 
 class RemovalTests(Fixture):
