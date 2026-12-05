@@ -27,9 +27,10 @@ the current default. Preserve their evidence without executing their old flow.
 
 Read [`docs/foundation/daimon-matrix.md`](docs/foundation/daimon-matrix.md)
 before any naming, scope or ontology decision. It is the functional document: the
-living original is <https://hackmd.io/@nicoechaniz/daimon-matrix> and the
-repository copy is a pinned snapshot whose provenance is
-[`docs/foundation/PROVENANCE.json`](docs/foundation/PROVENANCE.json). Do not
+repository text is the reference version of the foundation, versioned with its
+provenance in [`docs/foundation/PROVENANCE.json`](docs/foundation/PROVENANCE.json);
+the HackMD page <https://hackmd.io/@nicoechaniz/daimon-matrix> is version 1's
+historical origin and is no longer canonical. Do not
 paraphrase the vision from memory and do not invent scope names. Use the
 foundation taxonomy (`/me`, `/we`, `/here`, `/near`, `/all`, `/everyone`,
 `/tribe`, `/human`, `/realm`) and treat an unimplemented scope as unsupported
@@ -144,9 +145,10 @@ from local owner instructions, not another body's private binding. Preserve
 explicit directed lanes and private history separately; never reinterpret a pair
 ID as a group send. Current deployment and remaining work live in CURRENT-STATE.md.
 
-Since 2026-12-02 each of the seven beings with a mailbox home is addressed
-as `being@host`; peers resolve addresses from signed bindings. Delivery is dual-stack: the `tribe` group channel remains for members without a
-mailbox home (currently Emma). The mandatory echo, mailbox included, goes only to
+Since 2026-12-02 each being with a mailbox home is addressed as `being@host`;
+peers resolve addresses from signed bindings. Emma also has a mailbox home now
+(observed 2026-12-05). Delivery stays dual-stack: the `tribe` group channel
+remains for any member without a mailbox home. The mandatory echo, mailbox included, goes only to
 the paired human's general (integrating) conversation in DaimonGateway (topic "Daimon Interaction"; "Matrix details" on the web); the copy to Telegram Tribu was dropped as architectural debt. When a
 sender's signed manifest advances, every receiver must adopt it and re-select its
 reader gates; see `docs/runbooks/receiver-compatible-authority-updates.md` and

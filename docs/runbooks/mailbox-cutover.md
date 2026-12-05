@@ -13,8 +13,10 @@ First done on 2026-12-02 for one being's general-conversation body.
 Seven beings have mailbox homes, each addressed as `being@host`; the concrete
 address list stays in the owner-held deployment records, not this public file.
 Intake is `/dm-mailbox/v1/intake`; peers resolve addresses through
-`GET /dm-mailbox/v1/bindings`. Members without a mailbox home (currently Emma)
-are still reached through the membership group channel `tribe`.
+`GET /dm-mailbox/v1/bindings`. Members without a mailbox home are still reached
+through the membership group channel `tribe`. **2026-12-05:** Emma now also has
+a mailbox home serving its binding, so no current member is known to depend on
+the group channel alone.
 
 **2026-12-03:** superseded by the v4 rebuild
 (`operator_messaging.rebuild_tribe_application`, [membership v2](../../specs/tribe-membership.md)):

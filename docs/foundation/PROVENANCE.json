@@ -1,11 +1,32 @@
 {
-  "schema": "dm.foundation.provenance/v1",
+  "schema": "dm.foundation.provenance/v2",
   "snapshot": "docs/foundation/daimon-matrix.md",
-  "canonical_url": "https://hackmd.io/@nicoechaniz/daimon-matrix",
-  "canonical_download": "https://hackmd.io/@nicoechaniz/daimon-matrix/download",
-  "authority": "The canonical URL is the living editorial original. This snapshot is the pinned normative artifact for the commit that carries it. Drift is reconciled by one explicit commit updating both this record and the snapshot; neither side is edited silently and no runtime fetches the remote document.",
-  "retrieved_at": "2026-09-25T02:40:45Z",
-  "body_sha256": "08263116b0f1143c5d5f1a2a99df7e37f5acf7bc3371a362c1386e27b2dd57a6",
-  "snapshot_sha256_with_front_matter": "802d7086707a1c27d80e5d7d6e4a0219d8e1f070a55eff9dff0f1ed8111d6b31",
-  "front_matter": "The snapshot retains HackMD YAML front matter. Comparisons strip a leading '---' block through the second '---' line and then leading newlines, exactly as the foundation-drift workflow does."
+  "authority": "The repository text is the reference version of the Daimon Matrix foundation, versioned with this provenance record. Each new version is one explicit commit updating the text and this record together, keeping the hashes of earlier versions. The HackMD page is the historical origin of version 1 and is no longer canonical; nothing compares against it and no runtime fetches it.",
+  "authority_decision": {
+    "date": "2026-12-05",
+    "by": "Nicolás Echániz",
+    "note": "The repository becomes the reference version of the foundation; HackMD is no longer canonical."
+  },
+  "version": 2,
+  "version_date": "2026-12-05",
+  "version_note": "Spelling corrections requested by the author. Wording, meaning, punctuation, capitalization and placeholders are unchanged.",
+  "body_sha256": "bbf7915176d5853b446aace27f8240bd84656abbf07f43c227514fbebab40cf8",
+  "snapshot_sha256_with_front_matter": "ebae4faba6caedde9433eca1124972b2b47e14bc0cf20174f036112d8aa95d2d",
+  "front_matter": "The text retains the HackMD YAML front matter inherited from version 1's origin. body_sha256 strips a leading '---' block through the second '---' line and then leading newlines, exactly as tools/check_foundation_provenance.py does.",
+  "historical_origin": {
+    "version": 1,
+    "url": "https://hackmd.io/@nicoechaniz/daimon-matrix",
+    "download": "https://hackmd.io/@nicoechaniz/daimon-matrix/download",
+    "retrieved_at": "2026-09-25T02:40:45Z",
+    "note": "Where version 1 was first written and retrieved from. Historical only; not an authority for later versions."
+  },
+  "previous_versions": [
+    {
+      "version": 1,
+      "body_sha256": "08263116b0f1143c5d5f1a2a99df7e37f5acf7bc3371a362c1386e27b2dd57a6",
+      "snapshot_sha256_with_front_matter": "802d7086707a1c27d80e5d7d6e4a0219d8e1f070a55eff9dff0f1ed8111d6b31",
+      "retrieved_at": "2026-09-25T02:40:45Z",
+      "source": "https://hackmd.io/@nicoechaniz/daimon-matrix"
+    }
+  ]
 }
