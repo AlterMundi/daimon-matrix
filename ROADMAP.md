@@ -1,6 +1,20 @@
 # Roadmap
 
-## Current owner priority — 2026-10-06
+## Current foundation-domain coverage — 2026-11-03
+
+[Foundation coverage and domain-aware learning #437](https://github.com/AlterMundi/daimon-matrix/issues/437)
+records the current audit against the original definition. `/tribe` includes
+membership/resources and is not exhausted by chat. Native `/we` integration
+#376 and selective update #228 are complete pilots; they do not establish a
+periodic cross-being learning cycle. Source/species runtime implementations
+must be distinguished from real cohort publication, discovery and adoption.
+The generic resolver currently supports only `/me`, `/we`, `/tribe`; the other
+foundation domains remain explicit coverage gaps. #170/#302 retain the broader
+learning/evolution work; #437 maps the missing increments without activating
+polling, peer attention or automatic adoption. CURRENT-STATE.md owns receiving
+selection; the dated priorities below are historical, not current launch work.
+
+## Historical owner priority — 2026-10-06
 
 Bring Oliva/Ani and Eko/Sai from their existing Hermes installations into
 individual native Codex bodies on daimon-cluster, with ordinary SSH `codex`
@@ -105,3 +119,22 @@ cycle; historical RC tools do not establish stable qualification.
   native continuity and stable publication. Archive is not runtime deletion.
 
 These authorizations are separate; none grants another by implication.
+
+## Tribe scope correction — 6 November 2026
+
+`/tribe` retains paired daimons/humans and shared-resource scope; messaging is
+one application. See docs/runbooks/tribe-updates.md and Matrix PR494 / Skills
+PR266 for the existing Source/Weave/selective-install/owning-deployment map.
+Actual skill and context delivery is retained in #437; peer model use remains
+unobserved. DaimonApp keeps application fleet implementation. No activation.
+
+
+## DaimonGateway naming and harness independence —2026-11-07
+
+Use DaimonGateway for the common backend extraction already planned with
+DaimonApp/Telecodex separation. Keep it available across harness choices, with
+native execution supplied by adapters; reuse native gateway functions when
+available. Preserve existing identity, memory, queues, controls and accounting.
+The current Codex engine remains an implementation component. This direction
+adds no second scheduler or new rollout prerequisite; implement within the
+existing heartbeat/backend separation work and qualify each real adapter.

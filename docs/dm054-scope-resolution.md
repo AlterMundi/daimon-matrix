@@ -27,6 +27,172 @@ clock crossed a millisecond between Matrix evaluation and the callback. A
 returned timestamp greater than the supplied coordinate still fails closed;
 there is no skew tolerance or three-argument compatibility path.
 
+### Compact current identity inspection
+
+For current identity/body-admission inspection without historical projection, use
+existing `runtime.status` with `{"view":"receiving"}`. It returns
+`dm.runtime.receiving-status/v1`, including the authenticated current `identity`
+and selected runtime. The same view is available as
+`client.runtime_status(view="receiving")`, CLI
+`daimon daemon status --view receiving`, and MCP `daimon_status(view="receiving")`.
+It uses the existing runtime-status read grant and checks the current body reader;
+it is not a cached identity or a complete integrity audit. The ordinary status
+and `/me` views retain their existing behavior. Avoid the full `/me` history
+projection when only current identity is needed. No new tool, grant or catalog
+is introduced.
+
+### Native surface view
+
+`scope.me` with `{"view":"surface"}` returns `dm.scope.me-surface/v1`:
+the exact local being/manifest/origin and an admitted Cluster surface observation.
+The ordinary empty-parameter response remains unchanged. The same optional view
+is available as `client.scope_me(view="surface")` and through MCP `scope_me`.
+It uses the existing own-body read capability and discloses no foreign body.
+
+The qualified native parent's existing body callback must expose its read-only
+`surface` method. Matrix owns the evaluation time and requires an exact timestamp,
+origin, running state, `native-linux-os` domain and purpose-separated surface
+reference. Old callbacks refuse the optional view as unavailable; malformed,
+stale or substituted observations are rejected without inferring a surface from
+a host label, network or Tribe. No history projection is required for this view.
+
+Cluster's native reference represents a current Linux OS instance, including its
+boot identity. A full KVM has its own surface even when sharing a physical host;
+a reboot requires a fresh observation. The reference is not a geography,
+membership, persistent being identity or an actuation grant. This supplies
+`/me.body` evidence, not a completed `/here` roster or `/near` resolver. Keep
+source availability, selected receiving code and actual all-three observations
+separate in the current #437 checkpoint.
+
+### Native realm status view
+
+`scope.me` with `{"view":"realm"}` returns `dm.scope.realm-status/v1` through
+`client.scope_me(view="realm")`, CLI `daimon scope me --view realm` and the
+existing MCP `scope_me` tool. It is an
+initial own-body `/realm.status` projection in the explicit `native-linux-os`
+domain. The admitted parent's existing bounded observation channel must expose
+`realm`; missing/old support returns retryable unavailable, never a host-label
+or cached-surface substitute. The default view and existing grants are unchanged.
+
+Matrix validates the exact current own-body surface, origin and evaluation
+coordinate, plus the closed `dm.cluster-realm-snapshot/v1`. Kernel observations
+are integer `uptime_ms`, `memory_total_bytes` and `memory_available_bytes`;
+unavailable groups remain null and `resource_state` becomes `partial`. Unknown
+fields, booleans, negative/oversized values, inconsistent memory pairs and a
+false complete claim are rejected. No private history, process arguments or raw
+machine/boot identity is exposed. The native parent reads at most128bytes of
+uptime and64KiB of memory metadata without child processes or model/network work.
+
+These are kernel OS observations, **not** a process/cgroup allowance, a future
+capacity reservation, a physical hypervisor census or an operation grant. Oliva's
+KVM observes its own guest OS, separately from native ITACA. The current surface
+changes on reboot and requires a fresh read. This does not create `/here` or
+Tribe membership. `controls: not-established` explicitly retains the unfinished
+realm-modification-control domain; status alone is not full foundation acceptance.
+No service, provider, goal, credential, timer or autonomous attention is added.
+
+### Foreground native OS work controls
+
+For explicitly authorized work in a body's own Linux user session, the existing
+systemd user manager provides useful resource modification and a scoped stop.
+Use it directly; Matrix does not need a second task scheduler, permission registry
+or resource allocator. This is an operator workflow through the body's existing
+shell authority, not a new Matrix RPC or a grant to control another body's work.
+The authenticated `scope.me` realm read identifies the observed body; it does not
+confer the user-manager authority. Keep those two evidence sources distinct.
+
+Launch the selected foreground command once, with an operation-owned unit name:
+
+```sh
+systemd-run --user --unit=SELECTED_WORK --service-type=exec \
+  --property=MemoryMax=128M --property=CPUQuota=25% \
+  --property=TasksMax=16 --property=RuntimeMaxSec=60 \
+  --property=TimeoutStopSec=5 --property=KillMode=control-group \
+  --property=NoNewPrivileges=yes \
+  --property=StandardOutput=null --property=StandardError=null \
+  SELECTED_COMMAND
+```
+
+These example bounds suit a small metadata read. Choose bounds appropriate to
+the actual task and current resource grant; free OS memory is not a grant. This
+route limits memory, CPU, process count and service lifetime, not filesystem
+writes, network access, provider spending or all host resources. Retain necessary
+command output in the task's existing bounded private work record; do not enable
+unbounded output, copy credentials into arguments or add recurring activation.
+
+`systemctl --user show SELECTED_WORK.service -p ControlGroup -p MemoryMax
+-p CPUQuotaPerSecUSec -p TasksMax -p RuntimeMaxUSec` returns the actual service
+properties. Inspect the workload's corresponding `cpu.max`, `memory.max` and
+`pids.max` under its current cgroup to establish kernel enforcement. A manager's
+configuration alone does not prove a differently placed child is constrained.
+
+The owner may change only that selected task's resource budget, for example
+`systemctl --user set-property --runtime SELECTED_WORK.service CPUQuota=50%`,
+and inspect the resulting kernel value. Use
+`systemctl --user stop SELECTED_WORK.service` to withdraw that task's execution.
+Verify its actual exit and descendant/cgroup cleanup. This is neither global Stop
+nor authority to stop the native harness, goals, another user's services or an
+unrelated task. A disconnected launcher or lost acknowledgment requires inspecting
+the same named unit and retained result, not launching the command again.
+
+Initial ITACA acceptance used one genuine authenticated Matrix realm read under
+UID1000/NoNewPrivileges,128MiB,16tasks and a60second lifetime. Kernel CPU quota
+changed from25% to50% while that same task remained active; the selected owner
+stop produced a successful exit and removal of its cgroup, with zero model calls
+and no existing-service/goal/heartbeat changes. This proves the own-work operator route
+on that receiver. Other receivers, cross-body grants, richer controls and native
+Matrix control discovery/dispatch remain separate unfinished integration; the
+native status RPC correctly continues to say `controls: not-established`.
+
+### Cluster discovery view
+
+The existing read-only `scope.resolve` capability accepts an explicit
+`view:"discovery"` with `scope:"/all"`, a request UUID and `tribe_ref:null`.
+CLI: `daimon scope resolve --scope /all --view discovery --scope-request-id UUID`.
+MCP uses `scope_resolve` with the same fields; it fills an omitted `tribe_ref`
+with null. Existing target-plan calls and the number of tools/grant families
+remain unchanged.
+
+This returns `dm.scope.discovery/v1`, not a DM-052 target plan. It discovers
+current bodies admitted by the local native parent's existing Cluster authority,
+including distinct beings outside `/we` and independent of `/tribe`. Exact local
+origin/time/running admission, closed inventory fields, admission-resource
+coordinates, ordering, uniqueness, bounds and lease expiry are validated. A
+complete inventory must include this body. Missing/old parent support is
+retryable unavailable; substituted or inconsistent data is rejected. No host
+registry, display label or Tribe roster is used as a fallback.
+
+`authority_observed_at_ms` retains the admission authority's evaluation clock;
+`evaluated_at_ms` binds this body's native observation. They are not required to
+be equal across hosts. The injected native parent verifies the authority's
+current session-bound signed response; a stored document is not an inventory
+provider. At most256 members are admitted and `partial` preserves the authority's
+truncation. Each member explicitly says `process_response:"not-observed"`:
+admission does not prove a model/process answered or that a route is available.
+The view projects no private history and creates no message, disclosure,
+permission, model turn or automatic attention. Its result has no `targets` or
+resolution hash and cannot be used as a messaging plan.
+
+This is the discovery portion of `/all`, not a completed group exchange.
+The same explicit view accepts `/we`, filtering the validated inventory by the
+current being reference. It returns only that being's current local-Cluster
+admissions, never Eko or Oliva merely because they share ancestry or a Tribe.
+Active entries in the being manifest absent from this observation are listed as
+`unavailable` with `reason:"not-observed-in-local-cluster"`; this means unknown,
+not stopped or retired. The result is partial when any such entry is missing or
+the authority inventory is truncated. `coverage:"current-local-cluster-admissions"`
+keeps this observation distinct from a complete multi-Cluster `/we` roster.
+Configured carriers still do not establish process/model presence. Default
+`scope.we`, historical topology, sync and target-plan behavior are unchanged.
+This reuses the existing inventory read and grants, with no additional calls,
+model attention, route probing or identity changes.
+
+The optional native `/here` view below compares current launch-bound reports;
+`/near` needs
+an explicit distance domain. Neither is silently mapped to this inventory.
+Published source, receiving selection and actual domain use remain separate
+in the current #437 checkpoint.
+
 `scope.we` enumerates every manifest incarnation in deterministic
 `(embodiment_id, incarnation_id)` order. Active, retired, local, available,
 unavailable and unconfigured are distinct facts. There may be many active
@@ -165,3 +331,27 @@ Rollback removes the six safe capability methods and nullable scope bundle
 configuration. It does not delete ledger events, DM-023 requests/cursors,
 DM-052 resolution events, route attempts, relationship snapshots or frozen
 scope exchanges.
+
+### Native `/here` discovery
+
+The same explicit discovery view accepts `/here` when the admitted parent
+supports `surface_inventory`. It reports the parent's actual native OS reference
+through the existing launch session, then compares all currently reported native
+OS surfaces with that local observation. The CLI and existing `scope_resolve`
+tool use the same `scope.resolve` read grant. This request publishes only the
+opaque OS reference within the admitted Cluster; it creates no background work.
+
+The result retains its actual local `surface` and only matching `members`.
+Admitted participants with no current launch-bound report appear in `unavailable`
+with `surface-not-reported`; they make the result `partial`, as does a truncated
+admission scan. A different known native OS surface is a nonmatch, including a
+full KVM on the same physical server. Foreign, malformed, future-dated or
+contradictory local reports refuse the read. No host label, Tribe membership,
+geographical distance, external address or private history supplies a match.
+
+Remote evidence remains `admitted-launch-report`: it is authenticated cooperative
+parent software evidence, not independent physical attestation. Authority restart
+or bounded-cache eviction can make a report unknown until that body explicitly
+requests another census. No automatic peer/model request occurs. Discovery still
+produces no DM052 target plan and observes no process response or message delivery.
+Source availability alone is not a completed receiving `/here` rollout.

@@ -138,6 +138,97 @@ adapter or closed update/migration evidence is bound. A future profile must use
 a fresh configuration root, must not use permission bypass, and must complete a
 no-model startup smoke before any provider credential is present.
 
+#### ITACA staging evidence: Claude Code 2.1.323
+
+The preinstalled executable reported version 2.1.323 and matched SHA-256
+`604d29a6869409106b6a1110bdadcc8b72e8654a5a865d23258f938a696e348e`.
+The offline probe used disposable configuration and working directories,
+a cleared environment, and a filesystem and network namespace. Stream-JSON
+initialization and MCP status required no prompt or model call.
+
+A discovery-only stdio shim backed by the DM-074 fake Matrix returned the six
+expected tool names. The fixture validated the discovery receipt and returned
+an identical receipt for the same request. It refused changed bytes under
+that ID. This exercised the fixture's receipt semantics, not Claude's native
+tool-call, crash or resume continuity.
+
+With the server executable missing, Claude reported `matrix: failed` in MCP
+status, but initialization still succeeded and the CLI exited 0. A future
+launcher must wait for a connected Matrix server and verify the exact
+inventory before accepting prompt input. It must also verify the effective
+permission rules and the authenticated descriptor boundary. The probe supplied
+an empty built-in tool list, no permission prompts and an explicit denial for
+`we_observe`, but did not exercise permission enforcement in a model turn.
+
+The probe disabled auto memory and session persistence. It produced local
+configuration metadata and MCP logs inside the disposable root, with no
+conversation transcript or memory observed during initialization. Transcript
+containment after a real turn remains unverified. The profile remains a
+`documented-candidate`. No signed identity or provider session was used.
+
+Once the private-canary boundary is qualified, use the selected account's
+official Claude subscription sign-in in a separate owner-only configuration
+root via `claude auth login --claudeai`. Check `claude auth status` in that
+same root before the first private turn. Do not reuse another provider's
+credentials or use `--bare` for the subscription smoke: this exact CLI's
+help says that mode skips OAuth lookup.
+
+#### Follow-up from the Fable architecture review
+
+Use the documented Agent SDK as the candidate launcher surface. Before
+submitting user input, authenticate the expected body directly with Matrix
+and compare the SDK's MCP status and tool catalog with the pinned profile.
+The isolated TypeScript SDK 0.3.323 probe with CLI 2.1.323 retrieved
+`mcpServerStatus()` before the prompt generator yielded anything. Its catalog
+gate accepted the exact six tools and refused a missing server or a connected
+server with an extra tool. The probe used the fake Matrix and no provider.
+An init event may arrive too late to enforce admission. Wrong-body rejection
+and authenticated descriptor qualification still need evidence. Begin the
+private canary with one synthetic prompt and one
+authorized Matrix read. Qualify the effective profile and containment before
+adding other tools, hooks or skills.
+
+Keep the original request and submission state with the receiving coordinator.
+Persist the submission boundary before the first transport write. After that
+boundary, absence from Claude's transcript cannot establish non-submission.
+Retain an uncertain outcome and inspect Matrix receipts by the parent request.
+Each authorized operation needs its own stable ID and canonical bytes, since
+one request can cause multiple effects. Reconcile only the specific operation
+through its existing Matrix receipt contract. Local transcript and hook output
+can aid diagnosis. A missing transcript can be replaced with selected context
+in a new session, without resubmitting the unresolved original.
+
+#### Code Mode in the interactive Claude body
+
+[Code Mode](https://code.claude.com/docs/en/code-mode) is an experimental
+opt-in starting with native Claude Code 2.1.323, the version observed on
+ITACA. Claude runs model-written JavaScript through its REPL tool. One
+script can chain or parallelize MCP calls and return a filtered result to the
+model. For example, a Matrix status check can read the body status and
+`/we` heads, then return a compact comparison instead of putting each
+response in the model context.
+
+The native CLI is a valid surface for a human to work directly with the
+Claude body. Code Mode specifically requires an interactive terminal and an
+eligible account and model. A Code Mode session resumes in the terminal with
+that mode enabled. The programmatic route from the receiving coordinator
+uses the Agent SDK, with preflight and request correlation. Anthropic's
+documented Code Mode support does not cover that route or `claude -p`.
+Provider gateway restrictions in the Code Mode documentation concern the
+connection to Anthropic, separate from DaimonGateway's role in routing work.
+
+Use the same synthetic task with Code Mode off and on in separate isolated
+profiles. Chain two authorized Matrix reads and compare the result, elapsed
+time, token usage when available, and how each call is attributed. Verify a
+denied fixture call and interrupt a sequence after one call has completed.
+Record which calls actually ran and reconcile any uncertain outcome by its
+original ID. Matrix authenticates and authorizes each operation independently,
+and its receipts remain the evidence for effects. Claude's per-tool deny and
+ask rules still apply inside a script. Isolate the harness process itself
+because Claude's shell sandbox does not cover the JavaScript or its MCP calls.
+Version inspection establishes the minimum local binary version. Effective
+availability and behavior with our pilot profile remain to be tested.
+
 ### Grok Build candidate
 
 The source audit pins official xAI commit
