@@ -256,6 +256,16 @@ class Ledger(Generic[AuthorityT, SignerT]):
     def _conversation_evidence_limits(self) -> tuple[int, int]:
         return CONVERSATION_EVIDENCE_MAX_EVENTS, CONVERSATION_EVIDENCE_MAX_BYTES
 
+    def _check_local_append(
+        self,
+        database: sqlite3.Connection,
+        *,
+        kind: str,
+        subject: str,
+        payload: Mapping[str, Any],
+    ) -> None:
+        """Application policy hook inside the idempotent append transaction."""
+
     def _connect(self) -> sqlite3.Connection:
         _prepare_path(self.path)
         busy_timeout_ms = self._busy_timeout_ms()
@@ -1084,6 +1094,9 @@ class Ledger(Generic[AuthorityT, SignerT]):
                             and self._state_hash(database) != expected_state_hash
                         ):
                             raise LedgerStateError("ledger_state_changed")
+                        self._check_local_append(
+                            database, kind=kind, subject=subject, payload=payload
+                        )
                         result = self._append_local(
                             database,
                             kind=kind,
