@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
@@ -86,6 +87,28 @@ class Ledger(CoreLedger[EventAuthority, EventSigner]):
 
     def _conversation_evidence_limits(self) -> tuple[int, int]:
         return CONVERSATION_EVIDENCE_MAX_EVENTS, CONVERSATION_EVIDENCE_MAX_BYTES
+
+    def _check_local_append(
+        self,
+        database: sqlite3.Connection,
+        *,
+        kind: str,
+        subject: str,
+        payload: Mapping[str, Any],
+    ) -> None:
+        # A card may have been signed before its separate
+        # relationship-store commit. Preserve its exact retry.
+        if (
+            kind == "matrix/relationship-card"
+            and database.execute(
+                "SELECT 1 FROM events WHERE kind=? AND subject=? "
+                "AND json_extract(event_json, '$.payload.sequence') "
+                ">= ? LIMIT 1",
+                (kind, subject, payload["sequence"]),
+            ).fetchone()
+            is not None
+        ):
+            raise LedgerStateError("relationship_card_revision_conflict")
 
     def diff(
         self, *, kind: str | None = None, subject: str | None = None
