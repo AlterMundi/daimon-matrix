@@ -76,6 +76,20 @@ Afterwards re-select the reader gates: owner `runtime.reader-selection` revoke
 then select, reusing the gate's `operation_id`. An unselected gate blocks sends
 with `tribe_reader_unconfirmed`.
 
+## Membership records (specs/tribe-membership.md)
+
+On a rebuilt (v4) host a new member needs no receiver step: the admission
+signed by Nicolás and CompAII (our tribe) or by Nicolás (other tribes) travels
+in every host's `/dm-mailbox/v1/bindings` publication and each receiver adopts
+it, then the member's authority anchored by its admission, then its address
+binding, each with a receipt (`membership_adoption` in the membership store
+and `authority_adoption` in the mailbox store). A removal signed by Nicolás alone travels the
+same way. Retain those receipts as the adoption evidence for this runbook's
+step 6; there is no group republication or reader-gate re-selection to do.
+The rollout of the release that introduces these records follows the rest of
+this runbook: receivers first, then senders (see the rollout plan in the
+membership PR).
+
 ## Restart and failure
 
 Stages are prepared, accepted-awaiting-republication, and current. An interrupted

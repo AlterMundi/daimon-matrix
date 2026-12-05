@@ -816,7 +816,10 @@ class ChannelTests(unittest.TestCase):
 
     def test_we_messages_go_to_the_beings_other_mailboxes(self) -> None:
         bob = self.channels["bob@host-b"]
-        bob.we = ("alice@host-a",)  # stand-in for another host of the same being
+        # alice@host-a is another being's mailbox: /we belongs to one being, so
+        # the recipient refuses it terminally (same-being delivery is covered
+        # in tests.test_tribe_membership).
+        bob.we = ("alice@host-a",)
         sent = bob.send(
             client_id="c",
             send_id=str(uuid.uuid4()),
@@ -824,12 +827,12 @@ class ChannelTests(unittest.TestCase):
             text="al día",
             destination={"kind": "we"},
         )
+        [leg] = sent["recipients"]
+        self.assertEqual(leg["recipient"], "alice@host-a")
         self.assertEqual(
-            [leg["recipient"] for leg in sent["recipients"]], ["alice@host-a"]
+            (leg["state"], leg["last_error"]), ("fallo", "we_foreign_being")
         )
-        [row] = self.channels["alice@host-a"].page(after=0, limit=10)
-        self.assertEqual(row["message"]["scope"], "we")
-        self.assertEqual(row["message"]["payload"]["body"]["attachments"], [])
+        self.assertEqual(self.channels["alice@host-a"].page(after=0, limit=10), [])
 
     def test_migration_keeps_the_old_channel_readable_and_reachable(self) -> None:
         class Legacy:

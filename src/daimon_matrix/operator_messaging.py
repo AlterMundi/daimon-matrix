@@ -2141,6 +2141,185 @@ def configure_group_mailbox(
         os.close(fd)
 
 
+def rebuild_tribe_application(
+    runtime: HostedRuntime,
+    app_directory: Path | str,
+    membership: Mapping[str, Any],
+    *,
+    expected_application_sha256: str,
+    archive_name: str = "archive-group-v3",
+    installation: Path | None = None,
+) -> dict[str, Any]:
+    """Rebuild a v3 group+mailbox application as v4 without losing history.
+
+    specs/tribe-membership.md §7. Under the runtime writer with the unit
+    stopped: imports every message the legacy group admitted after the
+    mailbox cutover into the mailbox, archives the complete legacy history and
+    store files read-only, then publishes the v4 generation (steward key,
+    pinned policies, membership store, the same mailbox minus static homes)
+    with the v3 generation retained as its predecessor for rollback. Nothing
+    is deleted; repeating it recovers the same generation.
+    """
+    import fcntl
+
+    from .mailbox import MailboxChannel, archive_group_history
+    from .messaging_config import APPLICATION_SCHEMA_V3, APPLICATION_SCHEMA_V4
+
+    conflict = "messaging_tribe_rebuild_conflict"
+    root = _directory(app_directory)
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", archive_name) is None:
+        raise MessagingConfigError(conflict)
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if re.fullmatch(r"[0-9a-f]{64}", expected_application_sha256) is None:
+            raise MessagingConfigError(conflict)
+        selected, metadata = read_publication(runtime, root)
+        previous, previous_metadata = selected, metadata
+        already_selected = config_digest(selected) != expected_application_sha256
+        if already_selected:
+            publication = read_document(root / "publication.json")
+            if publication["body"]["predecessor_sha256"] != expected_application_sha256:
+                raise MessagingConfigError(conflict)
+            previous = read_document(metadata / "predecessor.json")
+            verify_binding(
+                runtime, previous, read_document(metadata / "predecessor-binding.json")
+            )
+        if (
+            previous["schema"] != APPLICATION_SCHEMA_V3
+            or "mailbox" not in previous
+            or config_digest(previous) != expected_application_sha256
+        ):
+            raise MessagingConfigError(conflict)
+        archive_dir = root / archive_name
+        if not already_selected:
+            view = _compose(runtime, root, previous, metadata_root=previous_metadata)
+            if view.service.messaging is None:
+                raise MessagingConfigError(conflict)
+            channel: Any = view.service.messaging.channels[
+                previous["tribe"]["channel_id"]
+            ]
+            if not isinstance(channel, MailboxChannel) or channel.legacy is None:
+                raise MessagingConfigError(conflict)
+            try:
+                receipt = archive_group_history(
+                    legacy=channel.legacy,
+                    mailbox=channel.mailbox,
+                    archive_dir=archive_dir,
+                    store_files={
+                        name: root / name for name in previous["stores"].values()
+                    },
+                    floor=int(previous["mailbox"].get("sequence_floor", 0)),
+                )
+            finally:
+                channel.mailbox.close()
+                channel.outbox.close()
+                if view.mailbox is not None and view.mailbox.directory is not None:
+                    view.mailbox.directory.close()
+        else:
+            from .mailbox import ArchivedHistory
+
+            receipt = dict(ArchivedHistory(archive_dir).receipt)
+        mailbox = {
+            key: copy.deepcopy(value)
+            for key, value in previous["mailbox"].items()
+            if key != "homes"
+        }
+        candidate = {
+            "schema": APPLICATION_SCHEMA_V4,
+            "relationship_mode": copy.deepcopy(previous["relationship_mode"]),
+            "tribe": {
+                "channel_id": previous["tribe"]["channel_id"],
+                "tribe_ref": previous["tribe"]["policy"]["tribe_ref"],
+            },
+            "membership": copy.deepcopy(dict(membership)),
+            "mailbox": mailbox,
+            "archive": {
+                "directory": archive_name,
+                "receipt_sha256": config_digest(receipt),
+                "predecessor_sha256": expected_application_sha256,
+            },
+            "client": copy.deepcopy(previous["client"]),
+        }
+        validate_shape(candidate)
+        if already_selected and selected != candidate:
+            raise MessagingConfigError(conflict)
+        generation = (
+            "generation-"
+            + config_digest(
+                {
+                    "predecessor": expected_application_sha256,
+                    "successor": config_digest(candidate),
+                }
+            )[:32]
+        )
+        destination = root / generation
+        if already_selected and destination != metadata:
+            raise MessagingConfigError(conflict)
+        if not already_selected:
+            destination.mkdir(mode=0o700, exist_ok=True)
+            _directory(destination)
+            entries = {
+                "predecessor.json": canonical_bytes(previous),
+                "predecessor-binding.json": canonical_bytes(
+                    create_binding(runtime, previous)
+                ),
+                "application.json": canonical_bytes(candidate),
+                "binding.json": canonical_bytes(create_binding(runtime, candidate)),
+                "client.json": protected_read(previous_metadata / "client.json"),
+                "successor.json": _publication(
+                    runtime, candidate, generation, expected_application_sha256
+                ),
+            }
+            for name, raw in entries.items():
+                _publish_retained_entry(destination, name, raw, error_code=conflict)
+            # The ordinary compositor must accept the rebuilt application.
+            rebuilt = _compose(runtime, root, candidate, metadata_root=destination)
+            if rebuilt.mailbox is not None:
+                rebuilt.mailbox.mailbox.close()
+                rebuilt.mailbox.outbox.close()
+                if rebuilt.mailbox.directory is not None:
+                    rebuilt.mailbox.directory.close()
+                    if rebuilt.mailbox.directory.membership is not None:
+                        rebuilt.mailbox.directory.membership.close()
+            _sync(destination)
+            temporary = "select-" + generation + ".json"
+            _publish_retained_entry(
+                root, temporary, entries["successor.json"], error_code=conflict
+            )
+            _sync(root)
+            if (
+                config_digest(read_publication(runtime, root)[0])
+                != expected_application_sha256
+            ):
+                raise MessagingConfigError(conflict)
+            os.replace(root / temporary, root / "publication.json")
+            _sync(root)
+        visibility = (
+            {"reissued": False}
+            if installation is None
+            else _reissue_installation(
+                runtime, installation, application_sha256=config_digest(candidate)
+            )
+        )
+        if read_publication(runtime, root)[0] != candidate:
+            raise MessagingConfigError(conflict)
+        return {
+            "status": "tribe-application-rebuilt",
+            "generation": generation,
+            "predecessor_sha256": expected_application_sha256,
+            "application_sha256": config_digest(candidate),
+            "archive": receipt,
+            "installation": visibility,
+        }
+    except MessagingConfigError:
+        raise
+    except Exception:
+        raise MessagingConfigError("messaging_tribe_rebuild_rejected") from None
+    finally:
+        os.close(fd)
+
+
 def admit_group_application(
     runtime: HostedRuntime,
     app_directory: Path | str,
