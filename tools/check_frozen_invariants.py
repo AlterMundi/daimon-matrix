@@ -37,6 +37,7 @@ GENERATORS = (
     "generate_dm078_vectors.py",
     "generate_dm081_vectors.py",
     "generate_dm082_vectors.py",
+    "generate_steward_passkey_vectors.py",
 )
 # Every place the package module count is asserted as a literal, by construction.
 COUNT_ASSERTIONS = (
