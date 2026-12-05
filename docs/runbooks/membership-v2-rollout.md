@@ -89,6 +89,17 @@ its seed records. So the order limits risk rather than enabling delivery.
 A retry of steps 3 and 4 with the same inputs recovers the same generation and
 selector; never edit the stores by hand.
 
+A rebuilt body starts with closed native visibility, exactly like a new
+being: the v4 application sends only through its mailbox outbox and its echo
+goes to the paired human's general conversation through the owner's journal.
+Its host may still hand the application view the earlier published
+`tribe/visibility/installation.json`; that installation is retired from the
+serving path and is not read, and its files and history are kept, never
+deleted. Install the code with the unit stopped and in this order (backup,
+code successor, rebuild, select, offline compose, start): a combined code
+update that restarts on the new code before the rebuild is refused at load
+(`messaging_application_rebuild_required`).
+
 ## A new being (no v3 predecessor)
 
 A being admitted after the rollout has no group application to rebuild. Its

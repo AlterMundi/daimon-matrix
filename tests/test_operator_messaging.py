@@ -4832,6 +4832,79 @@ class GroupMailboxMaintenanceTests(GroupRouteMaintenanceTests):
                 path.chmod(0o700)
         (self.app / "archive-group-v3").chmod(0o700)
 
+    def test_rebuilt_body_starts_on_v4_with_closed_visibility(self):
+        """A body rebuilt v3 -> v4 starts like a new being: closed visibility.
+
+        Its earlier published visibility installation is still what its host
+        hands the application view; it is retired from serving, never read, and
+        kept byte-exact. History and the mailbox stay intact. Before this, the
+        view refused at start (KeyError: a v4 application has no authorities).
+        """
+        from daimon_matrix.chat_host import application_view, visibility_context
+        from daimon_matrix.daemon import _enabled_egress_paths
+        from daimon_matrix.mailbox import MailboxChannel
+        from daimon_matrix.operator_messaging import (
+            _close_mailbox,
+            host_visibility_factory,
+            rebuild_tribe_application,
+        )
+
+        try:
+            self.configure(self.mailbox())
+        except ValueError as error:
+            self.skipTest(f"fixture runtime cannot compose a mailbox: {error}")
+        published, _ = read_publication(self.runtime, self.app)
+        expected = config_digest(published)
+        stores = {
+            name: (self.app / name).read_bytes()
+            for name in published["stores"].values()
+        }
+        installation = Path(tempfile.mkdtemp(dir=self.app.parent)) / "installation.json"
+        installation.parent.chmod(0o700)
+        installation.write_bytes(b'{"retired": "published visibility installation"}')
+        installation.chmod(0o600)
+        retired = installation.read_bytes()
+        membership = self.membership(published["tribe"]["policy"]["tribe_ref"])
+        result = rebuild_tribe_application(
+            self.fresh(), self.app, membership, expected_application_sha256=expected
+        )
+        self.assertEqual(result["status"], "tribe-application-rebuilt")
+        # Cluster's admitted serve path: the additional application view.
+        view = application_view(self.fresh(), self.app, installation)
+        self.addCleanup(_close_mailbox, view)
+        self.assertIsNone(view.egress._transport)
+        self.assertEqual(view.egress._policy["origin"], "receive-only")
+        self.assertEqual(_enabled_egress_paths(view) & {"tribe-message-request"}, set())
+        channel = view.service.messaging.channels["tribe"]
+        self.assertIsInstance(channel, MailboxChannel)
+        self.assertIsNone(channel.legacy)
+        self.assertEqual(len(channel.history()), result["archive"]["rows"])
+        self.assertIsNotNone(view.mailbox)
+        self.assertEqual(view.mailbox.listen, ("127.0.0.1", 48790))
+        own = view.service.ledger.authority
+        self.assertTrue(
+            view.mailbox.directory.is_member(
+                getattr(own, "active", own).manifest.being_ref
+            )
+        )
+        # The chat host's first application takes the same closed path.
+        controller = host_visibility_factory(
+            self.app, installation, clock=lambda: self.fixture.now
+        )(visibility_context(self.fresh()))
+        self.assertIsNone(controller._transport)
+        self.assertEqual(controller._policy["origin"], "receive-only")
+        # Nothing retired was removed or rewritten: installation and v3 stores.
+        self.assertEqual(installation.read_bytes(), retired)
+        for name, raw in stores.items():
+            self.assertEqual((self.app / name).read_bytes(), raw)
+            self.assertEqual(
+                (self.app / "archive-group-v3" / "stores" / name).read_bytes(), raw
+            )
+        for path in (self.app / "archive-group-v3").rglob("*"):
+            if path.is_dir():
+                path.chmod(0o700)
+        (self.app / "archive-group-v3").chmod(0o700)
+
 
 class GroupMailboxControlledReadersTests(GroupMailboxMaintenanceTests):
     """The live receiving runtime has a receiving controller on its group."""
