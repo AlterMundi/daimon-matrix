@@ -1,4 +1,4 @@
-name: foundation-drift
+name: foundation-provenance
 
 on:
   pull_request:
@@ -10,11 +10,11 @@ permissions:
   contents: read
 
 jobs:
-  drift:
+  provenance:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - name: Compare the pinned snapshot with the canonical document
+      - name: Check the foundation text against its provenance record
         run: |
-          python3 tools/check_foundation_drift.py
+          python3 tools/check_foundation_provenance.py

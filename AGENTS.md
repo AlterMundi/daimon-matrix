@@ -27,9 +27,10 @@ the current default. Preserve their evidence without executing their old flow.
 
 Read [`docs/foundation/daimon-matrix.md`](docs/foundation/daimon-matrix.md)
 before any naming, scope or ontology decision. It is the functional document: the
-living original is <https://hackmd.io/@nicoechaniz/daimon-matrix> and the
-repository copy is a pinned snapshot whose provenance is
-[`docs/foundation/PROVENANCE.json`](docs/foundation/PROVENANCE.json). Do not
+repository text is the reference version of the foundation, versioned with its
+provenance in [`docs/foundation/PROVENANCE.json`](docs/foundation/PROVENANCE.json);
+the HackMD page <https://hackmd.io/@nicoechaniz/daimon-matrix> is version 1's
+historical origin and is no longer canonical. Do not
 paraphrase the vision from memory and do not invent scope names. Use the
 foundation taxonomy (`/me`, `/we`, `/here`, `/near`, `/all`, `/everyone`,
 `/tribe`, `/human`, `/realm`) and treat an unimplemented scope as unsupported
