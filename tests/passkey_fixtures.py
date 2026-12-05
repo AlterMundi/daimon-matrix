@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from daimon_core.canonical import b64url
+from daimon_matrix.canonical import b64url
 from daimon_matrix.steward_passkey import (
     ASSERTION_SCHEMA,
     EDDSA,

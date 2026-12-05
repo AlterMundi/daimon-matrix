@@ -26,7 +26,7 @@ from typing import Any
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from daimon_core.canonical import b64url, canonical_bytes, domain_bytes, unb64url
+from daimon_matrix.canonical import b64url, canonical_bytes, domain_bytes, unb64url
 
 from .steward_passkey import PasskeyError, StewardKey
 

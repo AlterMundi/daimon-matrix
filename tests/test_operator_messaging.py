@@ -4626,8 +4626,8 @@ class GroupMailboxMaintenanceTests(GroupRouteMaintenanceTests):
         )
 
     def membership(self, tribe_ref, *, passkey=False):
-        from daimon_core.canonical import b64url
-        from daimon_core.identity import ed25519_public
+        from daimon_matrix.canonical import b64url
+        from daimon_matrix.identity import ed25519_public
         from daimon_matrix.mailbox import seed_signer
         from daimon_matrix.tribe_membership import sign_admission, sign_policy
 
@@ -4871,7 +4871,7 @@ class NewBeingTribeApplicationTests(unittest.TestCase):
 
     def setUp(self):
         GroupRouteMaintenanceTests.setUp(self)
-        from daimon_core.identity import ed25519_public
+        from daimon_matrix.identity import ed25519_public
         from daimon_matrix.mailbox import seed_signer
         from daimon_matrix.tribe_membership import sign_policy
         from tests.test_tribe_membership import Being

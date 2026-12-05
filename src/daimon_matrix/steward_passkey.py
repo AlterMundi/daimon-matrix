@@ -35,7 +35,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from daimon_core.canonical import b64url, domain_bytes, unb64url
+from daimon_matrix.canonical import b64url, domain_bytes, unb64url
 
 KEY_SCHEMA = "dm.tribe.steward-key/v1"
 BATCH_SCHEMA = "dm.tribe.steward-batch/v1"

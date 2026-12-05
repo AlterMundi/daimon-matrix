@@ -22,7 +22,7 @@ ROOT: Final = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT))
 
-from daimon_core.canonical import b64url, unb64url  # noqa: E402
+from daimon_matrix.canonical import b64url, unb64url  # noqa: E402
 from daimon_matrix.steward_passkey import (  # noqa: E402
     EDDSA,
     ES256,

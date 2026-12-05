@@ -20,7 +20,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from daimon_core.canonical import b64url, unb64url
+from daimon_matrix.canonical import b64url, unb64url
 from daimon_matrix.steward_passkey import (
     EDDSA,
     ES256,
