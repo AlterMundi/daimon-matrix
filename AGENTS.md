@@ -145,9 +145,10 @@ from local owner instructions, not another body's private binding. Preserve
 explicit directed lanes and private history separately; never reinterpret a pair
 ID as a group send. Current deployment and remaining work live in CURRENT-STATE.md.
 
-Since 2026-12-02 each of the seven beings with a mailbox home is addressed
-as `being@host`; peers resolve addresses from signed bindings. Delivery is dual-stack: the `tribe` group channel remains for members without a
-mailbox home (currently Emma). The mandatory echo, mailbox included, goes only to
+Since 2026-12-02 each being with a mailbox home is addressed as `being@host`;
+peers resolve addresses from signed bindings. Emma also has a mailbox home now
+(observed 2026-12-05). Delivery stays dual-stack: the `tribe` group channel
+remains for any member without a mailbox home. The mandatory echo, mailbox included, goes only to
 the paired human's general (integrating) conversation in DaimonGateway (topic "Daimon Interaction"; "Matrix details" on the web); the copy to Telegram Tribu was dropped as architectural debt. When a
 sender's signed manifest advances, every receiver must adopt it and re-select its
 reader gates; see `docs/runbooks/receiver-compatible-authority-updates.md` and
