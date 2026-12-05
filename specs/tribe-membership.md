@@ -1,0 +1,171 @@
+# Tribe membership v2: steward-signed admission and delivery to the being
+
+Status: normative. Decided by Nicolás on 2026-12-03 (Refactor conversation,
+originals 01b0ae37, 71b9c6bc, 20cafca1, 152294ba, 772330ac, 62f066e4 and
+b0e4e448; recorded in the membership-options analysis). It supersedes, for
+the mailbox profile, the per-host group application as the source of
+membership and the per-body audience of `specs/tribe-conversation.md` §3/§4.
+
+The key words MUST, MUST NOT, REQUIRED, SHOULD, SHOULD NOT, and MAY are to be
+interpreted as normative requirements.
+
+## 1. What stays untouched
+
+- The foundation and its names. `/we` is still the plural embodiments of one
+  being; `/tribe` is still the daimons and humans an identity pairs or shares
+  resources with. No scope is added, renamed or resolved to another.
+- Identity: `being_ref`, Root and Recovery with their thresholds, body
+  credentials, incarnations and every being's signed history. Nothing is
+  re-enrolled and no key is recreated.
+- Ownership: Matrix owns social meaning (membership, authorship, receipts);
+  Cluster owns bodies, hosts and resources. Membership never grants a
+  resource.
+- What already happened: messages, receipts, pauses, obligations and the
+  original governance events (declarations, invitations, acceptances, leaves,
+  expulsions) are retained byte-exact. Nothing is resent or re-signed.
+- Attention: no automatic reading, timer, wakeup or autonomous reply. The
+  mandatory echo to the paired human's general conversation is unchanged.
+- The mailbox wire (`dm.mailbox.envelope/v1`, receipts, address bindings) and
+  authority adoption by signed successor (#595) keep their meaning.
+
+## 2. Who decides membership
+
+The **steward** is Nicolás. A host pins the steward's Ed25519 public key once,
+when its tribe application is rebuilt (§6); it is never in body custody and no
+model can use it.
+
+Each tribe has one signed **admission policy**
+(`dm.tribe.admission-policy/v1`): `tribe_ref`, the steward key id and an
+optional `co_signer_being_ref`.
+
+- For our own tribe the co-signer is CompAII: admission is signed by the
+  founder pair, Nicolás and CompAII, and by nobody else.
+- For any other tribe (a being MAY belong to several, §5) Nicolás alone
+  decides admission, unless that tribe's policy names a co-signer.
+- A policy that names a co-signer MUST carry that co-signer's signature too.
+  The first policy adopted for a `tribe_ref` is final for that host; a
+  different policy for the same tribe is refused (`membership_policy_conflict`).
+  A host's own pinned policies take precedence over anything it fetches.
+
+## 3. Signed records
+
+All records are `{"record": body, "signatures": {...}}`. Each signature
+covers `domain_bytes(schema, body)`. Bodies are closed.
+
+| Record | Body | Signatures |
+|---|---|---|
+| `dm.tribe.admission-policy/v1` | `tribe_ref`, `steward_kid`, `co_signer_being_ref` (or null), `issued_at_ms` | `steward`; plus `co_signer` when named |
+| `dm.tribe.admission/v1` | `tribe_ref`, `admission_id`, `being_ref`, `authority_manifest_hash`, `home` (`being@host`), `endpoint` (intake URL or null), `issued_at_ms` | `steward`; plus `co_signer` when the tribe's policy names one |
+| `dm.tribe.removal/v1` | `tribe_ref`, `removal_id`, `admission_id`, `being_ref`, `issued_at_ms` | `steward` only |
+
+- `steward` is `{kid, signature}` verified with the pinned steward key.
+- `co_signer` is `{embodiment_id, signature}` verified with an **active**
+  body signing key of the co-signer being, resolved from the authority this
+  host already trusts for it.
+- **Removal is signed by Nicolás alone** (original 62f066e4). A removal signed
+  by CompAII alone, by any other member, or carrying any extra signature is
+  refused (`membership_removal_not_steward`).
+- An admission without the required pair is refused
+  (`membership_admission_unsigned`); a body with unknown or extra fields is
+  refused (`membership_record_invalid`).
+
+The admission pins the new member's Root authority at admission by manifest
+hash. It is the anchor from which every receiver adopts that being's authority
+(§4). `endpoint` is a route hint only: routes never create membership and never
+widen an audience; the being's own signed address binding still decides which
+key serves `home`.
+
+## 4. Adoption: every host recognizes the new member by itself
+
+Every host publishes, at `GET /dm-mailbox/v1/bindings`, the membership records
+it has adopted next to its signed bindings and its being's authority. When a
+host reads a peer's publication it:
+
+1. adopts policies, then admissions, then removals, each only after verifying
+   it under §3; identical bytes are a no-op and a conflicting record with the
+   same id is refused;
+2. adopts the authority of a being it never saw when the published history
+   contains an epoch whose manifest hash is pinned by an active admission
+   (`anchor` recorded in the adoption receipt); later revisions keep using the
+   #595 successor rule;
+3. accepts the being's address binding once its authority is known.
+
+Each adoption leaves a receipt (`dm.tribe.membership-adoption/v1`, signed by the
+host's mailbox key) with the record digest and its source. There is no per-host
+or per-pair approval, no republication of a group application and no reader
+gate in this path. A record a host cannot yet verify (for example a removal
+whose admission it has not seen) is retried at the next refresh, never
+guessed.
+
+"Is member?" is answered only from adopted records: a being is a member of a
+tribe while it holds an adopted admission in that tribe with no adopted
+removal. The legacy group application and its relationship snapshot MUST NOT
+be read for this question.
+
+## 5. Several tribes
+
+A being MAY be a member of several tribes (original b0e4e448). Every check,
+signature and adoption takes the `tribe_ref` explicitly; rosters are
+independent. An envelope for a tribe other than the receiving application's
+own carries `tribe_ref` (`dm.mailbox.envelope/v2`); v1 envelopes keep meaning
+the receiver's own tribe, so existing senders stay readable. Intake requires
+that both the author's being and the receiving being are members of that
+tribe. The V0 rule of `specs/tribe-conversation.md` §6 (one active tribe) does
+not apply to this profile.
+
+## 6. Delivery is to the being
+
+A tribe message is delivered once per member **being**, to that being's home
+mailbox (`being@host`, from its admission), where its integrating conversation
+takes it (original 71b9c6bc). Delivery is complete when every member being's
+home mailbox returns a signed `entregado` receipt; a sleeping or absent body
+does not leave the message incomplete. There is no per-body receipt.
+
+Inside the being, the integrating conversation carries the news wherever it
+needs to go, including another body (another harness) on the same host
+(originals 20cafca1, 152294ba). Matrix supports this with
+`route_within_being`: the integrator forwards the original signed envelope and
+payload, unchanged, as a `/we` message to a sibling mailbox, or records a local
+handoff to a sibling body on the same host. The forward is accepted only from
+the same being, keeps the original author and message id visible and
+verifiable, and is never a new tribe send. `/we` messages are refused from any
+other being.
+
+Direct messages between members keep their being or body destinations; a
+reply keeps its parent's audience (#601).
+
+## 7. Continuity: rebuild without the old format
+
+Every host's tribe application is rebuilt once as `dm.messaging.application/v4`
+(mailbox, pinned steward and policies, membership store, archive). The
+application MAY carry `records`: the admissions of the members at migration,
+signed once under §3 (Nicolás and CompAII for our tribe) and identical on every
+host, so a rebuilt host recognizes the existing members without waiting for a
+peer. Later admissions and removals travel as in §4. The rebuild runs under the
+runtime writer with the unit stopped and:
+
+1. completes the import of every message the legacy group admitted after the
+   mailbox cutover into the mailbox, so the integrator's cursor stays
+   monotonic and nothing is delivered twice;
+2. exports the complete legacy history, oldest first, into an archive
+   (`history.jsonl`, byte-exact copies of the legacy stores and
+   `SHA256SUMS`), made read-only, readable through the channel's archive
+   reader; counts and digests are retained in a migration receipt;
+3. publishes the v4 generation with the v3 generation retained as its
+   predecessor for rollback.
+
+A v4 runtime never composes the legacy group, its roster, its reader gates or
+its relationship snapshot. A v3 application that carries a mailbox is refused
+at load (`messaging_application_rebuild_required`) once the rebuild release is
+installed; only the rebuild operation reads it. Nothing is deleted.
+
+Rollout order, receipts and rollback:
+[membership v2 rollout](../docs/runbooks/membership-v2-rollout.md).
+
+## 8. Open questions (not decided here)
+
+- Who signs a member's own voluntary leave: today it is recorded as the
+  steward's removal.
+- Whether membership acceptance by the admitted being is additionally
+  required: today its consent is shown by its own body signing its address
+  binding, without which it can receive nothing.

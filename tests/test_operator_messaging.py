@@ -4615,36 +4615,118 @@ class GroupMailboxMaintenanceTests(GroupRouteMaintenanceTests):
         self.assertEqual(read_publication(self.runtime, self.app)[0], self.previous)
         self.assertEqual(removed["status"], "group-mailbox-published")
 
-    def test_published_mailbox_loads_like_the_receiving_runtime_does(self):
-        """Startup loads the selected generation; the tribe channel is the mailbox."""
-        from daimon_matrix.daemon import _enabled_egress_paths
-        from daimon_matrix.mailbox import MailboxChannel, tribe_group
-        from daimon_matrix.messaging import GroupMessaging
+    def fresh(self):
         from daimon_matrix.native_egress import closed_visibility
 
-        try:
-            self.configure(self.mailbox())
-        except ValueError as error:
-            self.skipTest(f"fixture runtime cannot compose a mailbox: {error}")
-        fresh = replace(
+        return replace(
             self.runtime,
             egress=closed_visibility(
                 clock=lambda: self.fixture.now, catalog_mode="migrate"
             ),
         )
-        view = load_application(fresh, self.app)
+
+    def membership(self, tribe_ref):
+        from daimon_core.canonical import b64url
+        from daimon_core.identity import ed25519_public
+        from daimon_matrix.mailbox import seed_signer
+        from daimon_matrix.tribe_membership import sign_admission, sign_policy
+
+        steward = hashlib.sha256(b"steward-fixture").digest()
+        policy = sign_policy(
+            tribe_ref=tribe_ref,
+            steward=seed_signer(steward),
+            steward_public=ed25519_public(steward),
+            issued_at_ms=self.fixture.now,
+        )
+        own = self.runtime.service.ledger.authority
+        own = getattr(own, "active", own)
+        admission = sign_admission(
+            tribe_ref=tribe_ref,
+            being_ref=own.manifest.being_ref,
+            authority_manifest_hash=own.manifest.digest,
+            home="founder@host-a",
+            endpoint=None,
+            steward=seed_signer(steward),
+            steward_public=ed25519_public(steward),
+            issued_at_ms=self.fixture.now,
+        )
+        return {
+            "steward": b64url(ed25519_public(steward)),
+            "policies": [policy],
+            "records": [admission],
+            "store": "membership.sqlite",
+        }
+
+    def test_group_mailbox_format_is_rebuilt_not_loaded(self):
+        """specs/tribe-membership.md §7: v3+mailbox is rebuilt as v4, history kept."""
+        from daimon_matrix.daemon import _enabled_egress_paths
+        from daimon_matrix.mailbox import MailboxChannel
+        from daimon_matrix.messaging_config import (
+            APPLICATION_SCHEMA_V4,
+            MessagingConfigError,
+        )
+        from daimon_matrix.operator_messaging import rebuild_tribe_application
+
+        try:
+            self.configure(self.mailbox())
+        except ValueError as error:
+            self.skipTest(f"fixture runtime cannot compose a mailbox: {error}")
+        published, _ = read_publication(self.runtime, self.app)
+        expected = config_digest(published)
+        with self.assertRaises(MessagingConfigError) as refused:
+            load_application(self.fresh(), self.app)
+        self.assertEqual(
+            str(refused.exception), "messaging_application_rebuild_required"
+        )
+        stores = {
+            name: (self.app / name).read_bytes()
+            for name in published["stores"].values()
+        }
+        membership = self.membership(published["tribe"]["policy"]["tribe_ref"])
+        result = rebuild_tribe_application(
+            self.fresh(), self.app, membership, expected_application_sha256=expected
+        )
+        self.assertEqual(result["status"], "tribe-application-rebuilt")
+        rebuilt, _ = read_publication(self.runtime, self.app)
+        self.assertEqual(rebuilt["schema"], APPLICATION_SCHEMA_V4)
+        self.assertNotIn("homes", rebuilt["mailbox"])
+        self.assertNotIn("roster", rebuilt)
+        self.assertEqual(rebuilt["archive"]["predecessor_sha256"], expected)
+        # The legacy stores stay untouched and are archived byte-exact.
+        for name, raw in stores.items():
+            self.assertEqual((self.app / name).read_bytes(), raw)
+            self.assertEqual(
+                (self.app / "archive-group-v3" / "stores" / name).read_bytes(), raw
+            )
+        view = load_application(self.fresh(), self.app)
         channel = view.service.messaging.channels["tribe"]
         self.assertIsInstance(channel, MailboxChannel)
-        self.assertIsInstance(tribe_group(channel), GroupMessaging)
+        self.assertIsNone(channel.legacy)
+        self.assertIsNotNone(channel.archive)
+        self.assertEqual(len(channel.history()), result["archive"]["rows"])
+        self.assertIsNone(view.service.receiving)
+        self.assertIsNone(view.messaging_http)
         self.assertIsNotNone(view.mailbox)
-        paths = _enabled_egress_paths(view)
-        self.assertIn("tribe-message-request", paths)
-        self.assertNotIn("messaging-message-request", paths)
-        if self.runtime.service.receiving is not None or any(
-            capability.client_id.endswith(":receiving-controller")
-            for capability in fresh.service.capabilities.values()
-        ):
-            self.assertIsNotNone(view.service.receiving)
+        self.assertEqual(_enabled_egress_paths(view) & {"tribe-message-request"}, set())
+        # The member check reads the steward-signed registry, never the group.
+        own = view.service.ledger.authority
+        own_ref = getattr(own, "active", own).manifest.being_ref
+        directory = view.mailbox.directory
+        self.assertTrue(directory.is_member(own_ref))
+        self.assertFalse(directory.is_member("dm:being:v1:" + "Z" * 43))
+        self.assertEqual(
+            [r["receipt"]["record_schema"] for r in directory.membership.receipts()],
+            ["dm.tribe.admission-policy/v1", "dm.tribe.admission/v1"],
+        )
+        # Repeating recovers the same generation.
+        again = rebuild_tribe_application(
+            self.fresh(), self.app, membership, expected_application_sha256=expected
+        )
+        self.assertEqual(again["generation"], result["generation"])
+        for path in (self.app / "archive-group-v3").rglob("*"):
+            if path.is_dir():
+                path.chmod(0o700)
+        (self.app / "archive-group-v3").chmod(0o700)
 
 
 class GroupMailboxControlledReadersTests(GroupMailboxMaintenanceTests):
@@ -4668,8 +4750,9 @@ class GroupMailboxControlledReadersTests(GroupMailboxMaintenanceTests):
             for capability in fresh.service.capabilities.values()
         ):
             self.skipTest("fixture runtime carries no receiving controller")
-        view = load_application(fresh, self.app)
-        channel = view.service.messaging.channels["tribe"]
-        self.assertIsInstance(channel, MailboxChannel)
-        self.assertIsNotNone(view.service.receiving)
-        self.assertIs(view.service.receiving.channels["tribe"], tribe_group(channel))
+        # The group format is no longer loaded: it is rebuilt (see above).
+        from daimon_matrix.messaging_config import MessagingConfigError
+
+        del MailboxChannel, tribe_group
+        with self.assertRaises(MessagingConfigError):
+            load_application(fresh, self.app)

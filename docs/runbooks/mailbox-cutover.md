@@ -16,6 +16,12 @@ Intake is `/dm-mailbox/v1/intake`; peers resolve addresses through
 `GET /dm-mailbox/v1/bindings`. Members without a mailbox home (currently Emma)
 are still reached through the membership group channel `tribe`.
 
+**2026-12-03:** superseded by the v4 rebuild
+(`operator_messaging.rebuild_tribe_application`, [membership v2](../../specs/tribe-membership.md)):
+once the rebuild release is installed a v3 application with a mailbox block is
+refused at load (`messaging_application_rebuild_required`) until rebuilt. The
+steps below remain the record of the 2026-12-02 cutover.
+
 ## Leaves untouched
 
 Identities, keys, credentials, membership, authorship, stored history, the

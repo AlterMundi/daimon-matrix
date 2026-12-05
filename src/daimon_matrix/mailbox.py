@@ -44,6 +44,11 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 from .canonical import b64url, canonical_bytes, domain_bytes, unb64url
 
 ENVELOPE_SCHEMA = "dm.mailbox.envelope/v1"
+# v2 adds `tribe_ref`: a message for a tribe other than the receiver's own
+# (a being may belong to several tribes, specs/tribe-membership.md §5).
+ENVELOPE_SCHEMA_V2 = "dm.mailbox.envelope/v2"
+# A tribe message the integrator forwards inside its own being (/we).
+ROUTED_SCHEMA = "dm.mailbox.routed/v1"
 RECEIPT_SCHEMA = "dm.mailbox.receipt/v1"
 BINDING_SCHEMA = "dm.mailbox.address-binding/v1"
 ADDRESS = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,252}$")
@@ -79,6 +84,8 @@ TERMINAL_REFUSALS = frozenset(
         "payload_too_large",
         "payload_mismatch",
         "conflicting_message",
+        "we_foreign_being",
+        "routed_original_unverified",
     }
 )
 
@@ -132,7 +139,11 @@ class Directory(Protocol):
         """Ed25519 public key that signs envelopes for this body."""
 
     def is_member(self, being_ref: str) -> bool:
-        """Current tribe membership of the being."""
+        """Current membership of the being in this host's own tribe.
+
+        Directories over the membership registry also accept a second
+        `tribe_ref` argument for any other tribe (several tribes per being).
+        """
 
 
 Transport = Callable[[str, Mapping[str, Any], bytes], Mapping[str, Any]]
@@ -193,11 +204,16 @@ def seal(
     message_id: str | None = None,
     conversation_id: str | None = None,
     in_reply_to: str | None = None,
+    tribe_ref: str | None = None,
 ) -> dict[str, Any]:
-    """Sign one envelope for `payload`. The id is chosen once and kept on retry."""
+    """Sign one envelope for `payload`. The id is chosen once and kept on retry.
+
+    With `tribe_ref` the envelope is v2 and names the tribe whose membership
+    authorizes it; without, it is v1 and means the receiver's own tribe.
+    """
     message_id = message_id or str(uuid.uuid4())
-    body = {
-        "schema": ENVELOPE_SCHEMA,
+    body: dict[str, Any] = {
+        "schema": ENVELOPE_SCHEMA if tribe_ref is None else ENVELOPE_SCHEMA_V2,
         "message_id": message_id,
         "from": sender,
         "to": recipient,
@@ -211,8 +227,10 @@ def seal(
         "payload_sha256": _sha256(payload),
         "payload_bytes": len(payload),
     }
+    if tribe_ref is not None:
+        body["tribe_ref"] = tribe_ref
     _check_shape(body)
-    return {"envelope": body, "signature": _sign(signer, ENVELOPE_SCHEMA, body)}
+    return {"envelope": body, "signature": _sign(signer, body["schema"], body)}
 
 
 def bind_address(
@@ -263,11 +281,17 @@ def verify_binding(
 
 
 def _check_shape(body: Any) -> None:
-    if not isinstance(body, dict) or set(body) != ENVELOPE_FIELDS:
+    v2 = isinstance(body, dict) and body.get("schema") == ENVELOPE_SCHEMA_V2
+    fields = ENVELOPE_FIELDS | {"tribe_ref"} if v2 else ENVELOPE_FIELDS
+    if not isinstance(body, dict) or set(body) != fields:
+        raise MailboxError("invalid_envelope")
+    if v2 and (
+        not isinstance(body["tribe_ref"], str) or not 0 < len(body["tribe_ref"]) <= 240
+    ):
         raise MailboxError("invalid_envelope")
     author = body["author"]
     if (
-        body["schema"] != ENVELOPE_SCHEMA
+        body["schema"] not in (ENVELOPE_SCHEMA, ENVELOPE_SCHEMA_V2)
         or not _uuid(body["message_id"])
         or not _uuid(body["conversation_id"])
         or not (body["in_reply_to"] is None or _uuid(body["in_reply_to"]))
@@ -354,6 +378,13 @@ CREATE TABLE IF NOT EXISTS echo (
   state TEXT NOT NULL CHECK (state IN ('pending', 'published', 'failed')),
   error TEXT
 );
+CREATE TABLE IF NOT EXISTS route (
+  message_id TEXT NOT NULL,
+  target TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('forward', 'local_handoff')),
+  routed_ms INTEGER NOT NULL,
+  PRIMARY KEY (message_id, target)
+);
 """
 
 
@@ -422,13 +453,22 @@ class Mailbox:
             raise MailboxError("sender_address_unbound")
         if bound != author["being_ref"]:
             raise MailboxError("unknown_sender_address")
-        if not self.directory.is_member(author["being_ref"]):
+        tribe = body.get("tribe_ref")
+        own = self.directory.address_being(self.address)
+        if body["scope"] == "we" and own is not None and own != author["being_ref"]:
+            # /we is the being's own lane: only its own bodies speak on it.
+            raise MailboxError("we_foreign_being")
+        if not self._member(author["being_ref"], tribe):
+            # Possibly admitted where this host has not adopted it yet.
+            self._unknown(author["being_ref"])
             raise MailboxError("sender_not_member")
+        if tribe is not None and (own is None or not self._member(own, tribe)):
+            raise MailboxError("recipient_not_member")
         key = self.directory.author_key(author["being_ref"], author["embodiment_id"])
         if key is None:
             self._unknown(author["being_ref"])
             raise MailboxError("unknown_author")
-        if not _verified(key, ENVELOPE_SCHEMA, body, wire["signature"]):
+        if not _verified(key, body["schema"], body, wire["signature"]):
             raise MailboxError("bad_signature")
         if (
             len(payload) > self.limits.payload_bytes
@@ -440,6 +480,8 @@ class Mailbox:
             or _sha256(payload) != body["payload_sha256"]
         ):
             raise MailboxError("payload_mismatch")
+        if body["scope"] == "we":
+            self._check_routed(payload)
         encoded = canonical_bytes({"envelope": body, "signature": wire["signature"]})
         digest = _sha256(encoded)
         with self._store.transaction() as db:
@@ -509,6 +551,63 @@ class Mailbox:
         if notice is not None:
             notice(being_ref)
 
+    def _member(self, being_ref: str, tribe_ref: str | None) -> bool:
+        if tribe_ref is None:
+            return bool(self.directory.is_member(being_ref))
+        return bool(self.directory.is_member(being_ref, tribe_ref))  # type: ignore[call-arg]
+
+    def _check_routed(self, payload: bytes) -> None:
+        """A forwarded tribe message must carry its original, still verifiable."""
+        try:
+            value = json.loads(payload)
+        except ValueError:
+            return
+        if not isinstance(value, dict) or value.get("schema") != ROUTED_SCHEMA:
+            return
+        try:
+            original = value["original"]
+            wire = original["wire"]
+            inner = dict(wire["envelope"])
+            _check_shape(inner)
+            raw = unb64url(original["payload"])
+            author = inner["author"]
+            key = self.directory.author_key(
+                author["being_ref"], author["embodiment_id"]
+            )
+            if (
+                set(value) != {"schema", "original", "routed_by"}
+                or set(original) != {"wire", "payload"}
+                or set(wire) != {"envelope", "signature"}
+                or len(raw) != inner["payload_bytes"]
+                or _sha256(raw) != inner["payload_sha256"]
+                or not _verified(key, inner["schema"], inner, wire["signature"])
+            ):
+                raise ValueError()
+        except (KeyError, TypeError, ValueError, MailboxError):
+            raise MailboxError("routed_original_unverified") from None
+
+    def record_route(self, message_id: str, target: str, kind: str) -> bool:
+        """Durably note that the integrator carried one message inside its being."""
+        with self._store.transaction() as db:
+            return (
+                db.execute(
+                    "INSERT OR IGNORE INTO route (message_id, target, kind, routed_ms)"
+                    " VALUES (?, ?, ?, ?)",
+                    (message_id, target, kind, _now_ms()),
+                ).rowcount
+                == 1
+            )
+
+    def routes_of(self, message_id: str) -> list[dict[str, Any]]:
+        return [
+            {"target": target, "kind": kind, "routed_ms": routed}
+            for target, kind, routed in self._store.read(
+                "SELECT target, kind, routed_ms FROM route WHERE message_id=?"
+                " ORDER BY rowid",
+                (message_id,),
+            )
+        ]
+
     def messages(self, *, after: int = 0, limit: int = 64) -> list[dict[str, Any]]:
         """Stored mail in arrival order; payload is None once pruned."""
         rows = self._store.read(
@@ -567,6 +666,14 @@ class Mailbox:
     def legacy_after(self) -> int:
         rows = self._store.read("SELECT value FROM meta WHERE key='legacy_after'")
         return int(rows[0][0]) if rows else 0
+
+    def has(self, sender_being: Any, message_id: Any) -> bool:
+        return bool(
+            self._store.read(
+                "SELECT 1 FROM mail WHERE sender_being=? AND message_id=?",
+                (sender_being, message_id),
+            )
+        )
 
     def find(self, message_id: str) -> dict[str, Any] | None:
         rows = self._store.read(
@@ -842,11 +949,18 @@ class LaneDirectory:
         clock: Callable[[], int],
         store: Path | None = None,
         signer: Signer | None = None,
+        membership: Any = None,
     ) -> None:
         self.lane = lane
         self.tribe_ref = tribe_ref
         self.clock = clock
         self.signer = signer
+        # The steward-signed membership registry (specs/tribe-membership.md).
+        # When present it alone answers "is member?" and anchors the authority
+        # of an admitted being this host never saw.
+        self.membership = membership
+        if membership is not None:
+            membership.author_keys = self._active_keys
         self._bindings: dict[str, dict[str, Any]] = {}
         self._adopted: dict[str, Any] = {}
         self._wanted: set[str] = set()
@@ -892,8 +1006,23 @@ class LaneDirectory:
         try:
             current = self._current(being)
         except Exception as error:
-            # Never enroll a being this host does not already trust.
-            raise MailboxError("authority_being_unknown") from error
+            # Never enroll a being this host does not already trust, unless a
+            # steward-signed admission pins the authority it was admitted with.
+            pins = set() if self.membership is None else self.membership.anchors(being)
+            if not pins:
+                raise MailboxError("authority_being_unknown") from error
+            try:
+                verified = public_authority_history(document, publication["history"])
+            except Exception as failure:
+                raise MailboxError("authority_unverified") from failure
+            if verified.active.manifest.being_ref != being:
+                raise MailboxError("authority_unverified") from error
+            if not any(
+                epoch.manifest.digest in pins
+                for epoch in [*verified.historical, verified.active]
+            ):
+                raise MailboxError("authority_not_anchored") from error
+            return being, verified.active
         try:
             verified = public_authority_history(document, publication["history"])
         except Exception as error:
@@ -926,17 +1055,27 @@ class LaneDirectory:
             self._wanted.discard(being)
             if active is None:
                 return None
-            previous = self._current(being)
+            try:
+                previous = self._current(being)
+            except Exception:
+                previous = None
             body = {
                 "schema": ADOPTION_SCHEMA,
                 "being_ref": being,
-                "previous_manifest_hash": previous.manifest.digest,
-                "previous_revision": previous.manifest.value["revision"],
+                "previous_manifest_hash": None
+                if previous is None
+                else previous.manifest.digest,
+                "previous_revision": None
+                if previous is None
+                else previous.manifest.value["revision"],
                 "manifest_hash": active.manifest.digest,
                 "manifest_revision": active.manifest.value["revision"],
                 "source": source[:512],
                 "adopted_at_ms": int(self.clock()),
             }
+            if previous is None:
+                # First authority of an admitted being: anchored by admission.
+                body["anchor"] = "admission"
             receipt: dict[str, Any] = {"receipt": body}
             if self.signer is not None:
                 receipt["signature"] = _sign(self.signer, ADOPTION_SCHEMA, body)
@@ -1019,9 +1158,13 @@ class LaneDirectory:
             published = json.loads(raw) if response.status == 200 else {}
             listed = published.get("bindings", [])
             authorities = published.get("authorities", [])
+            records = published.get("membership", [])
         except (ValueError, AttributeError):
             return 0
-        # Authorities first: a binding signed by a newly adopted body then counts.
+        # Membership first: an admission anchors the authority of a new member.
+        if self.membership is not None and isinstance(records, list):
+            self.membership.adopt_all(records, source=endpoint)
+        # Authorities next: a binding signed by a newly adopted body then counts.
         for publication in authorities[:16] if isinstance(authorities, list) else []:
             with contextlib.suppress(MailboxError):
                 self.adopt(publication, source=endpoint)
@@ -1060,7 +1203,13 @@ class LaneDirectory:
     def author_key(self, being_ref: str, embodiment_id: str) -> bytes | None:
         return self._active_keys(being_ref).get(embodiment_id)
 
-    def is_member(self, being_ref: str) -> bool:
+    def is_member(self, being_ref: str, tribe_ref: str | None = None) -> bool:
+        if self.membership is not None:
+            return bool(
+                self.membership.is_member(being_ref, tribe_ref or self.tribe_ref)
+            )
+        if tribe_ref not in (None, self.tribe_ref):
+            return False
         try:
             snapshot = self.lane.snapshot(self.tribe_ref, self.clock())
         except Exception:
@@ -1144,8 +1293,21 @@ class MailboxChannel:
         legacy: Any = None,
         legacy_targets: Callable[[Mapping[str, Any] | None], list[str]] | None = None,
         echo: Callable[[Mapping[str, Any]], None] | None = None,
+        tribe_ref: str | None = None,
+        recipients_for: Callable[[str], Callable[[Mapping[str, Any] | None], list[str]]]
+        | None = None,
+        membership: Any = None,
+        archive: Any = None,
     ) -> None:
         self.mailbox = mailbox
+        # The tribe this channel speaks for; the application's own tribe is
+        # `default_tribe_ref` and keeps v1 envelopes (receiver-compatible).
+        self.tribe_ref = tribe_ref
+        self.default_tribe_ref = tribe_ref
+        self._recipients_for = recipients_for
+        self.membership = membership
+        # Read-only history of the replaced group application, after rebuild.
+        self.archive = archive
         self.inbox = mailbox
         self.outbox = outbox
         self.author = {
@@ -1185,6 +1347,93 @@ class MailboxChannel:
     def _policy_hash(self, now: int | None = None) -> str:
         return self._policy
 
+    def for_tribe(self, tribe_ref: str) -> MailboxChannel:
+        """The same mailbox speaking for another tribe this being belongs to."""
+        import copy as _copy
+
+        if self._recipients_for is None or self.membership is None:
+            raise MailboxError("tribe_unsupported")
+        if not self.membership.is_member(self.author["being_ref"], tribe_ref):
+            raise MailboxError("sender_not_member")
+        other = _copy.copy(self)
+        other.tribe_ref = tribe_ref
+        other.recipients = self._recipients_for(tribe_ref)
+        other.legacy = None
+        return other
+
+    def history(self, *, after: int = 0, limit: int = 256) -> list[dict[str, Any]]:
+        """Archived history of the replaced group (read-only), oldest first."""
+        if self.archive is None:
+            return []
+        return list(self.archive.rows(after=after, limit=limit))
+
+    def route_within_being(self, message_id: str, *, to: str) -> dict[str, Any]:
+        """Carry one received message to another body of this same being.
+
+        The integrating conversation takes tribe mail for the whole being and
+        decides where it goes inside it (specs/tribe-membership.md §6). `to` is
+        either one of this being's other mailboxes (`we`), which receives the
+        original signed envelope and payload unchanged as a /we forward, or an
+        active body of this being on this host, recorded as a local handoff
+        for the integrator to perform. Never a new tribe send.
+        """
+        found = self.mailbox.find(message_id)
+        if found is None or "envelope" not in found:
+            raise MailboxError("unknown_message")
+        envelope, payload = found["envelope"], found["payload"]
+        if envelope["scope"] == "we":
+            raise MailboxError("route_not_tribe_message")
+        own = self.author["being_ref"]
+        if to in self.we:
+            if payload is None:
+                raise MailboxError("route_payload_pruned")
+            routed = canonical_bytes(
+                {
+                    "schema": ROUTED_SCHEMA,
+                    "original": {
+                        "wire": {
+                            "envelope": envelope,
+                            "signature": found["signature"],
+                        },
+                        "payload": b64url(payload),
+                    },
+                    "routed_by": dict(self.author),
+                }
+            )
+            if len(routed) > self.outbox.limits.payload_bytes:
+                raise MailboxError("payload_too_large")
+            wire = seal(
+                signer=self.signer,
+                sender=self.mailbox.address,
+                recipient=to,
+                author=self.author,
+                payload=routed,
+                scope="we",
+                message_id=str(
+                    uuid.uuid5(uuid.UUID(envelope["message_id"]), "route:" + to)
+                ),
+                conversation_id=envelope["conversation_id"],
+            )
+            self.outbox.send(wire, routed)
+            self.outbox.deliver_due()
+            self.mailbox.record_route(message_id, to, "forward")
+            status = self.outbox.status(wire["envelope"]["message_id"]) or {}
+            return {
+                "message_id": message_id,
+                "to": to,
+                "kind": "forward",
+                "state": status.get("state"),
+            }
+        if self.mailbox.directory.author_key(own, to) is None:
+            raise MailboxError("route_target_unknown")
+        self.mailbox.record_route(message_id, to, "local_handoff")
+        return {
+            "message_id": message_id,
+            "to": to,
+            "kind": "local_handoff",
+            "state": "handed",
+        }
+
     def sync_legacy(self, *, limit: int = 100) -> int:
         """Import the replaced channel's newly admitted messages."""
         if self.legacy is None:
@@ -1204,6 +1453,20 @@ class MailboxChannel:
             body = json.loads(mail["payload"]) if mail["payload"] is not None else {}
         except ValueError:
             body = {}
+        routed = None
+        if isinstance(body, dict) and body.get("schema") == ROUTED_SCHEMA:
+            try:
+                inner = body["original"]["wire"]["envelope"]
+                routed = {
+                    "original_message_id": inner["message_id"],
+                    "original_author": dict(inner["author"]),
+                    "original_scope": inner["scope"],
+                    "original_tribe_ref": inner.get("tribe_ref"),
+                    "routed_by": dict(body["routed_by"]),
+                }
+                body = json.loads(unb64url(body["original"]["payload"]))
+            except (KeyError, TypeError, ValueError):
+                body = {"text": None}
         if not isinstance(body, dict) or body.get("schema") != TEXT_SCHEMA:
             body = {"text": None}
         return {
@@ -1231,6 +1494,12 @@ class MailboxChannel:
                 },
                 "scope": envelope["scope"],
                 "from": envelope["from"],
+                **(
+                    {"tribe_ref": envelope["tribe_ref"]}
+                    if "tribe_ref" in envelope
+                    else {}
+                ),
+                **({"routed": routed} if routed is not None else {}),
             },
         }
 
@@ -1343,6 +1612,14 @@ class MailboxChannel:
             # to the whole tribe because the caller named no destination.
             destination = self._reply_destination(response_to, thread_id, destination)
         we = destination is not None and destination.get("kind") == "we"
+        if (
+            not we
+            and self.membership is not None
+            and self.tribe_ref is not None
+            and not self.membership.is_member(self.author["being_ref"], self.tribe_ref)
+        ):
+            # A removed being stops speaking for the tribe at once.
+            raise MailboxError("sender_not_member")
         payload = text_payload(
             text,
             destination=destination,
@@ -1358,8 +1635,12 @@ class MailboxChannel:
         if not addresses and not legacy_beings:
             raise MailboxError("no_recipients")
         scope = "we" if we else "direct" if destination is not None else "tribe"
+        tribe_ref = (
+            None if we or self.tribe_ref == self.default_tribe_ref else self.tribe_ref
+        )
         for address in addresses:
             wire = seal(
+                tribe_ref=tribe_ref,
                 signer=self.signer,
                 sender=self.mailbox.address,
                 recipient=address,
@@ -1504,10 +1785,13 @@ class IntakeServer(ThreadingHTTPServer):
         max_request_bytes: int = 2 * 1024 * 1024,
         bindings: list[Mapping[str, Any]] | None = None,
         authorities: list[Mapping[str, Any]] | None = None,
+        membership: Any = None,
     ) -> None:
         self.mailboxes = dict(mailboxes)
         self.bindings = list(bindings or [])
         self.authorities = list(authorities or [])
+        # Steward-signed membership records this host adopted; read live.
+        self.membership = membership
         self.max_request_bytes = max_request_bytes
         super().__init__(address, _IntakeHandler)
 
@@ -1535,6 +1819,8 @@ class _IntakeHandler(BaseHTTPRequestHandler):
         published: dict[str, Any] = {"bindings": self.server.bindings}
         if self.server.authorities:
             published["authorities"] = self.server.authorities
+        if self.server.membership is not None:
+            published["membership"] = self.server.membership.records()
         self._answer(200, published)
 
     def do_POST(self) -> None:
@@ -1661,10 +1947,20 @@ class MailboxHost:
     peers: tuple[str, ...] = ()
     authorities: tuple[Mapping[str, Any], ...] = ()
 
+    def peer_endpoints(self) -> list[str]:
+        """Configured peers plus the intake hints of every admitted member."""
+        found = list(self.peers)
+        membership = None if self.directory is None else self.directory.membership
+        if membership is not None:
+            for address, endpoint in sorted(membership.endpoints().items()):
+                if address != self.mailbox.address and endpoint not in found:
+                    found.append(endpoint)
+        return found
+
     def refresh(self) -> None:
-        """Read peer hosts' published bindings (new members, moved mailboxes)."""
+        """Read peer hosts' publications (membership, authorities, bindings)."""
         if self.directory is not None:
-            for endpoint in self.peers:
+            for endpoint in self.peer_endpoints():
                 self.directory.fetch(endpoint)
 
     def start(
@@ -1675,6 +1971,7 @@ class MailboxHost:
             {self.mailbox.address: self.mailbox},
             bindings=list(self.bindings),
             authorities=list(self.authorities),
+            membership=None if self.directory is None else self.directory.membership,
         )
         serving = threading.Thread(
             target=server.serve_forever,
@@ -1719,8 +2016,15 @@ def compose_mailbox(
     clock: Callable[[], int],
     legacy: Any = None,
     state_root: Path | None = None,
+    membership: Mapping[str, Any] | None = None,
+    archive: Any = None,
 ) -> tuple[MailboxHost, MailboxChannel]:
     """Build this host's mailbox channel from its owner configuration.
+
+    With `membership` (`steward` public key, pinned `policies`, `store`) the
+    steward-signed registry alone answers membership, recipients are the home
+    mailboxes of member beings (one per being) and admitted members' intake
+    hints are added to the peers this host reads; `homes` is then unused.
 
     `config` names the local address, listener, stores, the file of signed
     address bindings, each member being's home mailbox and the intake URL of
@@ -1741,6 +2045,19 @@ def compose_mailbox(
     bindings = json.loads(path.read_bytes()) if path.exists() else []
     if not isinstance(bindings, list):
         raise MailboxError("invalid_binding")
+    registry = None
+    if membership is not None:
+        from .tribe_membership import MembershipError, MembershipRegistry
+
+        try:
+            registry = MembershipRegistry(
+                root / membership["store"],
+                steward=unb64url(membership["steward"], length=32),
+                signer=signer,
+                clock=clock,
+            )
+        except (MembershipError, ValueError) as error:
+            raise MailboxError("membership_rejected") from error
     directory = LaneDirectory(
         lane=lane,
         tribe_ref=tribe_ref,
@@ -1748,7 +2065,23 @@ def compose_mailbox(
         clock=clock,
         store=root / config["store"],
         signer=signer,
+        membership=registry,
     )
+    if registry is not None:
+        try:
+            registry.pin(list(membership["policies"]))  # type: ignore[index]
+        except MembershipError as error:
+            raise MailboxError("membership_rejected") from error
+        if registry.policy(tribe_ref) is None:
+            raise MailboxError("membership_policy_missing")
+        # Admissions this host's application carries from its rebuild (the
+        # members at migration); later ones arrive from peers' publications.
+        _, refusals = registry.adopt_all(
+            list(membership.get("records", [])),  # type: ignore[union-attr]
+            source="application",
+        )
+        if refusals:
+            raise MailboxError("membership_rejected")
     address = config["address"]
     # The local active body states its own address; peers read it from intake.
     own = bind_address(
@@ -1759,8 +2092,15 @@ def compose_mailbox(
     )
     if not directory.add(own):
         raise MailboxError("local_address_unbound")
-    homes = {row["being_ref"]: row["address"] for row in config["homes"]}
-    routes = {row["address"]: row["endpoint"] for row in config["routes"]}
+    homes = {row["being_ref"]: row["address"] for row in config.get("homes", [])}
+    routes = {row["address"]: row["endpoint"] for row in config.get("routes", [])}
+
+    def route(address: str) -> str | None:
+        found = routes.get(address)
+        if found is None and registry is not None:
+            found = registry.endpoints().get(address)
+        return found
+
     listen = (config["listen"]["host"], int(config["listen"]["port"]))
     mailbox = Mailbox(
         root / config["store"],
@@ -1773,7 +2113,7 @@ def compose_mailbox(
         root / config["outbox_store"],
         sender=address,
         directory=directory,
-        transport=http_transport(routes.get),
+        transport=http_transport(route),
     )
 
     def legacy_targets(destination: Mapping[str, Any] | None) -> list[str]:
@@ -1792,11 +2132,25 @@ def compose_mailbox(
             and row["principal_id"] != being_ref
         ]
 
-    def recipients(destination: Mapping[str, Any] | None) -> list[str]:
-        if destination is not None:
-            home = homes.get(destination.get("being_ref", ""))
-            return [] if home is None else [home]
-        return [home for being, home in homes.items() if directory.is_member(being)]
+    def recipients_for(
+        tribe: str,
+    ) -> Callable[[Mapping[str, Any] | None], list[str]]:
+        def recipients(destination: Mapping[str, Any] | None) -> list[str]:
+            # One home per member being: the being's integrating conversation
+            # takes the message and routes it inside the being.
+            table = registry.homes(tribe) if registry is not None else homes
+            if destination is not None:
+                home = table.get(destination.get("being_ref", ""))
+                return [] if home is None else [home]
+            return [
+                home
+                for being, home in table.items()
+                if directory.is_member(being, tribe)
+            ]
+
+        return recipients
+
+    recipients = recipients_for(tribe_ref)
 
     channel = MailboxChannel(
         mailbox=mailbox,
@@ -1808,6 +2162,10 @@ def compose_mailbox(
         we=tuple(config.get("we", ())),
         legacy=legacy,
         legacy_targets=legacy_targets,
+        tribe_ref=tribe_ref,
+        recipients_for=recipients_for,
+        membership=registry,
+        archive=archive,
         echo=None
         if "echo" not in config
         else journal_echo(
@@ -1867,6 +2225,132 @@ def published_authority(
     if verified.active != getattr(authority, "active", authority):
         return None
     return {"document": document, "history": history}
+
+
+HISTORY_ARCHIVE_SCHEMA = "dm.tribe.history-archive/v1"
+
+
+class ArchivedHistory:
+    """Read-only history of a replaced group application, from its archive."""
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = Path(directory)
+        receipt = _decode((self.directory / "migration-receipt.json").read_bytes())
+        raw = (self.directory / "history.jsonl").read_bytes()
+        if receipt.get("schema") != HISTORY_ARCHIVE_SCHEMA or _sha256(
+            raw
+        ) != receipt.get("history_sha256"):
+            raise MailboxError("archive_corrupt")
+        self.receipt = receipt
+        self._rows = [json.loads(line) for line in raw.splitlines() if line]
+        if len(self._rows) != receipt.get("rows"):
+            raise MailboxError("archive_corrupt")
+
+    def rows(self, *, after: int = 0, limit: int = 256) -> list[dict[str, Any]]:
+        found = [row for row in self._rows if int(row["inbox_sequence"]) > after]
+        return found[: max(1, min(limit, 1024))]
+
+
+def archive_group_history(
+    *,
+    legacy: Any,
+    mailbox: Mailbox,
+    archive_dir: Path,
+    store_files: Mapping[str, Path],
+    floor: int,
+    page_limit: int = 100,
+) -> dict[str, Any]:
+    """Keep every message of a replaced group application; delete nothing.
+
+    1. Imports into the mailbox every message the legacy group admitted after
+       the mailbox cutover (its cursor), so the integrator's reader keeps one
+       monotonic sequence and nothing is delivered twice.
+    2. Exports the complete legacy history, oldest first, to
+       `history.jsonl`, copies the legacy store files byte-exact, writes
+       `SHA256SUMS` and a migration receipt, and makes the archive read-only.
+
+    Repeating it over a finished archive verifies it and returns its receipt.
+    """
+    import os
+    import shutil
+
+    archive_dir = Path(archive_dir)
+    receipt_path = archive_dir / "migration-receipt.json"
+    if receipt_path.exists():
+        return dict(ArchivedHistory(archive_dir).receipt)
+    imported = 0
+    while True:
+        rows = legacy.page(after=mailbox.legacy_after(), limit=page_limit)
+        if not rows:
+            break
+        progressed = False
+        for row in rows:
+            sequence = int(row["inbox_sequence"])
+            if sequence > mailbox.legacy_after():
+                progressed = True
+                if mailbox.import_legacy(row["message"], sequence):
+                    imported += 1
+        if not progressed:
+            break
+    history: list[bytes] = []
+    after = 0
+    while True:
+        rows = legacy.page(after=after, limit=page_limit)
+        rows = [row for row in rows if int(row["inbox_sequence"]) > after]
+        if not rows:
+            break
+        for row in rows:
+            # The whole retained row: message and, where kept, its evidence.
+            history.append(
+                canonical_bytes(
+                    {**dict(row), "inbox_sequence": int(row["inbox_sequence"])}
+                )
+            )
+        after = int(rows[-1]["inbox_sequence"])
+    # Every message admitted after the cutover (`floor`, the mailbox block's
+    # `sequence_floor`) is now in the mailbox.
+    for line in history:
+        row = json.loads(line)
+        if row["inbox_sequence"] <= floor:
+            continue
+        message = row["message"]
+        if not mailbox.has(message.get("being_ref"), message.get("event_id")):
+            raise MailboxError("archive_import_incomplete")
+    staging = archive_dir.with_name(archive_dir.name + ".partial")
+    if staging.exists():
+        shutil.rmtree(staging)
+    (staging / "stores").mkdir(parents=True, mode=0o700)
+    raw = b"".join(line + b"\n" for line in history)
+    (staging / "history.jsonl").write_bytes(raw)
+    sums = {"history.jsonl": _sha256(raw)}
+    for name, source in sorted(store_files.items()):
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", name):
+            raise MailboxError("archive_store_name_invalid")
+        target = staging / "stores" / name
+        shutil.copyfile(source, target)
+        if _sha256(target.read_bytes()) != _sha256(Path(source).read_bytes()):
+            raise MailboxError("archive_copy_mismatch")
+        sums["stores/" + name] = _sha256(target.read_bytes())
+    (staging / "SHA256SUMS").write_text(
+        "".join(f"{digest}  {name}\n" for name, digest in sorted(sums.items()))
+    )
+    receipt = {
+        "schema": HISTORY_ARCHIVE_SCHEMA,
+        "rows": len(history),
+        "history_sha256": sums["history.jsonl"],
+        "first_sequence": json.loads(history[0])["inbox_sequence"] if history else None,
+        "last_sequence": json.loads(history[-1])["inbox_sequence"] if history else None,
+        "mailbox_floor": floor,
+        "imported_after_cutover": imported,
+        "legacy_after": mailbox.legacy_after(),
+        "files": sums,
+    }
+    (staging / "migration-receipt.json").write_bytes(canonical_bytes(receipt))
+    for path in sorted(staging.rglob("*"), reverse=True):
+        os.chmod(path, 0o555 if path.is_dir() else 0o444)
+    os.chmod(staging, 0o555)
+    os.replace(staging, archive_dir)
+    return dict(ArchivedHistory(archive_dir).receipt)
 
 
 def _decode(raw: bytes) -> dict[str, Any]:
