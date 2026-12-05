@@ -1,0 +1,53 @@
+{
+  "schema": "dm.tribe.steward-passkey-vector/v1",
+  "note": "One bit of the signature changed.",
+  "steward_key": {
+    "schema": "dm.tribe.steward-key/v1",
+    "kind": "webauthn",
+    "alg": -8,
+    "cose_key": "pAEBAycgBiFYIDTvTmUMN2QksDTSHIhqxlTlJj9pW5BslY_4dLUPbD6i",
+    "credential_id": "CTzyt7GtlQ59H4OPZEiBPhR2IhA",
+    "rp_id": "steward.example.test",
+    "origins": [
+      "https://steward.example.test"
+    ]
+  },
+  "steward_kid": "steward:03aeacc30de257be88d0d8887602d450",
+  "schema_signed": "dm.tribe.admission/v1",
+  "body": {
+    "schema": "dm.tribe.admission/v1",
+    "tribe_ref": "dm:tribe:v1:vector-tribe",
+    "admission_id": "00000000-0000-4000-8000-000000000001",
+    "being_ref": "dm:being:v1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    "authority_manifest_hash": "abababababababababababababababababababababababababababababababab",
+    "home": "member@host-b",
+    "endpoint": null,
+    "issued_at_ms": 1780000000000
+  },
+  "steward": {
+    "kid": "steward:03aeacc30de257be88d0d8887602d450",
+    "webauthn": {
+      "batch": {
+        "schema": "dm.tribe.steward-batch/v1",
+        "steward_kid": "steward:03aeacc30de257be88d0d8887602d450",
+        "issued_at_ms": 1780000000000,
+        "items": [
+          {
+            "schema": "dm.tribe.admission-policy/v1",
+            "sha256": "450d5436ca232873c48169b5e341c3e765aebccab0b3260298b639016e646fe0"
+          },
+          {
+            "schema": "dm.tribe.admission/v1",
+            "sha256": "7254855192bd8ab72430ce2e3a1e5f421684c0ccbed2097c12a8ae1e71891f17"
+          }
+        ]
+      },
+      "index": 1,
+      "credential_id": "CTzyt7GtlQ59H4OPZEiBPhR2IhA",
+      "authenticator_data": "7NUas-igpLKDXwmKEImPC_dCJw3T92teAl-kBjcIvCEFAAAAAA",
+      "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoidUo2U2dCUmFUOHVjaHk5LUs1X2lsN3pWRGJZWkRSNWd5SmptUFRXdWctayIsIm9yaWdpbiI6Imh0dHBzOi8vc3Rld2FyZC5leGFtcGxlLnRlc3QifQ",
+      "signature": "lGx4yr284lgSBiACgmxMI3iG5IbIVpDmySJA_wlyNU_W3_fAEHT-9aSqPRh8Kx0zHA97jx85-TEiw233ZdYHAw"
+    }
+  },
+  "expected": "passkey_signature_invalid"
+}

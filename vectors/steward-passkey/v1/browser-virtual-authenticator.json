@@ -1,0 +1,211 @@
+{
+  "schema": "dm.tribe.steward-passkey-browser-vector/v1",
+  "note": "Produced by Chromium's WebAuthn virtual authenticator (CTAP2, internal, user verification) on the served signing page.",
+  "rp_id": "compaii.dmn.homes",
+  "origin": "https://compaii.dmn.homes",
+  "registration": {
+    "schema": "dm.tribe.steward-registration/v1",
+    "rp_id": "compaii.dmn.homes",
+    "origin": "https://compaii.dmn.homes",
+    "credential_id": "FcaRov_Fh1lg6EjZdshQsha9bQ8t43VnSi2b5M4i-Dc",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uY3JlYXRlIiwiY2hhbGxlbmdlIjoibkN3bTRHUnFOUWZRdXlKT0JFRkJDSDVxNlMwQWVPTFZ3ZTB4bHh6ZTBvMCIsIm9yaWdpbiI6Imh0dHBzOi8vY29tcGFpaS5kbW4uaG9tZXMiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "attestation_object": "o2NmbXRkbm9uZWdhdHRTdG10oGhhdXRoRGF0YVikpTNxPjrexnrQ2-KrwuuMy2fXuHDutas2SBtIW2YjA4FFAAAAAQECAwQFBgcIAQIDBAUGBwgAIBXGkaL_xYdZYOhI2XbIULIWvW0PLeN1Z0otm-TOIvg3pQECAyYgASFYIGu-vRnU1QHXcj2SjOqsSZB74dW4me7oZ4MbzxXf9o98Ilgg8hYV-_xOAtsLVa6RGw_0pBZxukz42WSscV6RySwXG9Y",
+    "transports": [
+      "internal"
+    ]
+  },
+  "steward_key": {
+    "schema": "dm.tribe.steward-key/v1",
+    "kind": "webauthn",
+    "alg": -7,
+    "cose_key": "pQECAyYgASFYIGu-vRnU1QHXcj2SjOqsSZB74dW4me7oZ4MbzxXf9o98Ilgg8hYV-_xOAtsLVa6RGw_0pBZxukz42WSscV6RySwXG9Y",
+    "credential_id": "FcaRov_Fh1lg6EjZdshQsha9bQ8t43VnSi2b5M4i-Dc",
+    "rp_id": "compaii.dmn.homes",
+    "origins": [
+      "https://compaii.dmn.homes"
+    ]
+  },
+  "request": {
+    "schema": "dm.tribe.steward-signing-request/v1",
+    "steward_key": {
+      "schema": "dm.tribe.steward-key/v1",
+      "kind": "webauthn",
+      "alg": -7,
+      "cose_key": "pQECAyYgASFYIGu-vRnU1QHXcj2SjOqsSZB74dW4me7oZ4MbzxXf9o98Ilgg8hYV-_xOAtsLVa6RGw_0pBZxukz42WSscV6RySwXG9Y",
+      "credential_id": "FcaRov_Fh1lg6EjZdshQsha9bQ8t43VnSi2b5M4i-Dc",
+      "rp_id": "compaii.dmn.homes",
+      "origins": [
+        "https://compaii.dmn.homes"
+      ]
+    },
+    "batch": {
+      "schema": "dm.tribe.steward-batch/v1",
+      "steward_kid": "steward:e6ae11b6bb8c09e0677586a587bbdf3b",
+      "issued_at_ms": 1796462921692,
+      "items": [
+        {
+          "schema": "dm.tribe.admission-policy/v1",
+          "sha256": "8a1ab6908284cec47d592c42e0b113928a9cdc9775f0ebf99ae7c9e2e47158cb"
+        },
+        {
+          "schema": "dm.tribe.admission/v1",
+          "sha256": "ab86e430999f76d989336cc0cb589cabea3a9d996548e57be3993b2b55a37d49"
+        },
+        {
+          "schema": "dm.tribe.admission/v1",
+          "sha256": "0ff8fd10e8229f20738bbf3b6bffe345ead200aa836644e223f5846da705787e"
+        },
+        {
+          "schema": "dm.tribe.admission/v1",
+          "sha256": "11b158a6c4f8c230c42926d7ca278c68895d62726879ac7dc0d6f5dcb7a24b6c"
+        },
+        {
+          "schema": "dm.tribe.admission/v1",
+          "sha256": "2b5623cd2b4ef7599a67c2d7d9049c46699a4160e2a22c842d5d18b37e7587bd"
+        },
+        {
+          "schema": "dm.tribe.admission/v1",
+          "sha256": "e980e2c3905a26a9aaa28b511c9a1d831f2bff208f4de06bd7c607a74279b13b"
+        },
+        {
+          "schema": "dm.tribe.admission/v1",
+          "sha256": "b3727e9b62f1573fdfc7670f34f8ed25160d497404cab7e3c0158db8f4ef9fee"
+        },
+        {
+          "schema": "dm.tribe.admission/v1",
+          "sha256": "e27765aeb615b39946aa9a282798d50eddfebebe205bace0721fa3e77f906c45"
+        },
+        {
+          "schema": "dm.tribe.admission/v1",
+          "sha256": "3ab43b7b4fc10241583dc224d3ddc0059bf8bf89299fcef884523d4e1f1a1275"
+        }
+      ]
+    },
+    "batch_sha256": "add04276fd2015aa370049dc72fbc080eafec2709a161b1826058482112d0815",
+    "documents": [
+      {
+        "schema": "dm.tribe.admission-policy/v1",
+        "body": {
+          "schema": "dm.tribe.admission-policy/v1",
+          "tribe_ref": "dm:tribe:v1:prueba",
+          "steward_kid": "steward:e6ae11b6bb8c09e0677586a587bbdf3b",
+          "co_signer_being_ref": "dm:being:v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "issued_at_ms": 1796462921692
+        }
+      },
+      {
+        "schema": "dm.tribe.admission/v1",
+        "body": {
+          "schema": "dm.tribe.admission/v1",
+          "tribe_ref": "dm:tribe:v1:prueba",
+          "admission_id": "d8e561be-1a39-4dfb-9448-3206e91ba24f",
+          "being_ref": "dm:being:v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+          "authority_manifest_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "home": "prueba-uno@host-prueba",
+          "endpoint": null,
+          "issued_at_ms": 1796462921692
+        }
+      },
+      {
+        "schema": "dm.tribe.admission/v1",
+        "body": {
+          "schema": "dm.tribe.admission/v1",
+          "tribe_ref": "dm:tribe:v1:prueba",
+          "admission_id": "c5128995-d708-4fda-973a-11a79881f289",
+          "being_ref": "dm:being:v1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+          "authority_manifest_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+          "home": "prueba-dos@host-prueba",
+          "endpoint": null,
+          "issued_at_ms": 1796462921692
+        }
+      },
+      {
+        "schema": "dm.tribe.admission/v1",
+        "body": {
+          "schema": "dm.tribe.admission/v1",
+          "tribe_ref": "dm:tribe:v1:prueba",
+          "admission_id": "6032a5ce-7df4-4076-85ce-a300c7e74e93",
+          "being_ref": "dm:being:v1:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC",
+          "authority_manifest_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+          "home": "prueba-tres@host-prueba",
+          "endpoint": null,
+          "issued_at_ms": 1796462921692
+        }
+      },
+      {
+        "schema": "dm.tribe.admission/v1",
+        "body": {
+          "schema": "dm.tribe.admission/v1",
+          "tribe_ref": "dm:tribe:v1:prueba",
+          "admission_id": "e9162d73-514b-4600-92b5-bc0ab702ef55",
+          "being_ref": "dm:being:v1:DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+          "authority_manifest_hash": "3333333333333333333333333333333333333333333333333333333333333333",
+          "home": "prueba-cuatro@host-prueba",
+          "endpoint": null,
+          "issued_at_ms": 1796462921692
+        }
+      },
+      {
+        "schema": "dm.tribe.admission/v1",
+        "body": {
+          "schema": "dm.tribe.admission/v1",
+          "tribe_ref": "dm:tribe:v1:prueba",
+          "admission_id": "0f387baa-9a05-4f64-9ca1-4fdd7d70e623",
+          "being_ref": "dm:being:v1:EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE",
+          "authority_manifest_hash": "4444444444444444444444444444444444444444444444444444444444444444",
+          "home": "prueba-cinco@host-prueba",
+          "endpoint": null,
+          "issued_at_ms": 1796462921692
+        }
+      },
+      {
+        "schema": "dm.tribe.admission/v1",
+        "body": {
+          "schema": "dm.tribe.admission/v1",
+          "tribe_ref": "dm:tribe:v1:prueba",
+          "admission_id": "6fc88501-28c3-4142-9fa8-5c65aa49cd99",
+          "being_ref": "dm:being:v1:FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",
+          "authority_manifest_hash": "5555555555555555555555555555555555555555555555555555555555555555",
+          "home": "prueba-seis@host-prueba",
+          "endpoint": null,
+          "issued_at_ms": 1796462921692
+        }
+      },
+      {
+        "schema": "dm.tribe.admission/v1",
+        "body": {
+          "schema": "dm.tribe.admission/v1",
+          "tribe_ref": "dm:tribe:v1:prueba",
+          "admission_id": "a62ef96e-38f2-43fc-a893-2a38969d9ba0",
+          "being_ref": "dm:being:v1:GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG",
+          "authority_manifest_hash": "6666666666666666666666666666666666666666666666666666666666666666",
+          "home": "prueba-siete@host-prueba",
+          "endpoint": null,
+          "issued_at_ms": 1796462921692
+        }
+      },
+      {
+        "schema": "dm.tribe.admission/v1",
+        "body": {
+          "schema": "dm.tribe.admission/v1",
+          "tribe_ref": "dm:tribe:v1:prueba",
+          "admission_id": "7ae7388c-3a36-4f21-ab2f-ebe7a64fe696",
+          "being_ref": "dm:being:v1:HHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHHH",
+          "authority_manifest_hash": "7777777777777777777777777777777777777777777777777777777777777777",
+          "home": "prueba-ocho@host-prueba",
+          "endpoint": null,
+          "issued_at_ms": 1796462921692
+        }
+      }
+    ]
+  },
+  "assertion": {
+    "schema": "dm.tribe.steward-assertion/v1",
+    "batch_sha256": "add04276fd2015aa370049dc72fbc080eafec2709a161b1826058482112d0815",
+    "credential_id": "FcaRov_Fh1lg6EjZdshQsha9bQ8t43VnSi2b5M4i-Dc",
+    "authenticator_data": "pTNxPjrexnrQ2-KrwuuMy2fXuHDutas2SBtIW2YjA4EFAAAAAg",
+    "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoicmRCQ2R2MGdGYW8zQUVuY2N2dkFnT3Itd25DYUZoc1lKZ1dFZ2hFdENCVSIsIm9yaWdpbiI6Imh0dHBzOi8vY29tcGFpaS5kbW4uaG9tZXMiLCJjcm9zc09yaWdpbiI6ZmFsc2V9",
+    "signature": "MEQCID8GZVz1W90kNTOlwKXb8OGtaWzxh6AEO7D3fMoNVx-lAiAh-fjUIF_lNtA6Zu12t9KxN2czKb8ynvvkoNR_X6mAHg",
+    "user_handle": "87LmBOHGxWqJ4oQAZxH2-g"
+  }
+}

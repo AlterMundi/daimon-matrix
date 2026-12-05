@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Firma de la tribu</title>
+<link rel="stylesheet" href="page.css">
+<script src="page.js" defer></script>
+</head>
+<body>
+<main>
+<header>
+<h1>Firma de la tribu</h1>
+<p>Con esta página firmás con tu huella o tu rostro. La llave queda guardada en tu teléfono y nunca sale de ahí. Lo que esta página te muestra para copiar es público: podés enviárselo a CompAII por nuestra conversación.</p>
+</header>
+
+<section id="sign" aria-labelledby="sign-title">
+<h2 id="sign-title">Firmar</h2>
+<div id="request-status" role="status"><p>Buscando lo que hay que firmar…</p></div>
+<div id="request" hidden>
+<p id="request-intro"></p>
+<div id="documents"></div>
+<p id="request-date" class="quiet"></p>
+<button type="button" id="sign-button" class="primary">Firmar con mi huella</button>
+<details>
+<summary>Detalles técnicos</summary>
+<dl id="request-details"></dl>
+</details>
+</div>
+</section>
+
+<section id="register" aria-labelledby="register-title">
+<h2 id="register-title">Registrar mi llave</h2>
+<p>Hacelo una sola vez, antes de la primera firma. Tu teléfono te va a pedir la huella o el rostro y va a guardar una llave nueva para firmar en la tribu.</p>
+<button type="button" id="register-button">Registrar mi llave</button>
+</section>
+
+<section id="result" aria-labelledby="result-title" hidden>
+<h2 id="result-title"></h2>
+<p id="result-text"></p>
+<textarea id="result-json" readonly rows="6" aria-label="Respuesta para enviar a CompAII"></textarea>
+<div class="actions">
+<button type="button" id="copy-button" class="primary">Copiar</button>
+<button type="button" id="share-button" hidden>Compartir</button>
+</div>
+<p id="copy-status" class="quiet" role="status"></p>
+</section>
+
+<section id="problem" role="alert" hidden>
+<h2>No se pudo completar</h2>
+<p id="problem-text"></p>
+<details>
+<summary>Detalles técnicos</summary>
+<p id="problem-detail"></p>
+</details>
+</section>
+</main>
+</body>
+</html>

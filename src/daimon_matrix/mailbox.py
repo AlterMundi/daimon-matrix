@@ -2128,7 +2128,8 @@ def compose_mailbox(
         try:
             registry = MembershipRegistry(
                 root / membership["store"],
-                steward=unb64url(membership["steward"], length=32),
+                # Raw Ed25519 (b64url) or a passkey descriptor (§3.1).
+                steward=membership["steward"],
                 signer=signer,
                 clock=clock,
             )

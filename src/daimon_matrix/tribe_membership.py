@@ -28,6 +28,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from daimon_core.canonical import b64url, canonical_bytes, domain_bytes, unb64url
 
+from .steward_passkey import PasskeyError, StewardKey
+
 POLICY_SCHEMA = "dm.tribe.admission-policy/v1"
 ADMISSION_SCHEMA = "dm.tribe.admission/v1"
 REMOVAL_SCHEMA = "dm.tribe.removal/v1"
@@ -111,10 +113,21 @@ def _verified(public: bytes | None, schema: str, body: Any, signature: Any) -> b
 
 
 def steward_kid(public: bytes) -> str:
-    """Stable id of the steward key: its SHA-256 over the raw public key."""
+    """Stable id of an Ed25519 steward key: SHA-256 over the raw public key.
+
+    A passkey steward's id is `steward_key(descriptor).kid` (§3.1).
+    """
     if not isinstance(public, bytes) or len(public) != 32:
         raise MembershipError("membership_steward_invalid")
     return "steward:" + hashlib.sha256(public).hexdigest()[:32]
+
+
+def steward_key(value: Any) -> StewardKey:
+    """The pinned steward key: raw Ed25519 (bytes or b64url) or a passkey descriptor."""
+    try:
+        return StewardKey.parse(value)
+    except PasskeyError as error:
+        raise MembershipError("membership_steward_invalid") from error
 
 
 def record_digest(record: Mapping[str, Any]) -> str:
@@ -141,6 +154,91 @@ def _signed(
             "embodiment_id": embodiment_id,
             "signature": _signature(sign, schema, body),
         }
+    return {"record": body, "signatures": signatures}
+
+
+def policy_body(
+    *,
+    tribe_ref: str,
+    steward_kid: str,
+    co_signer_being_ref: str | None,
+    issued_at_ms: int,
+) -> dict[str, Any]:
+    """An unsigned policy body, for a steward who signs elsewhere (a passkey)."""
+    body = {
+        "schema": POLICY_SCHEMA,
+        "tribe_ref": tribe_ref,
+        "steward_kid": steward_kid,
+        "co_signer_being_ref": co_signer_being_ref,
+        "issued_at_ms": issued_at_ms,
+    }
+    _check_body(body)
+    return body
+
+
+def admission_body(
+    *,
+    tribe_ref: str,
+    admission_id: str,
+    being_ref: str,
+    authority_manifest_hash: str,
+    home: str,
+    endpoint: str | None,
+    issued_at_ms: int,
+) -> dict[str, Any]:
+    """An unsigned admission body, for a steward who signs elsewhere."""
+    body = {
+        "schema": ADMISSION_SCHEMA,
+        "tribe_ref": tribe_ref,
+        "admission_id": admission_id,
+        "being_ref": being_ref,
+        "authority_manifest_hash": authority_manifest_hash,
+        "home": home,
+        "endpoint": endpoint,
+        "issued_at_ms": issued_at_ms,
+    }
+    _check_body(body)
+    return body
+
+
+def removal_body(
+    *,
+    tribe_ref: str,
+    removal_id: str,
+    admission_id: str,
+    being_ref: str,
+    issued_at_ms: int,
+) -> dict[str, Any]:
+    """An unsigned removal body, for a steward who signs elsewhere."""
+    body = {
+        "schema": REMOVAL_SCHEMA,
+        "tribe_ref": tribe_ref,
+        "removal_id": removal_id,
+        "admission_id": admission_id,
+        "being_ref": being_ref,
+        "issued_at_ms": issued_at_ms,
+    }
+    _check_body(body)
+    return body
+
+
+def with_steward(body: Mapping[str, Any], entry: Mapping[str, Any]) -> dict[str, Any]:
+    """A record from a body and a steward signature made elsewhere (§3.1)."""
+    _check_body(dict(body))
+    return {"record": dict(body), "signatures": {"steward": dict(entry)}}
+
+
+def co_sign(
+    record: Mapping[str, Any], embodiment_id: str, signer: Signer
+) -> dict[str, Any]:
+    """Add the co-signer's signature to a steward-signed record."""
+    body, signatures = _shape(record)
+    if "co_signer" in signatures:
+        raise MembershipError("membership_record_invalid")
+    signatures["co_signer"] = {
+        "embodiment_id": embodiment_id,
+        "signature": _signature(signer, body["schema"], body),
+    }
     return {"record": body, "signatures": signatures}
 
 
@@ -272,13 +370,15 @@ def _shape(record: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     signatures = dict(record["signatures"])
     if not set(signatures) <= {"steward", "co_signer"}:
         raise MembershipError("membership_record_invalid")
-    for name, fields in (
-        ("steward", {"kid", "signature"}),
-        ("co_signer", {"embodiment_id", "signature"}),
+    # A steward signs with Ed25519 ({kid, signature}) or with a passkey
+    # assertion over a batch ({kid, webauthn}, §3.1).
+    for name, shapes in (
+        ("steward", ({"kid", "signature"}, {"kid", "webauthn"})),
+        ("co_signer", ({"embodiment_id", "signature"},)),
     ):
         value = signatures.get(name)
         if value is not None and (
-            not isinstance(value, Mapping) or set(value) != fields
+            not isinstance(value, Mapping) or set(value) not in shapes
         ):
             raise MembershipError("membership_record_invalid")
     return dict(body), signatures
@@ -302,7 +402,8 @@ CREATE TABLE IF NOT EXISTS membership_adoption (
 class MembershipRegistry:
     """Adopted tribe membership on this host, per tribe, with receipts.
 
-    `steward` is the pinned steward public key. `pinned` are this host's own
+    `steward` is the pinned steward key: raw Ed25519 bytes (or b64url) or a
+    passkey descriptor (§3.1). `pinned` are this host's own
     policies, adopted first and never replaced. `author_keys(being)` returns
     the active body signing keys of a being this host trusts; it verifies
     co-signatures. `signer` signs adoption receipts (the host mailbox key).
@@ -312,14 +413,14 @@ class MembershipRegistry:
         self,
         path: Path | None,
         *,
-        steward: bytes,
+        steward: Any,
         pinned: list[Mapping[str, Any]] = (),  # type: ignore[assignment]
         author_keys: Callable[[str], Mapping[str, bytes]] | None = None,
         signer: Signer | None = None,
         clock: Callable[[], int] | None = None,
     ) -> None:
-        self.steward = steward
-        self.kid = steward_kid(steward)
+        self.steward = steward_key(steward)
+        self.kid = self.steward.kid
         self.author_keys = author_keys or (lambda being: {})
         self.signer = signer
         self.clock = clock or (lambda: 0)
@@ -382,9 +483,7 @@ class MembershipRegistry:
                 or body["steward_kid"] != self.kid
                 or steward is None
                 or steward["kid"] != self.kid
-                or not _verified(
-                    self.steward, POLICY_SCHEMA, body, steward["signature"]
-                )
+                or not self.steward.verify(POLICY_SCHEMA, body, steward)
             ):
                 raise MembershipError("membership_admission_unsigned")
             if body["co_signer_being_ref"] is not None:
@@ -402,7 +501,7 @@ class MembershipRegistry:
         if (
             steward is None
             or steward["kid"] != self.kid
-            or not _verified(self.steward, schema, body, steward["signature"])
+            or not self.steward.verify(schema, body, steward)
         ):
             raise MembershipError(
                 "membership_removal_not_steward"
