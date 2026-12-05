@@ -5,7 +5,19 @@
   "canonical_download": "https://hackmd.io/@nicoechaniz/daimon-matrix/download",
   "authority": "The canonical URL is the living editorial original. This snapshot is the pinned normative artifact for the commit that carries it. Drift is reconciled by one explicit commit updating both this record and the snapshot; neither side is edited silently and no runtime fetches the remote document.",
   "retrieved_at": "2026-09-25T02:40:45Z",
-  "body_sha256": "08263116b0f1143c5d5f1a2a99df7e37f5acf7bc3371a362c1386e27b2dd57a6",
-  "snapshot_sha256_with_front_matter": "802d7086707a1c27d80e5d7d6e4a0219d8e1f070a55eff9dff0f1ed8111d6b31",
-  "front_matter": "The snapshot retains HackMD YAML front matter. Comparisons strip a leading '---' block through the second '---' line and then leading newlines, exactly as the foundation-drift workflow does."
+  "body_sha256": "bbf7915176d5853b446aace27f8240bd84656abbf07f43c227514fbebab40cf8",
+  "snapshot_sha256_with_front_matter": "ebae4faba6caedde9433eca1124972b2b47e14bc0cf20174f036112d8aa95d2d",
+  "front_matter": "The snapshot retains HackMD YAML front matter. Comparisons strip a leading '---' block through the second '---' line and then leading newlines, exactly as the foundation-drift workflow does.",
+  "version": 2,
+  "version_date": "2026-12-05",
+  "version_note": "Version 2: spelling corrections requested by the author (Nicolás Echániz). Wording, meaning, punctuation, capitalization and placeholders are unchanged.",
+  "canonical_status": "The snapshot is the newer authorial version. The canonical HackMD original still carries version 1 until the author updates it; a canonical body matching a previous_versions hash is reported as 'snapshot ahead', not drift.",
+  "previous_versions": [
+    {
+      "version": 1,
+      "body_sha256": "08263116b0f1143c5d5f1a2a99df7e37f5acf7bc3371a362c1386e27b2dd57a6",
+      "snapshot_sha256_with_front_matter": "802d7086707a1c27d80e5d7d6e4a0219d8e1f070a55eff9dff0f1ed8111d6b31",
+      "retrieved_at": "2026-09-25T02:40:45Z"
+    }
+  ]
 }

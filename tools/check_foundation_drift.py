@@ -66,6 +66,17 @@ def main() -> int:
     remote = hashlib.sha256(live).hexdigest()
     print(f"pinned body sha256: {pinned}")
     print(f"live body sha256:   {remote}")
+    previous = {
+        str(entry.get("body_sha256", ""))
+        for entry in provenance.get("previous_versions", [])
+        if isinstance(entry, dict)
+    }
+    if remote != pinned and remote in previous:
+        print(
+            "::notice::snapshot is ahead: the canonical document still carries "
+            "an earlier authorial version recorded in previous_versions"
+        )
+        return 0
     if remote != pinned:
         print("::warning::canonical foundation document drifted from the snapshot")
         print(
