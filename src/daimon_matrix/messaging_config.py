@@ -633,6 +633,16 @@ def _tribe_application_schemas() -> tuple[dict[str, Any], dict[str, Any]]:
         "maxItems": 4096,
         "items": {"type": "object"},
     }
+    # Optional: the published authority ({document, history}) of each
+    # co-signer a pinned policy names, for a host that does not already trust
+    # it (a new being). Anchored by the steward-signed policy, never by itself
+    # (specs/tribe-membership.md §2.1).
+    membership["properties"]["co_signers"] = {
+        "type": "array",
+        "minItems": 0,
+        "maxItems": 16,
+        "items": {"type": "object"},
+    }
     specification = _object(
         {
             "schema": {"const": APPLICATION_SCHEMA_V4},
@@ -691,6 +701,9 @@ def _validate_tribe_shape(application: Any, *, specification: bool) -> None:
 
 def application_routes(application: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     """Transport registrations, never conversation membership or recipients."""
+    if application["schema"] == APPLICATION_SCHEMA_V4:
+        # The mailbox signs with the body's own key: no transport secret files.
+        return []
     if application["schema"] == APPLICATION_SCHEMA_V3:
         return [application["intake"], *[row["route"] for row in application["roster"]]]
     return [

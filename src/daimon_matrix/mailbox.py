@@ -963,6 +963,9 @@ class LaneDirectory:
             membership.author_keys = self._active_keys
         self._bindings: dict[str, dict[str, Any]] = {}
         self._adopted: dict[str, Any] = {}
+        # Manifest digests of co-signer authorities this host's application
+        # supplies, keyed by being: anchored by a steward-signed policy.
+        self._policy_anchors: dict[str, set[str]] = {}
         self._wanted: set[str] = set()
         self._adopting = threading.Lock()
         self._store = None if store is None else _Store(store, _AUTHORITY_SCHEMA)
@@ -1009,6 +1012,7 @@ class LaneDirectory:
             # Never enroll a being this host does not already trust, unless a
             # steward-signed admission pins the authority it was admitted with.
             pins = set() if self.membership is None else self.membership.anchors(being)
+            pins |= self._policy_anchors.get(being, set())
             if not pins:
                 raise MailboxError("authority_being_unknown") from error
             try:
@@ -1074,8 +1078,16 @@ class LaneDirectory:
                 "adopted_at_ms": int(self.clock()),
             }
             if previous is None:
-                # First authority of an admitted being: anchored by admission.
-                body["anchor"] = "admission"
+                # First authority of a being this host never trusted: anchored
+                # by its admission, or by the policy naming it as co-signer.
+                admitted = self.membership is not None and bool(
+                    self.membership.anchors(being)
+                )
+                body["anchor"] = (
+                    "policy"
+                    if being in self._policy_anchors and not admitted
+                    else "admission"
+                )
             receipt: dict[str, Any] = {"receipt": body}
             if self.signer is not None:
                 receipt["signature"] = _sign(self.signer, ADOPTION_SCHEMA, body)
@@ -1097,6 +1109,70 @@ class LaneDirectory:
                     )
             self._adopted[being] = active
             return receipt
+
+    def anchor_co_signers(
+        self, publications: list[Mapping[str, Any]], named: set[str]
+    ) -> list[dict[str, Any]]:
+        """Trust each named co-signer's supplied authority before pinning.
+
+        specs/tribe-membership.md §2.1. A new being does not trust its tribe's
+        co-signer yet, so it cannot verify the co-signature on the policy it
+        pins. Its signed application supplies the co-signer's published
+        authority; it is accepted only for a being a steward-signed policy
+        names (`named`) and only through the self-certifying chain from that
+        being's genesis. Authority the runtime already trusts wins and is not
+        replaced. Later epochs follow the ordinary successor rule. Returns the
+        adoption receipts written now (none when already adopted).
+        """
+        from .operator_messaging import public_authority_history
+
+        receipts = []
+        for publication in publications:
+            if not isinstance(publication, Mapping) or set(publication) != {
+                "document",
+                "history",
+            }:
+                raise MailboxError("invalid_authority")
+            try:
+                verified = public_authority_history(
+                    publication["document"], publication["history"]
+                )
+            except Exception as error:
+                raise MailboxError("authority_unverified") from error
+            being = verified.active.manifest.being_ref
+            if being not in named:
+                raise MailboxError("co_signer_not_named")
+            try:
+                self.lane._active(being)
+            except Exception:
+                pass
+            else:
+                continue  # the runtime already trusts this being
+            self._policy_anchors[being] = {
+                epoch.manifest.digest
+                for epoch in [*verified.historical, verified.active]
+            }
+            if being in self._adopted:
+                continue
+            stored = None
+            if self._store is not None:
+                rows = self._store.read(
+                    "SELECT publication FROM adopted_authority WHERE being_ref=?",
+                    (being,),
+                )
+                stored = _decode(rows[0][0]) if rows else None
+            if stored is not None:
+                # A restart: the adopted epoch (possibly a later successor)
+                # is re-verified against the anchor, without a new receipt.
+                with contextlib.suppress(MailboxError, ValueError):
+                    found, active = self._successor(stored)
+                    if found == being and active is not None:
+                        self._adopted[being] = active
+                        continue
+            receipt = self.adopt(publication, source="application")
+            if receipt is not None:
+                receipts.append(receipt)
+        return receipts
 
     def adoptions(self) -> list[dict[str, Any]]:
         """Receipts of every authority this host adopted, oldest first."""
@@ -2068,6 +2144,17 @@ def compose_mailbox(
         membership=registry,
     )
     if registry is not None:
+        co_signers = list(membership.get("co_signers", []))  # type: ignore[union-attr]
+        if co_signers:
+            # A new being's prior trust in its tribe's co-signer, before the
+            # policy's co-signature can be verified (§2.1).
+            try:
+                directory.anchor_co_signers(
+                    co_signers,
+                    registry.named_co_signers(list(membership["policies"])),  # type: ignore[index]
+                )
+            except (MailboxError, MembershipError) as error:
+                raise MailboxError("membership_co_signer_rejected") from error
         try:
             registry.pin(list(membership["policies"]))  # type: ignore[index]
         except MembershipError as error:

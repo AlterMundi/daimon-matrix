@@ -366,6 +366,31 @@ class MembershipRegistry:
         if self._db is not None:
             self._db.close()
 
+    def named_co_signers(self, policies: list[Mapping[str, Any]]) -> set[str]:
+        """Co-signer beings named by steward-signed policies (steward check only).
+
+        Used before pinning, to anchor a co-signer's published authority on a
+        host that does not trust it yet. The co-signature itself is verified
+        later, when the policy is pinned with that authority.
+        """
+        named = set()
+        for record in policies:
+            body, signatures = _shape(record)
+            steward = signatures.get("steward")
+            if (
+                body["schema"] != POLICY_SCHEMA
+                or body["steward_kid"] != self.kid
+                or steward is None
+                or steward["kid"] != self.kid
+                or not _verified(
+                    self.steward, POLICY_SCHEMA, body, steward["signature"]
+                )
+            ):
+                raise MembershipError("membership_admission_unsigned")
+            if body["co_signer_being_ref"] is not None:
+                named.add(body["co_signer_being_ref"])
+        return named
+
     # -- verification -------------------------------------------------
 
     def _verify(

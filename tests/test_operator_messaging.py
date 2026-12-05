@@ -4756,3 +4756,148 @@ class GroupMailboxControlledReadersTests(GroupMailboxMaintenanceTests):
         del MailboxChannel, tribe_group
         with self.assertRaises(MessagingConfigError):
             load_application(fresh, self.app)
+
+
+class NewBeingTribeApplicationTests(unittest.TestCase):
+    """A new being's v4 tribe application is prepared directly, not rebuilt.
+
+    specs/tribe-membership.md §2.1 and §7: no v3 predecessor, no transport
+    routes, and prior trust in the tribe's co-signer from the application.
+    """
+
+    def setUp(self):
+        GroupRouteMaintenanceTests.setUp(self)
+        from daimon_core.identity import ed25519_public
+        from daimon_matrix.mailbox import seed_signer
+        from daimon_matrix.tribe_membership import sign_policy
+        from tests.test_tribe_membership import Being
+
+        # The co-signer is another being this runtime has never trusted.
+        self.co_signer = Being("cosigner", ("alpha",))
+        steward = hashlib.sha256(b"steward-new-being").digest()
+        self.steward_public = ed25519_public(steward)
+        self.tribe_ref = "dm:tribe:v1:new-being-fixture"
+        self.policy = sign_policy(
+            tribe_ref=self.tribe_ref,
+            steward=seed_signer(steward),
+            steward_public=self.steward_public,
+            co_signer_being_ref=self.co_signer.ref,
+            co_signer=(self.co_signer.bodies[0], self.co_signer.signer()),
+            issued_at_ms=self.fixture.now,
+        )
+        self.root = Path(tempfile.mkdtemp(dir=self.app.parent))
+        self.root.chmod(0o700)
+
+    def fresh(self):
+        from daimon_matrix.native_egress import closed_visibility
+
+        return replace(
+            self.runtime,
+            egress=closed_visibility(
+                clock=lambda: self.fixture.now, catalog_mode="migrate"
+            ),
+        )
+
+    def specification(self, *, co_signers=None):
+        from daimon_matrix.messaging_config import APPLICATION_SCHEMA_V4
+
+        return {
+            "schema": APPLICATION_SCHEMA_V4,
+            "relationship_mode": copy.deepcopy(self.previous["relationship_mode"]),
+            "tribe": {"channel_id": "tribe", "tribe_ref": self.tribe_ref},
+            "membership": {
+                "steward": b64url(self.steward_public),
+                "policies": [self.policy],
+                "store": "membership.sqlite",
+                "co_signers": [self.co_signer.publication()]
+                if co_signers is None
+                else co_signers,
+            },
+            "mailbox": {
+                "address": "newcomer@host-n",
+                "listen": {"host": "127.0.0.1", "port": 48795},
+                "store": "mailbox.sqlite",
+                "outbox_store": "mailbox-outbox.sqlite",
+                "bindings": "mailbox-bindings.json",
+                "routes": [
+                    {
+                        "address": "cosigner@host-c",
+                        "endpoint": "http://127.0.0.1:48796/dm-mailbox/v1/intake",
+                    }
+                ],
+            },
+        }
+
+    def test_v4_specification_is_prepared_and_served_for_a_new_being(self):
+        from daimon_matrix.daemon import _enabled_egress_paths
+        from daimon_matrix.mailbox import MailboxChannel
+        from daimon_matrix.messaging_config import (
+            APPLICATION_SCHEMA_V4,
+            application_routes,
+        )
+        from daimon_matrix.operator_messaging import _close_mailbox
+
+        spec = self.specification()
+        self.assertEqual(application_routes(spec), [])
+        target = self.root / "tribe"
+        result = prepare(self.fresh(), target, spec, secret_sources={})
+        self.assertEqual(result["status"], "configured")
+        self.assertEqual(result["schema"], APPLICATION_SCHEMA_V4)
+        published, _ = read_publication(self.runtime, target)
+        self.assertEqual({k: v for k, v in published.items() if k != "client"}, spec)
+        self.assertNotIn("archive", published)
+        view = load_application(self.fresh(), target)
+        self.addCleanup(_close_mailbox, view)
+        channel = view.service.messaging.channels["tribe"]
+        self.assertIsInstance(channel, MailboxChannel)
+        self.assertIsNone(channel.legacy)
+        self.assertIsNone(view.service.receiving)
+        self.assertIsNone(view.messaging_http)
+        self.assertEqual(view.mailbox.listen, ("127.0.0.1", 48795))
+        self.assertEqual(
+            view.mailbox.peers, ("http://127.0.0.1:48796/dm-mailbox/v1/intake",)
+        )
+        self.assertEqual(_enabled_egress_paths(view) & {"tribe-message-request"}, set())
+        directory = view.mailbox.directory
+        # The policy is pinned with the co-signer anchored by it, not assumed.
+        self.assertEqual(
+            directory.membership.policy(self.tribe_ref)["co_signer_being_ref"],
+            self.co_signer.ref,
+        )
+        [adoption] = directory.adoptions()
+        self.assertEqual(adoption["receipt"]["anchor"], "policy")
+        self.assertEqual(adoption["receipt"]["being_ref"], self.co_signer.ref)
+        own = view.service.ledger.authority
+        own_ref = getattr(own, "active", own).manifest.being_ref
+        # Not a member until a founder-pair admission is adopted from a peer.
+        self.assertFalse(directory.is_member(own_ref, self.tribe_ref))
+
+    def test_prepare_refuses_an_archive_and_an_untrusted_co_signer(self):
+        from daimon_matrix.messaging_config import MessagingConfigError
+
+        archived = self.specification()
+        archived["archive"] = {
+            "directory": "archive-group-v3",
+            "receipt_sha256": "0" * 64,
+            "predecessor_sha256": "1" * 64,
+        }
+        with self.assertRaises(MessagingConfigError) as refused:
+            prepare(self.fresh(), self.root / "archived", archived, secret_sources={})
+        self.assertEqual(str(refused.exception), "messaging_prepare_rejected")
+        self.assertFalse((self.root / "archived").exists())
+        with self.assertRaises(MessagingConfigError) as untrusted:
+            prepare(
+                self.fresh(),
+                self.root / "untrusted",
+                self.specification(co_signers=[]),
+                secret_sources={},
+            )
+        self.assertEqual(str(untrusted.exception), "messaging_mailbox_rejected")
+        self.assertFalse((self.root / "untrusted").exists())
+        with self.assertRaises(MessagingConfigError):
+            prepare(
+                self.fresh(),
+                self.root / "keys",
+                self.specification(),
+                secret_sources={"unexpected.key": self.root / "unexpected.key"},
+            )

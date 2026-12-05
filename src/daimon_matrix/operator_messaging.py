@@ -1207,7 +1207,15 @@ def prepare(
     secret_sources maps each exact route secret_file to an owner-only source Path.
     Keys must already have been exchanged by an independent trusted operation.
     No grant, identity, transport key or foreign ledger is invented here.
+
+    A `dm.messaging.application/v4` tribe specification (mailbox and
+    steward-signed membership, specs/tribe-membership.md) provisions a new
+    being's tribe application directly: it has no transport routes, so
+    secret_sources is empty, and it never carries an `archive`, which only
+    `rebuild_tribe_application` produces from an existing v3 application.
     """
+    from .messaging_config import APPLICATION_SCHEMA_V4
+
     staging = None
     try:
         target = Path(os.path.abspath(app_directory))
@@ -1218,6 +1226,9 @@ def prepare(
             raise ValueError()
         validate_shape(specification, specification=True)
         application = copy.deepcopy(specification)
+        tribe = application["schema"] == APPLICATION_SCHEMA_V4
+        if tribe and "archive" in application:
+            raise MessagingConfigError("messaging_prepare_rejected")
         names = {route["secret_file"] for route in application_routes(application)}
         if set(secret_sources) != names:
             raise ValueError()
@@ -1267,7 +1278,11 @@ def prepare(
         verify_binding(runtime, persisted, read_document(staging / "binding.json"))
         _initialize_capability_state(runtime, cap.descriptor)
         existing_catalogs = runtime.egress.registered_catalog_ids()
-        _compose(runtime, staging, persisted, initialize=True)
+        composed = _compose(runtime, staging, persisted, initialize=True)
+        if tribe:
+            # Creates the mailbox, outbox and membership stores; the served
+            # composition reopens them from the published directory.
+            _close_mailbox(composed)
         if runtime.egress.catalog_mode == "migrate" and runtime.egress.release_enabled:
             new_catalogs = runtime.egress.registered_catalog_ids() - existing_catalogs
             runtime.egress.migrate_registered_catalogs(
@@ -1275,7 +1290,9 @@ def prepare(
             )
             runtime.egress.validate_registered_catalogs(new_catalogs)
         _write(staging, "publication.json", _publication(runtime, persisted, ".", None))
-        load_application(runtime, staging)
+        loaded = load_application(runtime, staging)
+        if tribe:
+            _close_mailbox(loaded)
         _sync(staging)
         _publish(staging, target)
         staging = None  # rename succeeded: published state must never be cleaned up
@@ -1286,7 +1303,9 @@ def prepare(
                 "messaging_published_durability_uncertain"
             ) from None
         try:
-            load_application(runtime, target)
+            loaded = load_application(runtime, target)
+            if tribe:
+                _close_mailbox(loaded)
         except Exception:
             raise MessagingConfigError(
                 "messaging_published_validation_failed"
@@ -1294,7 +1313,7 @@ def prepare(
         return {
             "status": "configured",
             "application_sha256": config_digest(application),
-            "schema": APPLICATION_SCHEMA,
+            "schema": application["schema"],
             "runtime_id": runtime.service.runtime_id,
             "capability_id": cap.capability_id,
             "application_directory": str(target),
@@ -1309,6 +1328,19 @@ def prepare(
     finally:
         if staging is not None:
             shutil.rmtree(staging)
+
+
+def _close_mailbox(view: HostedRuntime) -> None:
+    """Close the stores a composed v4 mailbox opened (no listener exists yet)."""
+    host = view.mailbox
+    if host is None:
+        return
+    host.mailbox.close()
+    host.outbox.close()
+    if host.directory is not None:
+        host.directory.close()
+        if host.directory.membership is not None:
+            host.directory.membership.close()
 
 
 def _current_authority_document(
@@ -2275,13 +2307,7 @@ def rebuild_tribe_application(
                 _publish_retained_entry(destination, name, raw, error_code=conflict)
             # The ordinary compositor must accept the rebuilt application.
             rebuilt = _compose(runtime, root, candidate, metadata_root=destination)
-            if rebuilt.mailbox is not None:
-                rebuilt.mailbox.mailbox.close()
-                rebuilt.mailbox.outbox.close()
-                if rebuilt.mailbox.directory is not None:
-                    rebuilt.mailbox.directory.close()
-                    if rebuilt.mailbox.directory.membership is not None:
-                        rebuilt.mailbox.directory.membership.close()
+            _close_mailbox(rebuilt)
             _sync(destination)
             temporary = "select-" + generation + ".json"
             _publish_retained_entry(
@@ -3778,11 +3804,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.expected_application_sha256 is not None:
             raise ValueError()
         if args.command == "prepare":
-            if (
-                args.spec is None
-                or args.secret_dir is None
-                or args.ready_fd is not None
-            ):
+            # --secret-dir is required only by a specification with transport
+            # routes; a v4 tribe specification has none (checked below).
+            if args.spec is None or args.ready_fd is not None:
                 raise ValueError()
         elif args.spec is not None or args.secret_dir is not None:
             raise ValueError()
@@ -3850,13 +3874,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             egress_factory=visibility_factory,
         )
         if args.command == "prepare":
-            assert args.spec is not None and args.secret_dir is not None
+            assert args.spec is not None
             spec = read_document(args.spec)
             validate_shape(spec, specification=True)
-            source_root = _directory(args.secret_dir)
+            routes = application_routes(spec)
+            if routes and args.secret_dir is None:
+                raise ValueError()
+            source_root = (
+                None if args.secret_dir is None else _directory(args.secret_dir)
+            )
             sources = {
                 route["secret_file"]: source_root / route["secret_file"]
-                for route in application_routes(spec)
+                for route in routes
+                if source_root is not None
             }
             result = prepare(runtime, args.app_dir, spec, secret_sources=sources)
         elif args.command == "adopt-peer":
