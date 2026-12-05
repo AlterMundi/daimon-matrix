@@ -72,6 +72,17 @@ Non-negotiable operating rules:
 - Never write secrets, custody material, capability tokens, private paths or
   unrelated local history into commits, logs, receipts, issues, pull requests or
   artifacts.
+- Build storage is a hard rule for every daimon. Disks are shared by all bodies
+  and services on a host; a full filesystem stops all of them. Reuse one build
+  output per repository and branch when safe. When a worktree's PR is pushed or
+  merged, delete its build outputs (`target/`, `node_modules/`, `dist/`) and
+  remove merged worktrees. Keep only the live and one rollback release
+  directory. Never leave per-agent clones of large repositories. Check free
+  space before launching builds, especially parallel ones; below the floor
+  (default 15 % or 100 GB free, whichever is smaller) free space first and never
+  bypass the gate. Tooling enforces it: `build-guard` shims refuse heavy builds
+  below the floor and `worktree-reap` removes build outputs of merged, idle
+  worktrees (Skills `computer-health`, `references/build-storage.md`).
 
 Evidence discipline — these three cost a red head and a corrected public record:
 
