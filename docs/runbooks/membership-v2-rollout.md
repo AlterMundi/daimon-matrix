@@ -15,7 +15,13 @@ owner-held deployment records; this file names beings and roles only.
 2. Cluster release with `select_rebuilt_tribe_application` and the v3 selector,
    with its Matrix pin moved to the Matrix release above.
 3. Nicolás's steward key, generated and kept outside every body's custody.
-   Only its public key enters applications.
+   Only its public key enters applications. With a passkey (specification
+   §3.1) it is generated on his phone by the signing page's **Register my key**
+   action; he sends back the public registration and the operator pins it:
+   `python -m daimon_matrix.steward_passkey key --registration <file>
+   --rp-id <host> --origin https://<host>` prints the descriptor for
+   `membership.steward` and its `steward_kid`. Nobody generates or holds this
+   key for him.
 4. Signed once, identical for every host (the human signing step):
    - our tribe's policy, signed by Nicolás and co-signed by an active CompAII
      body;
@@ -23,6 +29,25 @@ owner-held deployment records; this file names beings and roles only.
      CompAII, pinning the being's current manifest hash and its home
      `being@host`.
    These go into every application's `membership` (`policies`, `records`).
+   With a passkey this is one biometric touch for the whole set:
+   - `python -m daimon_matrix.steward_passkey request --key <descriptor>
+     --tribe-ref <tribe> --co-signer-being-ref <CompAII> --members <file>
+     --issued-at-ms <now>` prepares the signing request (policy and one
+     admission per member, `{being_ref, authority_manifest_hash, home,
+     endpoint}` each); publish it from CompAII's Home with the paired-human
+     audience;
+   - Nicolás opens the signing page with `?pedido=<same-origin path of the
+     request>`, reads the policy and the member addresses, signs, and sends
+     back the assertion (public data);
+   - `python -m daimon_matrix.steward_passkey attach --request <file>
+     --assertion <file>` verifies it and prints the steward-signed records;
+     CompAII adds its co-signature to each with
+     `tribe_membership.co_sign(record, embodiment_id, signer)` under its
+     body key, and the records are verified once more by composing an
+     application offline before distribution.
+   The signing page is static (`tools/steward_passkey_page/`), served from a
+   path of CompAII's Home origin that allows WebAuthn; ordinary Home works are
+   sandboxed and cannot run it.
    The co-signing CompAII body must be active in the CompAII authority every
    receiver already trusts (adopted per #595); otherwise its co-signature is
    refused and the rebuild fails closed on that host.

@@ -616,7 +616,14 @@ def _tribe_application_schemas() -> tuple[dict[str, Any], dict[str, Any]]:
     ]
     membership = _object(
         {
-            "steward": {"type": "string", "minLength": 43, "maxLength": 43},
+            # Raw Ed25519 key (b64url) or a passkey descriptor
+            # (specs/tribe-membership.md §3.1), checked in full at composition.
+            "steward": {
+                "anyOf": [
+                    {"type": "string", "minLength": 43, "maxLength": 43},
+                    {"type": "object"},
+                ]
+            },
             "policies": {
                 "type": "array",
                 "minItems": 1,
@@ -695,6 +702,9 @@ def _validate_tribe_shape(application: Any, *, specification: bool) -> None:
         names.append(application["archive"]["directory"])
     if len(set(names)) != len(names):
         raise ValueError()
+    from .steward_passkey import StewardKey
+
+    StewardKey.parse(application["membership"]["steward"])
     if not specification and application["client"]["secret_file"] != "client.key":
         raise ValueError()
 
@@ -759,6 +769,14 @@ for _name, _schema in (
 def _shape(value: Any, schema: dict[str, Any]) -> None:
     import re
 
+    if "anyOf" in schema:
+        for option in schema["anyOf"]:
+            try:
+                _shape(value, option)
+            except ValueError:
+                continue
+            return
+        raise ValueError()
     kind = schema.get("type")
     if kind == ["string", "null"]:
         if value is None:

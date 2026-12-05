@@ -1,0 +1,102 @@
+{
+  "schema": "dm.tribe.steward-passkey-vectors/v1",
+  "specification": "specs/tribe-membership.md#31-passkey-steward",
+  "vectors": [
+    {
+      "file": "eddsa-admission.json",
+      "expected": "valid"
+    },
+    {
+      "file": "eddsa-body-changed.json",
+      "expected": "passkey_document_not_in_batch"
+    },
+    {
+      "file": "eddsa-challenge.json",
+      "expected": "passkey_challenge_mismatch"
+    },
+    {
+      "file": "eddsa-counter.json",
+      "expected": "valid"
+    },
+    {
+      "file": "eddsa-cross-origin.json",
+      "expected": "passkey_origin_refused"
+    },
+    {
+      "file": "eddsa-no-up.json",
+      "expected": "passkey_user_not_present"
+    },
+    {
+      "file": "eddsa-no-uv.json",
+      "expected": "passkey_user_not_verified"
+    },
+    {
+      "file": "eddsa-origin.json",
+      "expected": "passkey_origin_refused"
+    },
+    {
+      "file": "eddsa-policy.json",
+      "expected": "valid"
+    },
+    {
+      "file": "eddsa-rp.json",
+      "expected": "passkey_rp_mismatch"
+    },
+    {
+      "file": "eddsa-signature.json",
+      "expected": "passkey_signature_invalid"
+    },
+    {
+      "file": "eddsa-type.json",
+      "expected": "passkey_ceremony_type"
+    },
+    {
+      "file": "es256-admission.json",
+      "expected": "valid"
+    },
+    {
+      "file": "es256-body-changed.json",
+      "expected": "passkey_document_not_in_batch"
+    },
+    {
+      "file": "es256-challenge.json",
+      "expected": "passkey_challenge_mismatch"
+    },
+    {
+      "file": "es256-counter.json",
+      "expected": "valid"
+    },
+    {
+      "file": "es256-cross-origin.json",
+      "expected": "passkey_origin_refused"
+    },
+    {
+      "file": "es256-no-up.json",
+      "expected": "passkey_user_not_present"
+    },
+    {
+      "file": "es256-no-uv.json",
+      "expected": "passkey_user_not_verified"
+    },
+    {
+      "file": "es256-origin.json",
+      "expected": "passkey_origin_refused"
+    },
+    {
+      "file": "es256-policy.json",
+      "expected": "valid"
+    },
+    {
+      "file": "es256-rp.json",
+      "expected": "passkey_rp_mismatch"
+    },
+    {
+      "file": "es256-signature.json",
+      "expected": "passkey_signature_invalid"
+    },
+    {
+      "file": "es256-type.json",
+      "expected": "passkey_ceremony_type"
+    }
+  ]
+}

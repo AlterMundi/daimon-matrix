@@ -30,9 +30,10 @@ interpreted as normative requirements.
 
 ## 2. Who decides membership
 
-The **steward** is Nicolás. A host pins the steward's Ed25519 public key once,
-when its tribe application is rebuilt (§6); it is never in body custody and no
-model can use it.
+The **steward** is Nicolás. A host pins the steward's public key once, when
+its tribe application is rebuilt (§7): a raw Ed25519 key or a passkey on the
+steward's own device (§3.1). It is never in body custody and no model can use
+it.
 
 Each tribe has one signed **admission policy**
 (`dm.tribe.admission-policy/v1`): `tribe_ref`, the steward key id and an
@@ -76,7 +77,8 @@ covers `domain_bytes(schema, body)`. Bodies are closed.
 | `dm.tribe.admission/v1` | `tribe_ref`, `admission_id`, `being_ref`, `authority_manifest_hash`, `home` (`being@host`), `endpoint` (intake URL or null), `issued_at_ms` | `steward`; plus `co_signer` when the tribe's policy names one |
 | `dm.tribe.removal/v1` | `tribe_ref`, `removal_id`, `admission_id`, `being_ref`, `issued_at_ms` | `steward` only |
 
-- `steward` is `{kid, signature}` verified with the pinned steward key.
+- `steward` is `{kid, signature}` verified with the pinned Ed25519 steward
+  key, or `{kid, webauthn}` verified with a pinned passkey (§3.1).
 - `co_signer` is `{embodiment_id, signature}` verified with an **active**
   body signing key of the co-signer being, resolved from the authority this
   host already trusts for it.
@@ -86,6 +88,62 @@ covers `domain_bytes(schema, body)`. Bodies are closed.
 - An admission without the required pair is refused
   (`membership_admission_unsigned`); a body with unknown or extra fields is
   refused (`membership_record_invalid`).
+
+### 3.1 Passkey steward
+
+The steward MAY sign with a passkey (WebAuthn, biometric or device PIN) instead
+of a raw Ed25519 key. Registration and signing happen on a static page served
+over HTTPS from an origin of the relying party; the private key never leaves
+the steward's authenticator and no backend is involved.
+
+**Pinned key.** `membership.steward` is then a closed descriptor
+`dm.tribe.steward-key/v1`: `kind: "webauthn"`, `alg` (-7 ES256 on P-256, or
+-8 EdDSA on Ed25519 when the authenticator offers it), `cose_key` (the COSE
+public key from the registration, b64url), `credential_id`, `rp_id` and
+`origins` (HTTPS origins equal to the relying party or its subdomains). The
+steward key id is `"steward:" + first 32 hex of SHA-256(domain_bytes(
+"dm.tribe.steward-key/v1", descriptor))`, so the relying party and the allowed
+origins are part of what a policy pins. An Ed25519 key keeps its id
+(SHA-256 over the raw key). The registration's attestation is not evaluated:
+the key is trusted because the steward sends the registration through their
+own conversation and an operator pins it; its ceremony must still be
+`webauthn.create` for that relying party and an allowed origin, with user
+presence and user verification.
+
+**Batch.** One assertion approves several documents. The signer prepares a
+batch `dm.tribe.steward-batch/v1`: `steward_kid`, `issued_at_ms` and `items`,
+each `{schema, sha256}` with `sha256 = SHA-256(domain_bytes(schema, body))`
+(1 to 256 distinct items). The WebAuthn challenge is
+`SHA-256(domain_bytes("dm.tribe.steward-batch/v1", batch))`.
+
+**Signature.** Each record's `steward` is `{kid, webauthn}` where `webauthn` is
+`{batch, index, credential_id, authenticator_data, client_data_json,
+signature}` (bytes as b64url). A verifier, with no network fetch and no
+authenticator metadata, MUST check that:
+
+1. `kid` and `batch.steward_kid` are the pinned key's id;
+2. `batch.items[index]` is `{schema, sha256}` of this record's body;
+3. `credential_id` is the pinned credential;
+4. `clientDataJSON.type` is `webauthn.get`, its `challenge` is the batch
+   challenge, its `origin` is one of the pinned origins and `crossOrigin` is
+   absent or false;
+5. `authenticatorData` starts with SHA-256 of `rp_id` and has the user
+   presence (UP) and user verification (UV) flags;
+6. `signature` verifies over `authenticatorData || SHA-256(clientDataJSON)`
+   (ES256 as DER ECDSA, or EdDSA).
+
+The signature counter is not compared and need not increase: synced passkeys
+report zero and verification keeps no state. Each record verifies alone, so
+receivers adopt it exactly as an Ed25519-signed record (§4). Removal stays the
+steward's alone (`membership_removal_not_steward` otherwise); admission still
+needs the co-signer's signature on the same body when the policy names one.
+The page shows the steward, in plain language, every document in the batch
+after recomputing each digest; the technical values stay in a details area.
+
+Conformance vectors (a deterministic software authenticator, and bytes produced
+by a browser's WebAuthn virtual authenticator on the served page) are in
+`vectors/steward-passkey/v1/`; implementation in
+`daimon_matrix.steward_passkey`.
 
 The admission pins the new member's Root authority at admission by manifest
 hash. It is the anchor from which every receiver adopts that being's authority

@@ -160,7 +160,7 @@ class ArtifactBoundaryTests(unittest.TestCase):
             for package in ("daimon_matrix", "daimon_core")
             for path in (ROOT / "src" / package).rglob("*.py")
         }
-        self.assertEqual(len(modules), 104)
+        self.assertEqual(len(modules), 105)
         self.assertIn("src/daimon_matrix/operator_runtime_upgrade.py", modules)
         self.assertTrue(
             {
@@ -411,6 +411,7 @@ class ArtifactBoundaryTests(unittest.TestCase):
                 "src/daimon_matrix/species.py",
                 "src/daimon_matrix/species_runner.py",
                 "src/daimon_matrix/sources.py",
+                "src/daimon_matrix/steward_passkey.py",
                 "src/daimon_matrix/sync.py",
                 "src/daimon_matrix/synthetic_birth.py",
                 "src/daimon_matrix/synthetic_multihost.py",
@@ -526,6 +527,7 @@ class ArtifactBoundaryTests(unittest.TestCase):
                 "daimon_matrix/species.py",
                 "daimon_matrix/species_runner.py",
                 "daimon_matrix/sources.py",
+                "daimon_matrix/steward_passkey.py",
                 "daimon_matrix/sync.py",
                 "daimon_matrix/synthetic_birth.py",
                 "daimon_matrix/synthetic_multihost.py",

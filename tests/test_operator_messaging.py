@@ -4625,12 +4625,14 @@ class GroupMailboxMaintenanceTests(GroupRouteMaintenanceTests):
             ),
         )
 
-    def membership(self, tribe_ref):
+    def membership(self, tribe_ref, *, passkey=False):
         from daimon_core.canonical import b64url
         from daimon_core.identity import ed25519_public
         from daimon_matrix.mailbox import seed_signer
         from daimon_matrix.tribe_membership import sign_admission, sign_policy
 
+        if passkey:
+            return self.passkey_membership(tribe_ref)
         steward = hashlib.sha256(b"steward-fixture").digest()
         policy = sign_policy(
             tribe_ref=tribe_ref,
@@ -4656,6 +4658,108 @@ class GroupMailboxMaintenanceTests(GroupRouteMaintenanceTests):
             "records": [admission],
             "store": "membership.sqlite",
         }
+
+    def passkey_membership(self, tribe_ref):
+        """The same membership signed by a passkey steward with one touch."""
+        from daimon_matrix.steward_passkey import (
+            StewardKey,
+            key_from_registration,
+            signing_request,
+            steward_entries,
+        )
+        from daimon_matrix.tribe_membership import (
+            admission_body,
+            policy_body,
+            with_steward,
+        )
+        from tests.passkey_fixtures import ORIGIN, RP_ID, SoftwareAuthenticator
+
+        authenticator = SoftwareAuthenticator(b"steward-passkey-fixture")
+        descriptor = key_from_registration(
+            authenticator.register(), rp_id=RP_ID, origins=[ORIGIN]
+        )
+        steward = StewardKey.parse(descriptor)
+        own = self.runtime.service.ledger.authority
+        own = getattr(own, "active", own)
+        bodies = [
+            policy_body(
+                tribe_ref=tribe_ref,
+                steward_kid=steward.kid,
+                co_signer_being_ref=None,
+                issued_at_ms=self.fixture.now,
+            ),
+            admission_body(
+                tribe_ref=tribe_ref,
+                admission_id=str(uuid.UUID(int=1)),
+                being_ref=own.manifest.being_ref,
+                authority_manifest_hash=own.manifest.digest,
+                home="founder@host-a",
+                endpoint=None,
+                issued_at_ms=self.fixture.now,
+            ),
+        ]
+        request = signing_request(
+            steward,
+            [(body["schema"], body) for body in bodies],
+            issued_at_ms=self.fixture.now,
+        )
+        entries = steward_entries(steward, request, authenticator.sign_request(request))
+        policy, admission = (
+            with_steward(body, entry)
+            for body, entry in zip(bodies, entries, strict=True)
+        )
+        return {
+            "steward": descriptor,
+            "policies": [policy],
+            "records": [admission],
+            "store": "membership.sqlite",
+        }
+
+    def test_passkey_steward_membership_is_rebuilt_and_composed(self):
+        """specs/tribe-membership.md §3.1: a passkey steward pins the same way."""
+        from daimon_matrix.mailbox import MailboxChannel
+        from daimon_matrix.messaging_config import (
+            MessagingConfigError,
+            validate_shape,
+        )
+        from daimon_matrix.operator_messaging import rebuild_tribe_application
+
+        try:
+            self.configure(self.mailbox())
+        except ValueError as error:
+            self.skipTest(f"fixture runtime cannot compose a mailbox: {error}")
+        published, _ = read_publication(self.runtime, self.app)
+        expected = config_digest(published)
+        membership = self.passkey_membership(published["tribe"]["policy"]["tribe_ref"])
+        result = rebuild_tribe_application(
+            self.fresh(), self.app, membership, expected_application_sha256=expected
+        )
+        self.assertEqual(result["status"], "tribe-application-rebuilt")
+        rebuilt, _ = read_publication(self.runtime, self.app)
+        self.assertEqual(rebuilt["membership"]["steward"], membership["steward"])
+        view = load_application(self.fresh(), self.app)
+        self.assertIsInstance(view.service.messaging.channels["tribe"], MailboxChannel)
+        own = view.service.ledger.authority
+        directory = view.mailbox.directory
+        self.assertTrue(
+            directory.is_member(getattr(own, "active", own).manifest.being_ref)
+        )
+        for path in (self.app / "archive-group-v3").rglob("*"):
+            if path.is_dir():
+                path.chmod(0o700)
+        (self.app / "archive-group-v3").chmod(0o700)
+        # A malformed passkey descriptor is refused by the application shape.
+        for broken in (
+            dict(membership["steward"], rp_id="not a domain"),
+            dict(membership["steward"], origins=["https://elsewhere.example"]),
+            dict(membership["steward"], alg=-8),
+            {"kind": "webauthn"},
+        ):
+            candidate = copy.deepcopy(rebuilt)
+            candidate["membership"]["steward"] = broken
+            with self.assertRaises(MessagingConfigError):
+                validate_shape(candidate)
+        validate_shape(rebuilt)
 
     def test_group_mailbox_format_is_rebuilt_not_loaded(self):
         """specs/tribe-membership.md §7: v3+mailbox is rebuilt as v4, history kept."""

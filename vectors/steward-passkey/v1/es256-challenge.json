@@ -1,0 +1,53 @@
+{
+  "schema": "dm.tribe.steward-passkey-vector/v1",
+  "note": "The assertion answers another challenge than this batch.",
+  "steward_key": {
+    "schema": "dm.tribe.steward-key/v1",
+    "kind": "webauthn",
+    "alg": -7,
+    "cose_key": "pQECAyYgASFYINjQaqWhv-Fs2t9OuuCUI7ScLFNMGn1SebyXrURgmC7qIlgghrzD6bVIvl73gUsIsUrxnJcRsQzgXbFr3HKpSwb9wd4",
+    "credential_id": "FynxdnCN1k-N2Fa3PzKMcu10zWw",
+    "rp_id": "steward.example.test",
+    "origins": [
+      "https://steward.example.test"
+    ]
+  },
+  "steward_kid": "steward:53b0a45c8766628ce2b139e9af36bcc1",
+  "schema_signed": "dm.tribe.admission/v1",
+  "body": {
+    "schema": "dm.tribe.admission/v1",
+    "tribe_ref": "dm:tribe:v1:vector-tribe",
+    "admission_id": "00000000-0000-4000-8000-000000000001",
+    "being_ref": "dm:being:v1:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+    "authority_manifest_hash": "abababababababababababababababababababababababababababababababab",
+    "home": "member@host-b",
+    "endpoint": null,
+    "issued_at_ms": 1780000000000
+  },
+  "steward": {
+    "kid": "steward:53b0a45c8766628ce2b139e9af36bcc1",
+    "webauthn": {
+      "batch": {
+        "schema": "dm.tribe.steward-batch/v1",
+        "steward_kid": "steward:53b0a45c8766628ce2b139e9af36bcc1",
+        "issued_at_ms": 1780000000000,
+        "items": [
+          {
+            "schema": "dm.tribe.admission-policy/v1",
+            "sha256": "a23896de2070d94c339a3c17746da63be544c40e7cb0822fad6171bbd1f84a56"
+          },
+          {
+            "schema": "dm.tribe.admission/v1",
+            "sha256": "7254855192bd8ab72430ce2e3a1e5f421684c0ccbed2097c12a8ae1e71891f17"
+          }
+        ]
+      },
+      "index": 1,
+      "credential_id": "FynxdnCN1k-N2Fa3PzKMcu10zWw",
+      "authenticator_data": "7NUas-igpLKDXwmKEImPC_dCJw3T92teAl-kBjcIvCEFAAAAAA",
+      "client_data_json": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRUJBUUVCQVFFQkFRRSIsIm9yaWdpbiI6Imh0dHBzOi8vc3Rld2FyZC5leGFtcGxlLnRlc3QifQ",
+      "signature": "MEQCICY0utsVnXZJx27Ao9I2NxheFP397TUVIdbtit-a1GfsAiBiyusBkhZj_arbomMHJ0MkI-L2HGvdizwzJn8ZuMM5Ag"
+    }
+  },
+  "expected": "passkey_challenge_mismatch"
+}
