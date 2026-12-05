@@ -603,7 +603,7 @@ class Mailbox:
             {"target": target, "kind": kind, "routed_ms": routed}
             for target, kind, routed in self._store.read(
                 "SELECT target, kind, routed_ms FROM route WHERE message_id=?"
-                " ORDER BY routed_ms, target",
+                " ORDER BY rowid",
                 (message_id,),
             )
         ]
