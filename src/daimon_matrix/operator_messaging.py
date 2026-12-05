@@ -65,6 +65,7 @@ from .messaging_store import MessagingInboxStore
 from .native_egress import (
     VISIBILITY_SCHEMA_VERSION,
     MandatoryEgressController,
+    closed_visibility,
     load_owner_visibility_file,
 )
 from .operator_rebirth import (
@@ -468,9 +469,23 @@ def _visibility_factory(
     clock: Callable[[], int],
     catalog_mode: str,
 ) -> VisibilityFactory:
-    """Bind an owner installation to the selected app and current authorities."""
+    """Bind an owner installation to the selected app and current authorities.
+
+    A v4 tribe application is served with closed native visibility, exactly
+    like a new being's (specs/tribe-membership.md §7): it sends only through its
+    mailbox outbox and its echo goes to the paired human's general conversation
+    through the owner's journal. A body rebuilt from v3 may still be given its
+    earlier published installation; that installation is retired from serving
+    and is not read, but its files and history stay where they are.
+    """
 
     validate_shape(application)
+    if application["schema"] == APPLICATION_SCHEMA_V4:
+
+        def closed(_context: VisibilityFactoryContext) -> MandatoryEgressController:
+            return closed_visibility(clock=clock, catalog_mode="migrate")
+
+        return closed
     application_sha256 = config_digest(application)
 
     def factory(context: VisibilityFactoryContext) -> MandatoryEgressController:
@@ -3648,7 +3663,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from . import daemon
     from .messaging_config import read_document
-    from .native_egress import closed_visibility
     from .runtime import load_runtime
 
     parser = argparse.ArgumentParser(description=__doc__)
