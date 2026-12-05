@@ -36,6 +36,7 @@ from .local_api import create_messaging_capability
 from .messaging_config import (
     APPLICATION_SCHEMA,
     APPLICATION_SCHEMA_V3,
+    APPLICATION_SCHEMA_V4,
     MessagingConfigError,
     _capability_journal_names,
     _capability_state_chain,
@@ -1214,7 +1215,6 @@ def prepare(
     secret_sources is empty, and it never carries an `archive`, which only
     `rebuild_tribe_application` produces from an existing v3 application.
     """
-    from .messaging_config import APPLICATION_SCHEMA_V4
 
     staging = None
     try:
@@ -3810,8 +3810,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ValueError()
         elif args.spec is not None or args.secret_dir is not None:
             raise ValueError()
+        # A v4 tribe application sends only through its mailbox outbox and its
+        # echo goes to the owner's journal: `run` serves it with closed native
+        # visibility when no installation is given (checked once read below).
         if (
-            args.command not in {"prepare", "republish", "adopt-peer"}
+            args.command not in {"prepare", "republish", "adopt-peer", "run"}
             and args.visibility_installation is None
         ):
             raise ValueError()
@@ -3849,6 +3852,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             # cannot send and leaves catalogs intact; visibility_presentation
             # authenticates the selected installation and complete successor.
             # Re-publication also repairs the document its factory would reject.
+            visibility = closed_visibility(clock=clock, catalog_mode="migrate")
+            visibility_factory = None
+        elif args.command == "run" and args.visibility_installation is None:
+            selected_application, _selected_metadata = _read_publication(
+                _directory(args.app_dir), lambda _document, _binding: None
+            )
+            if selected_application["schema"] != APPLICATION_SCHEMA_V4:
+                raise ValueError()
             visibility = closed_visibility(clock=clock, catalog_mode="migrate")
             visibility_factory = None
         else:
@@ -3977,6 +3988,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
         else:
             application, metadata = read_publication(runtime, _directory(args.app_dir))
+            if (
+                args.visibility_installation is None
+                and application["schema"] != APPLICATION_SCHEMA_V4
+            ):
+                raise ValueError()
             runtime = load_application(runtime, args.app_dir)
             if args.command == "run":
                 stop = threading.Event()

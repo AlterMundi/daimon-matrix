@@ -88,6 +88,10 @@ native daemon (writer held, unit stopped):
    A specification with an `archive` is refused: only the rebuild makes one.
 4. Cluster `select_new_tribe_application(hosted, tribe_root,
    operation_id=<new uuid>)` writes the v3 selector for it; start the unit.
+   A host without a Cluster admitted unit serves it with Matrix's native
+   `operator_messaging run --app-dir <tribe>/application`: a v4 application
+   needs no visibility installation (closed native visibility; the mailbox
+   echo goes to the owner's journal). Older applications still require one.
 5. Verify as in step 6 above, plus the co-signer adoption receipt
    (`anchor: policy`) and, after the first refresh, the adopted admissions
    (`anchor: admission` on the founder side for the new being's authority).

@@ -4872,6 +4872,70 @@ class NewBeingTribeApplicationTests(unittest.TestCase):
         # Not a member until a founder-pair admission is adopted from a peer.
         self.assertFalse(directory.is_member(own_ref, self.tribe_ref))
 
+    def test_run_serves_a_v4_application_with_closed_visibility(self):
+        """The native `run` entrypoint serves v4 without an installation; never older."""
+        import contextlib
+        import io
+
+        from daimon_matrix.operator_messaging import _close_mailbox, main
+        from tests.test_dm024_runtime import PASSWORD
+
+        target = self.root / "served"
+        prepare(self.fresh(), target, self.specification(), secret_sources={})
+
+        def call(app):
+            read, write = os.pipe()
+            os.write(write, PASSWORD)
+            os.close(write)
+            served = []
+            output, errors = io.StringIO(), io.StringIO()
+            loaded = []
+
+            def load_runtime(*_args, egress=None, egress_factory=None, **_kwargs):
+                # The fixture's runtime, with the visibility main selected.
+                loaded.append((egress, egress_factory))
+                return replace(self.runtime, egress=egress)
+
+            with (
+                patch("time.time_ns", return_value=self.fixture.now * 1_000_000),
+                patch("daimon_matrix.runtime.load_runtime", side_effect=load_runtime),
+                patch(
+                    "daimon_matrix.daemon.serve_forever",
+                    side_effect=lambda view, **_: served.append(view),
+                ),
+                contextlib.redirect_stdout(output),
+                contextlib.redirect_stderr(errors),
+            ):
+                result = main(
+                    [
+                        "run",
+                        "--state-root",
+                        str(self.runtime.state_root),
+                        "--app-dir",
+                        str(app),
+                        "--password-fd",
+                        str(read),
+                    ]
+                )
+            with contextlib.suppress(OSError):
+                os.close(read)  # the stand-in loader never reads the password
+            for view in served:
+                self.addCleanup(_close_mailbox, view)
+            for egress, factory in loaded:
+                self.assertIsNone(factory)
+                self.assertFalse(egress.release_enabled)
+            return result, served, errors.getvalue()
+
+        result, served, errors = call(target)
+        self.assertEqual(result, 0, errors)
+        [view] = served
+        self.assertIsNotNone(view.mailbox)
+        self.assertFalse(view.egress.release_enabled)
+        # The older group application still needs its signed installation.
+        result, served, _ = call(self.app)
+        self.assertNotEqual(result, 0)
+        self.assertEqual(served, [])
+
     def test_prepare_refuses_an_archive_and_an_untrusted_co_signer(self):
         from daimon_matrix.messaging_config import MessagingConfigError
 
