@@ -64,6 +64,38 @@ its seed records. So the order limits risk rather than enabling delivery.
 A retry of steps 3 and 4 with the same inputs recovers the same generation and
 selector; never edit the stores by hand.
 
+## A new being (no v3 predecessor)
+
+A being admitted after the rollout has no group application to rebuild. Its
+tribe application is provisioned directly as v4 and served by its admitted
+native daemon (writer held, unit stopped):
+
+1. Build the v4 specification: `tribe`, `relationship_mode` of the runtime,
+   `mailbox` (its `being@host`, listener, stores, echo, and a `routes` hint
+   to at least one member host such as the founder's) and `membership`
+   (`steward` public key, the tribe's `policies`, `store`). Leave
+   `records` out: the admissions arrive from peers' publications.
+2. Prior trust in the co-signer (§2.1 of the specification): when the policy
+   names a co-signer this runtime does not already trust, put that being's
+   published authority (`{document, history}` as its
+   `GET /dm-mailbox/v1/bindings` lists it under `authorities`) in
+   `membership.co_signers`. It is accepted only for the being a
+   steward-signed policy names, through its self-certifying chain; without it
+   the policy cannot be pinned (`messaging_mailbox_rejected`).
+3. `operator_messaging prepare --spec <spec> --app-dir <tribe>/application`
+   (no `--secret-dir`: v4 has no transport secret files), or
+   `operator_messaging.prepare(runtime, app_dir, spec, secret_sources={})`.
+   A specification with an `archive` is refused: only the rebuild makes one.
+4. Cluster `select_new_tribe_application(hosted, tribe_root,
+   operation_id=<new uuid>)` writes the v3 selector for it; start the unit.
+   A host without a Cluster admitted unit serves it with Matrix's native
+   `operator_messaging run --app-dir <tribe>/application`: a v4 application
+   needs no visibility installation (closed native visibility; the mailbox
+   echo goes to the owner's journal). Older applications still require one.
+5. Verify as in step 6 above, plus the co-signer adoption receipt
+   (`anchor: policy`) and, after the first refresh, the adopted admissions
+   (`anchor: admission` on the founder side for the new being's authority).
+
 ## Receipts to retain (per body)
 
 - rebuild result: generation, `application_sha256`, predecessor digest and the
