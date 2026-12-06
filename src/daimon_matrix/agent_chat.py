@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -123,6 +124,11 @@ class AgentChatMcp(DaimonMcp):
                 "Read received Matrix messages when the human asks; "
                 "reading does not authorize a reply."
             ),
+            "messaging_route": (
+                "Carry a received tribe message to another body of this same "
+                "being (its own other mailbox or a sibling body on this host); "
+                "the original is forwarded unchanged, never sent again."
+            ),
             "messaging_delivery": (
                 "Inspect a retained message's delivery evidence "
                 "without sending it again. Unconfirmed transport may include a safe "
@@ -173,7 +179,7 @@ class AgentChatMcp(DaimonMcp):
                         "use messaging_reply; it resolves the original thread."
                     ),
                 }
-            if tool.name in {"messaging_send", "messaging_reply"}:
+            if tool.name in {"messaging_send", "messaging_reply", "messaging_route"}:
                 # The transport operation ID is derived from send_id below.
                 # It is not a second independent choice for the model.
                 properties.pop("operation_id", None)
@@ -275,6 +281,16 @@ def checked_arguments(
         identity = arguments.get("recovery_id" if recovering else "send_id")
         if arguments.get("operation_id", identity) != identity:
             raise ValueError("agent_chat_operation_id_must_match_send_id")
+        arguments["operation_id"] = identity
+    if name == "messaging_route":
+        # One route of one message to one target is one operation.
+        try:
+            parent = uuid.UUID(str(arguments.get("message_id")))
+        except ValueError:
+            raise ValueError("agent_chat_arguments_invalid") from None
+        identity = str(uuid.uuid5(parent, "route:" + str(arguments.get("to"))))
+        if arguments.get("operation_id", identity) != identity:
+            raise ValueError("agent_chat_operation_id_must_match_route")
         arguments["operation_id"] = identity
     return dict(arguments)
 

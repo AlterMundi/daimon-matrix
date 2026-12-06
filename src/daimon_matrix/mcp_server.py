@@ -983,6 +983,29 @@ MESSAGING_TOOL_CONTRACTS: Final[dict[str, tuple[str, dict[str, Any], bool]]] = {
         ),
         True,
     ),
+    # Carrying a received tribe message inside the being is served under the
+    # reply grant; it forwards the original and is never a new send.
+    "messaging_route": (
+        "messaging.reply",
+        _object_schema(
+            {
+                "channel_id": _CHANNEL_ID,
+                "message_id": _UUID,
+                "to": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 320,
+                    "description": (
+                        "One of this being's own other mailboxes (being@host, "
+                        "from its signed bindings) or a sibling body on this host "
+                        "(embodiment id)."
+                    ),
+                },
+            },
+            ("channel_id", "message_id", "to"),
+        ),
+        False,
+    ),
 }
 
 _DEFAULTS: Final[dict[str, Any]] = {
@@ -1314,6 +1337,8 @@ def _messaging_tool_params(
                 types.INVALID_PARAMS, "Tool arguments violate the closed schema"
             )
     params = {key: value for key, value in arguments.items() if key != "operation_id"}
+    if name == "messaging_route":
+        params["schema"] = "dm.mailbox.route-request/v1"
     if name == "messaging_inbox":
         params.setdefault("after", 0)
         params.setdefault("limit", 100)

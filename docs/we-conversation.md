@@ -2,6 +2,15 @@
 
 Status: normative for the lane implemented by `daimon_matrix.we_messaging`.
 
+**2026-12-06 (Nicolás):** communication between a being's bodies happens through
+*encargos*, attributed handoffs between organized topics, not between harnesses.
+`being@host` is that host's integrating conversation; another body sends it an
+encargo, it routes it to the right topic and the result returns with its
+authorship. Harness is never part of an address or routing key. The
+per-embodiment addressee of this lane, and its label resolution, are removal
+candidates for the `/we` unification planned after the membership v2 rollout
+([membership v2 §6.1](../specs/tribe-membership.md)); nothing is removed yet.
+
 One being can be embodied in several harnesses and hosts at once. Those
 embodiments converse through the `/we` lane, whose authority is root-validated
 same-being membership. A being has one will, so there is no second consent to

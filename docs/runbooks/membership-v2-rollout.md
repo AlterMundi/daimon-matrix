@@ -163,3 +163,44 @@ older code refuses them and they wait in the sender's outbox instead.
 Who signs a member's voluntary leave, whether the admitted being must also
 sign an acceptance, and expulsion beyond Nicolás's removal remain open
 (specification §8).
+
+
+## After the rollout: legacy removal plan (prepared 2026-12-06, not executed)
+
+Nothing below runs until every member body runs the v4 tribe application and a
+soak period has passed with no v3 load. Each step is an ordinary PR with tests;
+history stays readable and nothing is deleted from body state.
+
+Observed before planning (read-only, one host, private record kept with the
+operations notes): the sealed `/we` lane (`we.converse`) authored its last
+messages and receipts on 2026-11-28, with none after the mailbox cutover of
+2026-12-02; the passive human Tribu ingress process is still running on that
+host, but its last recorded human event is from 2026-10-31. Other hosts must be
+checked the same way before their step.
+
+1. **Gate.** Confirm on every body: v4 application loaded, no
+   `messaging_application_rebuild_required`, mailbox echo health `healthy`.
+2. **Dual-stack branches in `mailbox.py`.** Remove `sync_legacy`,
+   `legacy_targets`, the legacy legs of `MailboxChannel.send` and the snapshot
+   fallback of `LaneDirectory.is_member`; `tribe_group()` returns nothing for a
+   mailbox channel. v3 composition stays only behind the rebuild and archive
+   readers.
+3. **`/tribe` scope.** The DM-082 snapshot path of `ScopeResolver` serves
+   history and hosts without a registry only; once none remain, `/tribe` reads
+   the registry alone.
+4. **Telegram Tribu projection.** Move `telegram_mirror` and the Tribu parts of
+   `mandatory_echo` to a legacy module kept for verifying historical posts.
+   Before touching `human_tribu`, stop its process with a byte-exact backup of
+   its state, only after confirming on each host that no human mention arrived
+   since 2026-10-31 and that no receiving selection still names it.
+5. **`/we` unification** (with membership v2 §6.1: one address per being per
+   host, encargos between topics, harness never an address). Retire
+   `we.converse` as a live lane, keeping its ledger events readable; carry
+   being-to-being-body handoffs through the mailbox `we` scope and
+   `messaging_route`, adding the addressee topic and a per-recipient receipt to
+   the `we` envelope first. Remove harness/body routing: label resolution for
+   `/we` addressees, the embodiment local-handoff target, the `body`
+   destination of direct sends and body-label Tribu mentions.
+6. **One `/we` sync family.** Keep `we.*`; make `scope.we.diff` and
+   `scope.we.sync-plan` views of it; remove `ScopeFanout` or give it a caller;
+   move `local_we.py` under conformance.

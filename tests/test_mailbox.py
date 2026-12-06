@@ -926,10 +926,106 @@ class ChannelTests(unittest.TestCase):
         )
         for _ in range(50):
             echo_state = alice.inspect(client_id="c", send_id=other)["echo"]
-            if echo_state["state"] == "failed":
+            if echo_state["error"] is not None:
                 break
             threading.Event().wait(0.05)
-        self.assertEqual(echo_state, {"state": "failed", "error": "ConnectionError"})
+        # A failed attempt stays a durable job and is retried, never dropped.
+        self.assertEqual(echo_state, {"state": "pending", "error": "ConnectionError"})
+
+    def wait_echo(self, channel: Any, send_id: str, state: str) -> dict[str, Any]:
+        for _ in range(100):
+            found = channel.inspect(client_id="c", send_id=send_id)["echo"]
+            if found is not None and found["state"] == state:
+                return found
+            threading.Event().wait(0.05)
+        return channel.inspect(client_id="c", send_id=send_id)["echo"]
+
+    def test_echo_is_durable_retried_and_alerted(self) -> None:
+        import sqlite3
+
+        from daimon_matrix import mailbox as module
+
+        attempts: list[Any] = []
+        down = True
+
+        def flaky(record: Any) -> None:
+            attempts.append(record)
+            if down:
+                raise ConnectionError("gateway down")
+
+        alice = self.channels["alice@host-a"]
+        alice.echo = flaky
+        send_id = str(uuid.uuid4())
+        alice.send(
+            client_id="c", send_id=send_id, thread_id=str(uuid.uuid4()), text="eco"
+        )
+        self.assertEqual(
+            self.wait_echo(alice, send_id, "pending")["error"], "ConnectionError"
+        )
+        store = alice.mailbox._store
+        with store.transaction() as db:
+            db.execute("UPDATE echo SET next_ms=0 WHERE send_id=?", (send_id,))
+        down = False
+        # The host's retry loop (or a restart) takes the persisted job again;
+        # the record is the original one, so the publication is the same.
+        self.assertEqual(alice.retry_echoes(), 1)
+        self.assertEqual(self.wait_echo(alice, send_id, "published")["error"], None)
+        self.assertEqual(attempts[0], attempts[-1])
+        self.assertEqual(attempts[-1]["text"], "eco")
+        now = module._now_ms()
+        self.assertEqual(alice.mailbox.echo_health(now_ms=now)["state"], "healthy")
+
+        # Past its deadline an unconfirmed echo is recorded as failed and the
+        # monitor reports it; the send itself is never repeated.
+        down = True
+        late = str(uuid.uuid4())
+        alice.send(client_id="c", send_id=late, thread_id=str(uuid.uuid4()), text="x")
+        self.wait_echo(alice, late, "pending")
+        with store.transaction() as db:
+            db.execute(
+                "UPDATE echo SET next_ms=0, not_after_ms=1 WHERE send_id=?", (late,)
+            )
+        alice.retry_echoes()
+        self.assertEqual(
+            self.wait_echo(alice, late, "failed"),
+            {"state": "failed", "error": "echo_deadline_expired"},
+        )
+        self.assertEqual(
+            alice.mailbox.echo_health(now_ms=module._now_ms()),
+            {"schema": "dm.monitor.mailbox-echo/v1", "state": "mailbox_echo_failed"},
+        )
+        stale = alice.mailbox.echo_health(
+            now_ms=module._now_ms() + 2 * 86_400_000, stale_after_ms=1
+        )
+        self.assertEqual(stale["state"], "healthy")
+        del sqlite3
+
+    def test_echo_left_pending_by_an_earlier_release_is_reported(self) -> None:
+        import sqlite3
+
+        path = Path(self.tmp.name) / "old.sqlite"
+        db = sqlite3.connect(path)
+        db.executescript(
+            "CREATE TABLE echo (send_id TEXT PRIMARY KEY, state TEXT NOT NULL"
+            " CHECK (state IN ('pending', 'published', 'failed')), error TEXT);"
+            "INSERT INTO echo VALUES ('s1', 'pending', NULL);"
+            "INSERT INTO echo VALUES ('s2', 'published', NULL);"
+        )
+        db.commit()
+        db.close()
+        alice = self.channels["alice@host-a"]
+        migrated = Mailbox(
+            path,
+            address="alice@host-a",
+            signer=alice.signer,
+            directory=alice.mailbox.directory,
+        )
+        self.addCleanup(migrated.close)
+        self.assertEqual(
+            migrated.echo_of("s1"),
+            {"state": "failed", "error": "echo_record_unavailable"},
+        )
+        self.assertEqual(migrated.echo_of("s2"), {"state": "published", "error": None})
 
 
 CAROL = "dm:being:v1:" + b64url(b"c" * 32)

@@ -17,10 +17,12 @@ answer is visible as such instead of being silently ambiguous.
 
 The lane is not a bypass of anything. Events are ordinary signed ledger events,
 sealed per recipient with the existing root-bound delivery profile, and every
-recipient authors its own receipt. Internal conversation is private by default;
-an explicit owner-signed visibility disclosure may select its Telegram mirror.
-Scope and state convergence remain private in either mode. The path inventory
-and disclosure contract live in `docs/mandatory-telegram-visibility.md`.
+recipient authors its own receipt. Internal conversation is private by default.
+An explicit owner-signed disclosure could select the Telegram mirror; that copy
+is historical since 2026-12-02, when human visibility moved to the paired
+human's general conversation only. Scope and state convergence remain private
+in either mode. The historical path inventory and disclosure contract live in
+`docs/mandatory-telegram-visibility.md`.
 """
 
 from __future__ import annotations

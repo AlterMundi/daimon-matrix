@@ -94,6 +94,13 @@ def _method_params(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
             "message_id": args.message_id,
             "text": args.text,
         }
+    if command == ("messaging", "route"):
+        return "messaging.reply", {
+            "schema": "dm.mailbox.route-request/v1",
+            "channel_id": args.channel_id,
+            "message_id": args.message_id,
+            "to": args.to,
+        }
     if command == ("messaging", "delivery"):
         return "messaging.delivery", {
             "channel_id": args.channel_id,
@@ -458,6 +465,18 @@ def parser() -> argparse.ArgumentParser:
         if name == "reply":
             command_parser.add_argument("--received-channel-id", required=True)
             command_parser.add_argument("--message-id", required=True)
+
+    route = messaging_commands.add_parser(
+        "route",
+        help="carry a received tribe message to another body of this being",
+    )
+    route.add_argument("--channel-id", required=True)
+    route.add_argument("--message-id", required=True)
+    route.add_argument(
+        "--to",
+        required=True,
+        help="own other mailbox (being@host) or sibling embodiment id on this host",
+    )
 
     daemon = families.add_parser("daemon", help="hosted daemon operations")
     daemon_commands = daemon.add_subparsers(dest="command", required=True)

@@ -1,7 +1,14 @@
 # Embodiment labels
 
-Status: normative for presentation and routing. Labels are never identity or
-authority.
+Status: normative for presentation. Labels are never identity or authority.
+
+**2026-12-06 (Nicolás):** harness is never part of an address or a routing key.
+A being is addressed per host as `being@host`, its integrating conversation on
+that host; bodies of one being reach each other through encargos between
+topics ([membership v2 §6.1](../specs/tribe-membership.md)). The uses below
+that resolve a label to one body for routing (`we.converse` addressees, Tribu
+mentions) are removal candidates for the `/we` unification; labels stay for
+presentation and authorship.
 
 A daimon is embodied in as many harnesses and hosts as exist. One label names one
 body:
