@@ -1279,6 +1279,10 @@ class LaneDirectory:
     def author_key(self, being_ref: str, embodiment_id: str) -> bytes | None:
         return self._active_keys(being_ref).get(embodiment_id)
 
+    def active_bodies(self, being_ref: str) -> list[str]:
+        """Active embodiment ids of a being's authority this host trusts."""
+        return sorted(self._active_keys(being_ref))
+
     def is_member(self, being_ref: str, tribe_ref: str | None = None) -> bool:
         if self.membership is not None:
             return bool(

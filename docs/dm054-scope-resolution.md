@@ -6,8 +6,20 @@ Status: implemented carrier-independent contract. “Matrix” means
 DM-054 turns `/me`, `/we` and `/tribe` into exact runtime documents. It does
 not treat DNS, a route profile, the Tribe directory, an Incus instance name or
 a display alias as identity. The only same-being roster is the root-bound
-`being-manifest/v2`; the only tribe roster is a closed
-`dm.tribe-snapshot/v1` accepted by an injected history verifier.
+`being-manifest/v2`. The tribe roster is, on a host whose tribe application is
+`dm.messaging.application/v4`, the steward-signed membership registry
+([tribe membership v2](../specs/tribe-membership.md) §4) and nothing else; on
+other hosts it is a closed `dm.tribe-snapshot/v1` accepted by an injected
+history verifier (see [Tribe membership](#tribe-membership)).
+
+Every scope the foundation names is listed once, with its implementation
+state, in `daimon_core.scopes.FOUNDATION_SCOPES`. The CLI `--scope` choices and
+the MCP `scope_resolve` enum are generated from it. A foundation scope this
+implementation does not serve for the requested view (`/near`, `/realm`,
+`/human`, `/everyone`, `/source`, `/species` and the device scopes today)
+is answered `unsupported_scope` (target plan) or `unsupported_discovery_scope`
+(discovery); it is never resolved to another scope. A name outside the
+foundation is `unknown_scope`.
 
 ## Local viewpoint and topology
 
@@ -298,7 +310,25 @@ peer-call function; loopback tests exercise the signing, deadline and replay
 protocol. Tribe Bridge, direct AnyVPN, a hub, or a future Buzz/Telegram gateway
 may carry those bytes later without becoming scope authority.
 
+## Tribe membership
+
+On a v4 host `scope.tribe` returns `dm.tribe.membership-resolution/v1`: the
+tribe's pinned policy (`steward_kid`, `co_signer_being_ref`) and one row per
+being holding an adopted `dm.tribe.admission/v1` with no adopted removal
+(`principal_id`, `membership_ref` = the `admission_id`, the pinned
+`authority_manifest_hash`, `home` and `admitted_at_ms`). The requesting being
+must itself be a member (`tribe_membership_not_active` otherwise). Membership
+grants no resource: the document says `resources:"not-granted-by-membership"`;
+shared resources keep their own DM-082 cards and grants. `scope.resolve` for
+`/tribe` expands each member to the active bodies of the authority this host
+trusts for it; a member whose authority has not been adopted yet is a retryable
+`tribe_member_authority_required`, never a shorter roster. The legacy group
+application and its relationship snapshot are not read on these hosts.
+
 ## Tribe snapshots
+
+These apply to hosts without the v4 membership registry, and to reading
+history.
 
 A tribe declaration contains founder principal, creation time, random nonce
 and policy reference; its `tribe_ref` is domain-separated content addressing.

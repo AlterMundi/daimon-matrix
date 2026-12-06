@@ -30,6 +30,8 @@ from mcp.server.stdio import stdio_server
 from mcp.shared.exceptions import MCPError
 from mcp.shared.message import SessionMessage
 
+from daimon_core.scopes import SCOPE_NAMES
+
 from .canonical import canonical_bytes
 from .client import (
     ClientConfig,
@@ -300,7 +302,7 @@ TOOL_CONTRACTS: Final[dict[str, tuple[str, dict[str, Any], bool]]] = {
         _object_schema(
             {
                 "request_id": _UUID,
-                "scope": {"enum": ["/me", "/we", "/tribe", "/all", "/here"]},
+                "scope": {"enum": list(SCOPE_NAMES)},
                 "view": {"enum": ["discovery"]},
                 "tribe_ref": _NULLABLE_TEXT,
             },
