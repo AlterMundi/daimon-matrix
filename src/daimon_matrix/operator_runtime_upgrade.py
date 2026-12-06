@@ -691,7 +691,8 @@ def profile_renewal_window_ms(descriptor: dict[str, Any]) -> int:
 
 def profile_renewal_due(descriptor: dict[str, Any], now_ms: int) -> bool:
     """Expired rows and rows inside their renewal window are renewable."""
-    return descriptor["not_after_ms"] - now_ms <= profile_renewal_window_ms(descriptor)
+    remaining: int = descriptor["not_after_ms"] - now_ms
+    return remaining <= profile_renewal_window_ms(descriptor)
 
 
 def _renewed_profile_expiry(
