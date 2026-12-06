@@ -49,6 +49,15 @@ ENVELOPE_SCHEMA = "dm.mailbox.envelope/v1"
 ENVELOPE_SCHEMA_V2 = "dm.mailbox.envelope/v2"
 # A tribe message the integrator forwards inside its own being (/we).
 ROUTED_SCHEMA = "dm.mailbox.routed/v1"
+# A request to carry one received message inside the being (route_within_being),
+# served under the messaging reply grant.
+ROUTE_REQUEST_SCHEMA = "dm.mailbox.route-request/v1"
+# Closed health of the durable echo jobs, read by the operator's alert monitor.
+ECHO_HEALTH_SCHEMA = "dm.monitor.mailbox-echo/v1"
+# How long one echo keeps its publication identity; retries reuse it, so a
+# repeated attempt is the same publication, never a second one.
+ECHO_LIFETIME_MS = 600_000
+ECHO_RETRY_MAX_MS = 60_000
 RECEIPT_SCHEMA = "dm.mailbox.receipt/v1"
 BINDING_SCHEMA = "dm.mailbox.address-binding/v1"
 ADDRESS = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,252}$")
@@ -413,6 +422,32 @@ class Mailbox:
             with self._store.transaction() as db:
                 db.execute("ALTER TABLE mail ADD COLUMN received_ms INTEGER")
                 db.execute("ALTER TABLE mail ADD COLUMN taken_ms INTEGER")
+        echo_columns = {row[1] for row in self._store.read("PRAGMA table_info(echo)")}
+        if "record" not in echo_columns:
+            # The echo becomes a durable job: its record, deadline and retry
+            # schedule survive a restart. An echo left pending by an earlier
+            # release has no record to retry; it is recorded as failed (it was
+            # never confirmed) so the alert shows it instead of a silent gap.
+            now = _now_ms()
+            with self._store.transaction() as db:
+                for column in (
+                    "record BLOB",
+                    "created_ms INTEGER",
+                    "updated_ms INTEGER",
+                    "not_after_ms INTEGER",
+                    "next_ms INTEGER",
+                    "attempts INTEGER NOT NULL DEFAULT 0",
+                ):
+                    db.execute("ALTER TABLE echo ADD COLUMN " + column)
+                db.execute(
+                    "UPDATE echo SET created_ms=?, updated_ms=?"
+                    " WHERE created_ms IS NULL",
+                    (now, now),
+                )
+                db.execute(
+                    "UPDATE echo SET state='failed', error='echo_record_unavailable'"
+                    " WHERE state='pending'"
+                )
         if sequence_floor:
             # Continue the numbering of the inbox this mailbox replaces, so a
             # reader's existing cursor stays monotonic across the cutover.
@@ -649,13 +684,105 @@ class Mailbox:
         return inserted == 1
 
     def echo_state(self, send_id: str, state: str, error: str | None = None) -> None:
+        now = _now_ms()
         with self._store.transaction() as db:
             db.execute(
-                "INSERT INTO echo (send_id, state, error) VALUES (?, ?, ?)"
+                "INSERT INTO echo (send_id, state, error, created_ms, updated_ms)"
+                " VALUES (?, ?, ?, ?, ?)"
                 " ON CONFLICT(send_id) DO UPDATE SET state=excluded.state,"
-                " error=excluded.error",
-                (send_id, state, error),
+                " error=excluded.error, updated_ms=excluded.updated_ms",
+                (send_id, state, error, now, now),
             )
+
+    def echo_enqueue(
+        self, send_id: str, record: Mapping[str, Any], *, now_ms: int, not_after_ms: int
+    ) -> bool:
+        """Persist one echo job; False when this send already has one."""
+        with self._store.transaction() as db:
+            return (
+                db.execute(
+                    "INSERT OR IGNORE INTO echo (send_id, state, error, record,"
+                    " created_ms, updated_ms, not_after_ms, next_ms, attempts)"
+                    " VALUES (?, 'pending', NULL, ?, ?, ?, ?, ?, 0)",
+                    (
+                        send_id,
+                        canonical_bytes(dict(record)),
+                        now_ms,
+                        now_ms,
+                        not_after_ms,
+                        now_ms,
+                    ),
+                ).rowcount
+                == 1
+            )
+
+    def echo_job(self, send_id: str) -> dict[str, Any] | None:
+        rows = self._store.read(
+            "SELECT state, record, not_after_ms, attempts FROM echo WHERE send_id=?",
+            (send_id,),
+        )
+        if not rows or rows[0][1] is None:
+            return None
+        state, record, not_after, attempts = rows[0]
+        return {
+            "state": state,
+            "record": json.loads(record),
+            "not_after_ms": not_after,
+            "attempts": attempts,
+        }
+
+    def echo_attempted(
+        self, send_id: str, *, error: str | None, now_ms: int, next_ms: int | None
+    ) -> None:
+        """Record one attempt: published, retried at `next_ms`, or failed."""
+        state = "published" if error is None else "pending" if next_ms else "failed"
+        with self._store.transaction() as db:
+            db.execute(
+                "UPDATE echo SET state=?, error=?, updated_ms=?, next_ms=?,"
+                " attempts=attempts+1 WHERE send_id=? AND state='pending'",
+                (state, error, now_ms, next_ms, send_id),
+            )
+
+    def echo_due(self, *, now_ms: int, limit: int = 16) -> list[str]:
+        return [
+            row[0]
+            for row in self._store.read(
+                "SELECT send_id FROM echo WHERE state='pending' AND record IS NOT NULL"
+                " AND next_ms <= ? ORDER BY next_ms LIMIT ?",
+                (now_ms, limit),
+            )
+        ]
+
+    def echo_health(
+        self,
+        *,
+        now_ms: int,
+        stale_after_ms: int = 900_000,
+        failed_within_ms: int = 86_400_000,
+    ) -> dict[str, str]:
+        """Closed health of the echo jobs, for the operator's alert monitor.
+
+        `mailbox_echo_failed`: an echo reached its deadline (or was left by an
+        earlier release) without confirmation in the last day.
+        `mailbox_echo_stale`: an echo is still unconfirmed after
+        `stale_after_ms`. Neither state replays the send itself.
+        """
+        failed = self._store.read(
+            "SELECT count(*) FROM echo WHERE state='failed' AND updated_ms >= ?",
+            (now_ms - failed_within_ms,),
+        )[0][0]
+        stale = self._store.read(
+            "SELECT count(*) FROM echo WHERE state='pending' AND created_ms < ?",
+            (now_ms - stale_after_ms,),
+        )[0][0]
+        state = (
+            "mailbox_echo_failed"
+            if failed
+            else "mailbox_echo_stale"
+            if stale
+            else "healthy"
+        )
+        return {"schema": ECHO_HEALTH_SCHEMA, "state": state}
 
     def echo_of(self, send_id: str) -> dict[str, Any] | None:
         rows = self._store.read(
@@ -1279,6 +1406,20 @@ class LaneDirectory:
     def author_key(self, being_ref: str, embodiment_id: str) -> bytes | None:
         return self._active_keys(being_ref).get(embodiment_id)
 
+    def addresses_of(self, being_ref: str) -> list[str]:
+        """Addresses this being signed for itself, served by an active body.
+
+        A being has one address per host (`being@host`): it names that being's
+        integrating conversation on that host, whatever harness serves it. The
+        signed binding, not host configuration, says which addresses are the
+        being's own.
+        """
+        return sorted(
+            address
+            for address, found in list(self._bindings.items())
+            if found["being_ref"] == being_ref and self.mailbox_key(address) is not None
+        )
+
     def active_bodies(self, being_ref: str) -> list[str]:
         """Active embodiment ids of a being's authority this host trusts."""
         return sorted(self._active_keys(being_ref))
@@ -1396,33 +1537,92 @@ class MailboxChannel:
         }
         self.signer = signer
         self.recipients = recipients
+        # Accepted for existing applications only: sibling mailboxes come from
+        # the being's own signed address bindings (`siblings()`), not from it.
         self.we = tuple(we)
         # The replaced reader-gated channel, during migration: its admitted
         # inbox is imported here and peers without a mailbox are sent to it.
         self.legacy = legacy
         self.legacy_targets = legacy_targets or (lambda destination: [])
-        # Visibility for humans (the Tribu echo) never gates delivery: it runs
-        # after the send, and its outcome is recorded where status shows it.
+        # The mandatory echo to the paired human's general conversation runs
+        # after the send (Nicolás, 2026-12-06) and never gates delivery. It is a
+        # durable job in the mailbox store: retried after a failure or restart
+        # until its deadline, then recorded as failed for the alert monitor.
         self.echo = echo
+        self._echoing: set[str] = set()
+        self._echo_lock = threading.Lock()
         self._policy = hashlib.sha256(canonical_bytes(dict(policy))).hexdigest()
+
+    def siblings(self) -> tuple[str, ...]:
+        """This being's other mailboxes, from its own signed address bindings."""
+        finder = getattr(self.mailbox.directory, "addresses_of", None)
+        if finder is None:
+            return tuple(self.we)
+        return tuple(
+            address
+            for address in finder(self.author["being_ref"])
+            if address != self.mailbox.address
+        )
 
     def _publish_echo(self, send_id: str, record: Mapping[str, Any]) -> None:
         if self.echo is None or self.mailbox.echo_of(send_id) is not None:
             return
-        self.mailbox.echo_state(send_id, "pending")
-
-        def run() -> None:
-            try:
-                assert self.echo is not None
-                self.echo(record)
-            except Exception as error:
-                self.mailbox.echo_state(send_id, "failed", type(error).__name__)
-                return
-            self.mailbox.echo_state(send_id, "published")
-
+        now = _now_ms()
+        if not self.mailbox.echo_enqueue(
+            send_id, record, now_ms=now, not_after_ms=now + ECHO_LIFETIME_MS
+        ):
+            return
         threading.Thread(
-            target=run, name="daimon-matrix-mailbox-echo", daemon=True
+            target=self._attempt_echo,
+            args=(send_id,),
+            name="daimon-matrix-mailbox-echo",
+            daemon=True,
         ).start()
+
+    def _attempt_echo(self, send_id: str) -> None:
+        """One attempt of a persisted echo job; never two at once for one send."""
+        with self._echo_lock:
+            if send_id in self._echoing:
+                return
+            self._echoing.add(send_id)
+        try:
+            job = self.mailbox.echo_job(send_id)
+            if job is None or job["state"] != "pending" or self.echo is None:
+                return
+            now = _now_ms()
+            if now >= job["not_after_ms"]:
+                self.mailbox.echo_attempted(
+                    send_id, error="echo_deadline_expired", now_ms=now, next_ms=None
+                )
+                return
+            try:
+                if getattr(self.echo, "accepts_deadline", False):
+                    self.echo(job["record"], not_after_ms=job["not_after_ms"])  # type: ignore[call-arg]
+                else:
+                    self.echo(job["record"])
+            except Exception as error:
+                delay = min(ECHO_RETRY_MAX_MS, 5_000 * 2 ** min(job["attempts"], 4))
+                retry = now + delay
+                self.mailbox.echo_attempted(
+                    send_id,
+                    error=type(error).__name__,
+                    now_ms=now,
+                    next_ms=retry if retry < job["not_after_ms"] else None,
+                )
+                return
+            self.mailbox.echo_attempted(send_id, error=None, now_ms=now, next_ms=None)
+        finally:
+            with self._echo_lock:
+                self._echoing.discard(send_id)
+
+    def retry_echoes(self, *, limit: int = 16) -> int:
+        """Attempt every due echo job (after a failure or a restart)."""
+        if self.echo is None:
+            return 0
+        due = self.mailbox.echo_due(now_ms=_now_ms(), limit=limit)
+        for send_id in due:
+            self._attempt_echo(send_id)
+        return len(due)
 
     def _policy_hash(self, now: int | None = None) -> str:
         return self._policy
@@ -1464,7 +1664,7 @@ class MailboxChannel:
         if envelope["scope"] == "we":
             raise MailboxError("route_not_tribe_message")
         own = self.author["being_ref"]
-        if to in self.we:
+        if to in self.siblings():
             if payload is None:
                 raise MailboxError("route_payload_pruned")
             routed = canonical_bytes(
@@ -1707,7 +1907,7 @@ class MailboxChannel:
             attachments=attachments,
         )
         in_reply_to = None if response_to is None else response_to[1]
-        targets = list(self.we) if we else self.recipients(destination)
+        targets = list(self.siblings()) if we else self.recipients(destination)
         addresses = sorted(set(targets) - {self.mailbox.address})
         legacy_beings = (
             [] if we or self.legacy is None else self.legacy_targets(destination)
@@ -1967,7 +2167,7 @@ def journal_echo(
 
     transport = ConversationJournalTransport(Path(socket_path))
 
-    def echo(record: Mapping[str, Any]) -> None:
+    def echo(record: Mapping[str, Any], *, not_after_ms: int | None = None) -> None:
         scope = record.get("scope")
         heading = (
             "Mensaje a la tribu"
@@ -1981,7 +2181,12 @@ def journal_echo(
             text[i : i + ECHO_PART_CHARS] for i in range(0, len(text), ECHO_PART_CHARS)
         ]
         binding = hashlib.sha256(canonical_bytes(dict(record))).hexdigest()
-        not_after = time.time_ns() // 1_000_000 + lifetime_ms
+        # A persisted deadline keeps every retry the same publication.
+        not_after = (
+            not_after_ms
+            if not_after_ms is not None
+            else time.time_ns() // 1_000_000 + lifetime_ms
+        )
         confirmations: list[dict[str, str]] = []
         for index, part in enumerate(parts[:32]):
             request: dict[str, Any] = {
@@ -2011,6 +2216,7 @@ def journal_echo(
             )
         transport.confirm_publications(confirmations)
 
+    echo.accepts_deadline = True  # type: ignore[attr-defined]
     return echo
 
 
@@ -2026,6 +2232,7 @@ class MailboxHost:
     directory: LaneDirectory | None = None
     peers: tuple[str, ...] = ()
     authorities: tuple[Mapping[str, Any], ...] = ()
+    echo_retry: Callable[[], Any] | None = None
 
     def peer_endpoints(self) -> list[str]:
         """Configured peers plus the intake hints of every admitted member."""
@@ -2073,6 +2280,9 @@ class MailboxHost:
                     with contextlib.suppress(Exception):
                         self.mailbox.prune_taken(retention_ms=TAKEN_RETENTION_MS)
                 rounds += 1
+                if self.echo_retry is not None:
+                    with contextlib.suppress(Exception):
+                        self.echo_retry()
                 try:
                     self.outbox.deliver_due()
                 except Exception:
@@ -2251,7 +2461,6 @@ def compose_mailbox(
         signer=signer,
         recipients=recipients,
         policy={"address": address, "tribe_ref": tribe_ref, "homes": homes},
-        we=tuple(config.get("we", ())),
         legacy=legacy,
         legacy_targets=legacy_targets,
         tribe_ref=tribe_ref,
@@ -2278,6 +2487,7 @@ def compose_mailbox(
         directory=directory,
         peers=tuple(peers),
         authorities=() if published is None else (published,),
+        echo_retry=None if channel.echo is None else channel.retry_echoes,
     ), channel
 
 

@@ -210,6 +210,59 @@ other being.
 Direct messages between members keep their being or body destinations; a
 reply keeps its parent's audience (#601).
 
+### 6.1 Addresses, the integrating conversation and routing inside the being
+
+Decided by Nicolás on 2026-12-06 (originals 6884cbe3, e5c40425 and 8eb6417b,
+relayed through the Refactor conversation):
+
+- **One address per being per host.** `being@host` names that being's
+  integrating conversation on that host, whatever harness serves it:
+  `sample@host-a` is the integrating conversation of the being `sample` on
+  `host-a`, and on `host-b` another body answers as `sample@host-b`. The integrating conversation is
+  the condensation of the sense of who the being is on that host at that moment
+  ("como condensación de sentido de quién sos en cada host en cada momento"):
+  not a harness, a process or a mailbox endpoint.
+- The address binding (`dm.mailbox.address-binding/v1`) is signed by whichever
+  active body of the being currently serves that integrating conversation; when
+  another body takes it over, it signs a new binding for the same address. The
+  address does not change and names no harness.
+- **Harness is never part of an address or a routing key.** Bodies of one being
+  communicate through *encargos*, attributed handoffs between organized topics,
+  not between harnesses. Another body sends an encargo to the host's
+  integrating conversation, which routes it to the right topic; the result
+  returns with its authorship.
+- A being's sibling mailboxes are the addresses it signed for itself (its own
+  signed bindings, as published at `/dm-mailbox/v1/bindings`). Host
+  configuration does not add a sibling; the former `mailbox.we` list is still
+  accepted in existing applications and ignored.
+- `route_within_being` is reachable through the messaging reply grant: daemon
+  `messaging.reply` with `schema: "dm.mailbox.route-request/v1"`
+  (`channel_id`, `message_id`, `to`), the MCP tool `messaging_route` and
+  `daimon messaging route`. Repeating it is idempotent.
+
+Paths that still address or route by harness or body are removal candidates,
+to be resolved with the `/we` unification after the membership v2 rollout
+(none is removed by this text): the local-handoff target of
+`route_within_being` (an embodiment id), the `body` destination of a direct
+send, `we.converse` addressees resolved from `<being>.<harness>@<host>`
+labels (`service` label resolution), and Tribu human mentions that select a
+body by label (`human_tribu`).
+
+### 6.2 Mandatory echo
+
+The echo to the paired human's general conversation is the visible record of
+speech that has already left: it runs **after** the send and never gates it
+(Nicolás, 2026-12-06, original 6884cbe3). It is a durable job in the mailbox
+store: the record and a publication deadline are persisted with the send, an
+attempt that fails is retried (also after a restart) with the same publication
+identity until that deadline, and then it is recorded `failed`
+(`echo_deadline_expired`). The send is never repeated. An echo left pending by
+an earlier release has no record to retry and is recorded `failed`
+(`echo_record_unavailable`). `Mailbox.echo_health` gives the closed
+`dm.monitor.mailbox-echo/v1` state (`healthy`, `mailbox_echo_failed` within
+the last day, `mailbox_echo_stale` after 15 minutes unconfirmed) for the
+operator's alert monitor.
+
 ## 7. Continuity: rebuild without the old format
 
 Every host's tribe application is rebuilt once as `dm.messaging.application/v4`
@@ -246,6 +299,10 @@ Rollout order, receipts and rollback:
 [membership v2 rollout](../docs/runbooks/membership-v2-rollout.md).
 
 ## 8. Open questions (not decided here)
+
+- Humans as membership records: not for now (Nicolás, 2026-12-06, original
+  6884cbe3); the human half of `/tribe` stays pairing plus stewardship, pending
+  his question about what records would add.
 
 - Who signs a member's own voluntary leave: today it is recorded as the
   steward's removal.

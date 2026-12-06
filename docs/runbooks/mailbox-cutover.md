@@ -18,6 +18,11 @@ through the membership group channel `tribe`. **2026-12-05:** Emma now also has
 a mailbox home serving its binding, so no current member is known to depend on
 the group channel alone.
 
+**2026-12-06 (Nicolás):** one address per being per host. `being@host` names
+that being's integrating conversation on that host, harness-independent; the
+body that serves it signs the binding, and a sibling mailbox is only an address
+the being signed for itself ([membership v2 §6.1](../../specs/tribe-membership.md)).
+
 **2026-12-03:** superseded by the v4 rebuild
 (`operator_messaging.rebuild_tribe_application`, [membership v2](../../specs/tribe-membership.md)):
 once the rebuild release is installed a v3 application with a mailbox block is
@@ -95,4 +100,8 @@ them, never resent.
 
 daimon-alerts `attention_heartbeat` (Gateway attention stopped or stale) and
 `mailbox_backlog` (delivered, not taken within five minutes), added with the
-monitor's `--extend-to` operation.
+monitor's `--extend-to` operation. The mailbox store also carries the durable
+echo jobs: an echo `failed` in the last day or `pending` for more than 15
+minutes is the closed state `dm.monitor.mailbox-echo/v1`
+(`Mailbox.echo_health`); the monitor reads it from the same read-only store.
+Never resend a message because its echo failed.

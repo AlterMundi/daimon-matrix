@@ -1381,7 +1381,7 @@ class AgentChatTests(unittest.TestCase):
             plugin.subprocess, "run", side_effect=AssertionError("no calls")
         ):
             plugin.register(ctx)
-        self.assertEqual(ctx.register_tool.call_count, 5)
+        self.assertEqual(ctx.register_tool.call_count, 6)
         ctx.register_hook.assert_not_called()
         names = {c.kwargs["name"] for c in ctx.register_tool.call_args_list}
         self.assertEqual(
@@ -1391,9 +1391,35 @@ class AgentChatTests(unittest.TestCase):
                 "messaging_inbox",
                 "messaging_send",
                 "messaging_reply",
+                "messaging_route",
                 "messaging_delivery",
             },
         )
+
+    def test_route_tool_is_a_reply_grant_request_with_a_derived_operation(self):
+        from daimon_matrix.agent_chat import checked_arguments
+        from daimon_matrix.mcp_server import _messaging_tool_params
+
+        message_id = "61200000-0000-4000-8000-000000000001"
+        arguments = {
+            "channel_id": "tribe",
+            "message_id": message_id,
+            "to": "sample@host-b",
+        }
+        binding = {"incoming_channels": ["tribe"], "outgoing_channels": ["tribe"]}
+        checked = checked_arguments(binding, "messaging_route", arguments)
+        self.assertEqual(
+            checked["operation_id"],
+            str(uuid.uuid5(uuid.UUID(message_id), "route:sample@host-b")),
+        )
+        method, params, operation = _messaging_tool_params("messaging_route", checked)
+        self.assertEqual(method, "messaging.reply")
+        self.assertEqual(params, {**arguments, "schema": "dm.mailbox.route-request/v1"})
+        self.assertEqual(operation, checked["operation_id"])
+        with self.assertRaises(ValueError):
+            checked_arguments(
+                binding, "messaging_route", {**arguments, "operation_id": "other"}
+            )
 
     def test_plugin_only_explicit_tool_call_uses_stdin_not_shell(self):
         self.setup_binding()

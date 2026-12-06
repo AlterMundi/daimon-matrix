@@ -721,6 +721,30 @@ class DeliveryToBeingTests(World):
             integrator.route_within_being(message_id, to=self.member.bodies[0])
         self.assertEqual(refused.exception.code, "route_target_unknown")
 
+    def test_siblings_come_from_signed_bindings_not_host_configuration(
+        self,
+    ) -> None:
+        self.build(
+            [
+                self.admit(self.founder, "founder@host-a"),
+                self.admit(self.member, "bob@host-b"),
+            ],
+            [self.policy],
+        )
+        integrator = self.channels["founder@host-a"]
+        # An address only named in host configuration is not a sibling.
+        integrator.we = ("founder@host-z",)
+        self.assertEqual(integrator.siblings(), ("founder@host-b",))
+        self.send(self.channels["bob@host-b"], "para el ser")
+        [row] = integrator.page(after=0, limit=10)
+        with self.assertRaises(MailboxError) as refused:
+            integrator.route_within_being(
+                row["message"]["event_id"], to="founder@host-z"
+            )
+        self.assertEqual(refused.exception.code, "route_target_unknown")
+        # Another being's signed address is never a sibling either.
+        self.assertNotIn("bob@host-b", integrator.siblings())
+
     def test_forged_route_and_foreign_we_are_refused(self) -> None:
         self.build(
             [

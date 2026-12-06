@@ -55,8 +55,10 @@ revocation. A received message does not authorize a response: reading and
 replying are separate actions governed by the human's established request.
 
 Use the receiving harness's native `messaging_inbox`, `messaging_send`,
-`messaging_reply` and `messaging_delivery`; Hermes can also expose
-`messaging_channels`. For an identified CLI diagnosis or recovery, use the
+`messaging_reply`, `messaging_route` and `messaging_delivery`; Hermes can also
+expose `messaging_channels`. `messaging_route` carries a received tribe message
+unchanged to another body of this same being (its own other `being@host`
+mailbox) only when the human asks; it is never a new send. For an identified CLI diagnosis or recovery, use the
 installed helper listed in the current body's harness-local `connection.json`.
 Its `command` is an argv array: run it without a shell, appending `channels` or
 `call messaging_inbox` (or another operation). Pass the JSON arguments on stdin,

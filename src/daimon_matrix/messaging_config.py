@@ -594,7 +594,8 @@ _MAILBOX["properties"]["echo"] = {
     "required": ["socket", "surface_ref", "audience"],
     "additionalProperties": False,
 }
-# Optional: this being's mailboxes on its other hosts, for /we messages.
+# Accepted for existing applications and ignored: a being's other mailboxes
+# come from its own signed address bindings (specs/tribe-membership.md §6.1).
 _MAILBOX["properties"]["we"] = {
     "type": "array",
     "minItems": 0,

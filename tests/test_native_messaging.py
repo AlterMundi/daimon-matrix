@@ -822,6 +822,7 @@ class NativeMessagingMcpTests(unittest.TestCase):
                                             "inbox",
                                             "send",
                                             "reply",
+                                            "route",
                                             "delivery",
                                         )
                                     },
@@ -1026,6 +1027,7 @@ class NativeMessagingMcpTests(unittest.TestCase):
                 "messaging_inbox",
                 "messaging_send",
                 "messaging_reply",
+                "messaging_route",
                 "messaging_delivery",
             }
             tools = asyncio.run(narrow.list_tools(Mock(), None))
@@ -1048,7 +1050,8 @@ class NativeMessagingMcpTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     tool.annotations.open_world_hint,
-                    tool.name in {"messaging_send", "messaging_reply"},
+                    tool.name
+                    in {"messaging_send", "messaging_reply", "messaging_route"},
                 )
                 self.assertFalse(tool.input_schema["additionalProperties"])
             resources = asyncio.run(narrow.list_resources(Mock(), None))

@@ -307,6 +307,14 @@ Clock = Callable[[], int]
 
 
 # Reply refusals that mean the parent's audience could not be preserved exactly.
+_ROUTE_REFUSALS = frozenset(
+    {
+        "route_not_tribe_message",
+        "route_payload_pruned",
+        "route_target_unknown",
+        "unknown_message",
+    }
+)
 _REPLY_AUDIENCE_REFUSALS = frozenset(
     {
         "tribe_reply_audience_unresolved",
@@ -848,7 +856,12 @@ class HostedWeave:
                 # A previous RPC result never grants continuing send authority.
                 # The application journal resumes only the exact admitted pair.
                 try:
-                    if verified["ok"] and method != "messaging.delivery":
+                    if (
+                        verified["ok"]
+                        and method != "messaging.delivery"
+                        and request["params"].get("schema")
+                        != "dm.mailbox.route-request/v1"
+                    ):
                         self._messaging_delivery(
                             {
                                 "channel_id": request["params"]["channel_id"],
@@ -1682,8 +1695,51 @@ class HostedWeave:
         except Exception:
             raise ServiceError("messaging_rejected") from None
 
+    def _messaging_route(self, params: Any, *, client_id: str) -> dict[str, Any]:
+        """Carry one received tribe message to another body of this being.
+
+        Served under the reply grant (`dm.mailbox.route-request/v1`): the
+        integrating conversation forwards the original signed envelope to a
+        sibling mailbox from the being's own signed bindings, or records a local
+        handoff to a sibling body on this host (specs/tribe-membership.md §6).
+        It is never a new tribe send and repeating it is idempotent.
+        """
+        value = _closed(params, {"schema", "channel_id", "message_id", "to"})
+        channel_id = value["channel_id"]
+        if (
+            not isinstance(channel_id, str)
+            or _MESSAGING_CHANNEL_ID.fullmatch(channel_id) is None
+        ):
+            raise ServiceError("invalid_params")
+        message_id = _uuid(value["message_id"])
+        to = _optional_text(value["to"], 320)
+        if to is None:
+            raise ServiceError("invalid_params")
+        from .mailbox import MailboxChannel, MailboxError
+
+        try:
+            context = self._messaging_context()
+            if channel_id not in context.client_channels.get(client_id, frozenset()):
+                raise ValueError
+            delivery = context.deliveries[channel_id]
+            if not isinstance(delivery, MailboxChannel):
+                raise ValueError
+            self._messaging_guard(context, client_id, channel_id)()
+            return delivery.route_within_being(message_id, to=to)
+        except MailboxError as error:
+            if error.code in _ROUTE_REFUSALS:
+                raise ServiceError("messaging_" + error.code) from None
+            raise ServiceError("messaging_rejected") from None
+        except Exception:
+            raise ServiceError("messaging_rejected") from None
+
     def _messaging_reply(self, params: Any, *, client_id: str) -> dict[str, Any]:
         """Application-correlated response, NOT the canonical direct-reply contract."""
+        if (
+            isinstance(params, Mapping)
+            and params.get("schema") == "dm.mailbox.route-request/v1"
+        ):
+            return self._messaging_route(params, client_id=client_id)
         fields = {"channel_id", "send_id", "received_channel_id", "message_id", "text"}
         if isinstance(params, Mapping) and "effect_not_after_ms" in params:
             fields.add("effect_not_after_ms")
