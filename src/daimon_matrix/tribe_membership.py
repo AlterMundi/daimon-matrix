@@ -33,6 +33,8 @@ from .steward_passkey import PasskeyError, StewardKey
 POLICY_SCHEMA = "dm.tribe.admission-policy/v1"
 ADMISSION_SCHEMA = "dm.tribe.admission/v1"
 REMOVAL_SCHEMA = "dm.tribe.removal/v1"
+CREDENTIAL_SCHEMA = "dm.tribe.steward-credential/v1"
+CREDENTIAL_ACTIONS = ("add", "retire")
 ADOPTION_SCHEMA = "dm.tribe.membership-adoption/v1"
 BEING_REF = re.compile(r"^dm:being:v1:[A-Za-z0-9_-]{43}$")
 ADDRESS = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}@[a-z0-9][a-z0-9.-]{0,252}$")
@@ -65,10 +67,20 @@ _FIELDS = {
         "being_ref",
         "issued_at_ms",
     },
+    CREDENTIAL_SCHEMA: {
+        "schema",
+        "tribe_ref",
+        "steward_kid",
+        "action",
+        "credential",
+        "issued_at_ms",
+    },
 }
-# Order in which a publication is adopted: a removal needs its admission and
-# an admission needs its tribe's policy.
-ORDER = (POLICY_SCHEMA, ADMISSION_SCHEMA, REMOVAL_SCHEMA)
+# Order in which a publication is adopted: a removal needs its admission, an
+# admission needs its tribe's policy and a steward credential (§3.2) needs the
+# policy that names its co-signer. adopt_all retries what an earlier record
+# in the same publication unlocks.
+ORDER = (POLICY_SCHEMA, CREDENTIAL_SCHEMA, ADMISSION_SCHEMA, REMOVAL_SCHEMA)
 
 Signer = Callable[[bytes], bytes]
 """Signs a preimage with an Ed25519 key held outside this process's models."""
@@ -222,6 +234,31 @@ def removal_body(
     return body
 
 
+def credential_body(
+    *,
+    tribe_ref: str,
+    steward_kid: str,
+    action: str,
+    credential: Any,
+    issued_at_ms: int,
+) -> dict[str, Any]:
+    """An unsigned steward credential change (§3.2): add or retire one key.
+
+    `steward_kid` is the steward's pinned key id (the policy's); `credential`
+    is the added or retired key as `membership.steward` would carry it.
+    """
+    body = {
+        "schema": CREDENTIAL_SCHEMA,
+        "tribe_ref": tribe_ref,
+        "steward_kid": steward_kid,
+        "action": action,
+        "credential": steward_key(credential).published(),
+        "issued_at_ms": issued_at_ms,
+    }
+    _check_body(body)
+    return body
+
+
 def with_steward(body: Mapping[str, Any], entry: Mapping[str, Any]) -> dict[str, Any]:
     """A record from a body and a steward signature made elsewhere (§3.1)."""
     _check_body(dict(body))
@@ -326,6 +363,14 @@ def _check_body(body: Any) -> None:
     issued = body["issued_at_ms"]
     if not _text(body["tribe_ref"]) or type(issued) is not int or issued < 0:
         raise MembershipError("membership_record_invalid")
+    if schema == CREDENTIAL_SCHEMA:
+        if not _text(body["steward_kid"]) or body["action"] not in CREDENTIAL_ACTIONS:
+            raise MembershipError("membership_record_invalid")
+        if steward_key(body["credential"]).kid == body["steward_kid"] and (
+            body["action"] == "add"
+        ):
+            raise MembershipError("membership_record_invalid")
+        return
     if schema == POLICY_SCHEMA:
         co = body["co_signer_being_ref"]
         if not _text(body["steward_kid"]) or not (
@@ -421,6 +466,12 @@ class MembershipRegistry:
     ) -> None:
         self.steward = steward_key(steward)
         self.kid = self.steward.kid
+        # The steward's credential set (§3.2): the pinned key plus adopted
+        # additions minus adopted retirements. Any active one signs.
+        self._active_keys: dict[str, StewardKey] = {self.kid: self.steward}
+        # Every key ever adopted: records verified at adoption stay valid
+        # after their key is retired (restart re-verification).
+        self._known_keys: dict[str, StewardKey] = {self.kid: self.steward}
         self.author_keys = author_keys or (lambda being: {})
         self.signer = signer
         self.clock = clock or (lambda: 0)
@@ -478,12 +529,12 @@ class MembershipRegistry:
         for record in policies:
             body, signatures = _shape(record)
             steward = signatures.get("steward")
+            key = None if steward is None else self._active_keys.get(steward["kid"])
             if (
                 body["schema"] != POLICY_SCHEMA
                 or body["steward_kid"] != self.kid
-                or steward is None
-                or steward["kid"] != self.kid
-                or not self.steward.verify(POLICY_SCHEMA, body, steward)
+                or key is None
+                or not key.verify(POLICY_SCHEMA, body, steward)
             ):
                 raise MembershipError("membership_admission_unsigned")
             if body["co_signer_being_ref"] is not None:
@@ -497,12 +548,11 @@ class MembershipRegistry:
     ) -> tuple[dict[str, Any], str]:
         body, signatures = _shape(record)
         schema = body["schema"]
+        if schema == CREDENTIAL_SCHEMA:
+            return self._verify_credential(record, body, signatures, at_adoption)
         steward = signatures.get("steward")
-        if (
-            steward is None
-            or steward["kid"] != self.kid
-            or not self.steward.verify(schema, body, steward)
-        ):
+        key = None if steward is None else self._steward_key(steward, at_adoption)
+        if key is None or not key.verify(schema, body, steward):
             raise MembershipError(
                 "membership_removal_not_steward"
                 if schema == REMOVAL_SCHEMA
@@ -529,16 +579,81 @@ class MembershipRegistry:
         elif co is None:
             raise MembershipError("membership_admission_unsigned")
         elif at_adoption:
-            key = dict(self.author_keys(co_being)).get(co["embodiment_id"])
-            if not _verified(key, schema, body, co["signature"]):
+            public = dict(self.author_keys(co_being)).get(co["embodiment_id"])
+            if not _verified(public, schema, body, co["signature"]):
                 raise MembershipError("membership_admission_unsigned")
+        return body, record_digest(record)
+
+    def _steward_key(
+        self, entry: Mapping[str, Any], at_adoption: bool
+    ) -> StewardKey | None:
+        keys = self._active_keys if at_adoption else self._known_keys
+        kid = entry.get("kid")
+        return keys.get(kid) if isinstance(kid, str) else None
+
+    def _verify_credential(
+        self,
+        record: Mapping[str, Any],
+        body: dict[str, Any],
+        signatures: dict[str, Any],
+        at_adoption: bool,
+    ) -> tuple[dict[str, Any], str]:
+        """A steward credential change (§3.2).
+
+        Accepted when signed by an active steward key, or jointly: the added
+        key's own signature (possession) plus the co-signer of the tribe's
+        policy (Nicolás and CompAII together, §3.3).
+        """
+        if body["steward_kid"] != self.kid:
+            raise MembershipError("membership_steward_unknown")
+        target = steward_key(body["credential"])
+        policy = self._policies.get(body["tribe_ref"])
+        if policy is None:
+            raise MembershipError("membership_policy_unknown")
+        steward = signatures.get("steward")
+        co = signatures.get("co_signer")
+        if steward is None:
+            raise MembershipError("membership_steward_unsigned")
+        key = self._steward_key(steward, at_adoption)
+        joint = False
+        if key is None and body["action"] == "add" and steward["kid"] == target.kid:
+            key, joint = target, True
+        if key is None or not key.verify(CREDENTIAL_SCHEMA, body, steward):
+            raise MembershipError("membership_steward_unsigned")
+        co_being = policy["co_signer_being_ref"]
+        if joint and (co_being is None or co is None):
+            raise MembershipError("membership_steward_unsigned")
+        if co is not None:
+            if co_being is None:
+                raise MembershipError("membership_record_invalid")
+            if at_adoption:
+                public = dict(self.author_keys(co_being)).get(co["embodiment_id"])
+                if not _verified(public, CREDENTIAL_SCHEMA, body, co["signature"]):
+                    raise MembershipError("membership_steward_unsigned")
+        if at_adoption:
+            if body["action"] == "add" and target.kid in self._known_keys:
+                raise MembershipError("membership_record_conflict")
+            if body["action"] == "retire":
+                if target.kid not in self._active_keys:
+                    raise MembershipError("membership_steward_unknown")
+                if len(self._active_keys) <= 1:
+                    # The steward always keeps one key that can sign.
+                    raise MembershipError("membership_steward_last_key")
         return body, record_digest(record)
 
     def _remember(
         self, record: Mapping[str, Any], body: dict[str, Any], _: str
     ) -> None:
         schema = body["schema"]
-        if schema == POLICY_SCHEMA:
+        if schema == CREDENTIAL_SCHEMA:
+            target = steward_key(body["credential"])
+            if body["action"] == "add":
+                self._active_keys[target.kid] = target
+                self._known_keys[target.kid] = target
+            else:
+                self._active_keys.pop(target.kid, None)
+            self._raw[self._record_id(body)] = dict(record)
+        elif schema == POLICY_SCHEMA:
             self._policies[body["tribe_ref"]] = body
             self._raw["policy:" + body["tribe_ref"]] = dict(record)
         elif schema == ADMISSION_SCHEMA:
@@ -553,6 +668,9 @@ class MembershipRegistry:
         schema = body["schema"]
         if schema == POLICY_SCHEMA:
             return "policy:" + str(body["tribe_ref"])
+        if schema == CREDENTIAL_SCHEMA:
+            kid = steward_key(body["credential"]).kid
+            return f"credential:{body['action']}:{kid}"
         if schema == ADMISSION_SCHEMA:
             return "admission:" + str(body["admission_id"])
         return "removal:" + str(body["admission_id"])
@@ -645,14 +763,25 @@ class MembershipRegistry:
             except (KeyError, TypeError, ValueError):
                 return len(ORDER)
 
-        for record in sorted(records[:MAX_RECORDS], key=rank):
-            try:
-                receipt = self.adopt(record, source=source)
-            except MembershipError as error:
-                refusals.append(error.code)
-                continue
-            if receipt is not None:
-                receipts.append(receipt)
+        pending = sorted(records[:MAX_RECORDS], key=rank)
+        while pending:
+            # A record signed by a credential added in the same publication
+            # verifies on the next pass; stop when a pass adopts nothing.
+            retry: list[Any] = []
+            codes: list[str] = []
+            for record in pending:
+                try:
+                    receipt = self.adopt(record, source=source)
+                except MembershipError as error:
+                    retry.append(record)
+                    codes.append(error.code)
+                    continue
+                if receipt is not None:
+                    receipts.append(receipt)
+            if len(retry) == len(pending) or not retry:
+                refusals.extend(codes)
+                break
+            pending = retry
         return receipts, refusals
 
     # -- reading ------------------------------------------------------
@@ -713,6 +842,15 @@ class MembershipRegistry:
                 for b in self._active()
                 if isinstance(b["endpoint"], str)
             }
+
+    def steward_keys(self) -> list[StewardKey]:
+        """The steward's active keys (pinned first, then additions by kid)."""
+        with self._lock:
+            rest = sorted(k for k in self._active_keys if k != self.kid)
+            keys = [self._active_keys[k] for k in rest]
+            if self.kid in self._active_keys:
+                keys.insert(0, self._active_keys[self.kid])
+            return keys
 
     def policy(self, tribe_ref: str) -> dict[str, Any] | None:
         with self._lock:

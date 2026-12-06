@@ -151,6 +151,55 @@ hash. It is the anchor from which every receiver adopts that being's authority
 widen an audience; the being's own signed address binding still decides which
 key serves `home`.
 
+### 3.2 Steward credential set and recovery
+
+Decided by Nicolás on 2026-12-05 (original 9ee4df3a). The steward MAY hold more
+than one key (for example a passkey on each device); **any active one signs**
+every record of §3, including removal. The policy keeps pinning the steward's
+first key id (`steward_kid`); the other keys are added by signed records:
+
+| Record | Body | Signatures |
+|---|---|---|
+| `dm.tribe.steward-credential/v1` | `tribe_ref`, `steward_kid` (the pinned id), `action` (`add` or `retire`), `credential` (the key as `membership.steward` carries it), `issued_at_ms` | `steward`, plus `co_signer` for a joint addition |
+
+- An addition is accepted when an **active** steward key signs it, or
+  **jointly**: the added key's own signature (proof of possession) together
+  with the co-signature of the co-signer named by the policy of `tribe_ref`
+  (§3.3). The added key alone, or the co-signer alone, is refused
+  (`membership_steward_unsigned`).
+- A retirement is signed by an active steward key. The last active key cannot
+  be retired (`membership_steward_last_key`). A retired key signs nothing new;
+  records adopted while it was active stay adopted and verify after restart.
+- The record id is `credential:<action>:<kid>`; a key once added is never
+  added again (`membership_record_conflict`). Receivers adopt credential
+  records like any other (§4), before admissions and removals; a publication
+  whose records depend on a key it also adds is adopted in one refresh.
+
+**Recovery by email.** When no registered device is at hand, the steward asks
+for recovery on the signing page. The host mails a single-use link, valid for
+15 minutes, to the address its owner configured privately (never in the
+repository or a receipt). Requests are rate-limited. The link opens a WebAuthn
+registration on the new device bound to a server-issued challenge; the device
+then signs its own addition. The new key is **held 24 hours**: a notice with a
+cancel link goes to the steward's general conversation and to the same address.
+An already active passkey can approve it at once (its signature makes the
+record); otherwise, at the end of the hold without a cancellation, CompAII's
+operator co-signs the self-signed record (the joint path above). Nicolás and
+CompAII together may also activate a held key at once (§3.3). The service keeps
+receipts without the address or any token; it never holds CompAII's body key.
+Implementation: `daimon_matrix.steward_recovery` and
+`tools/steward_passkey_page/recuperar.html`.
+
+### 3.3 Nicolás and CompAII together
+
+Decided by Nicolás on 2026-12-05 (original 024f31e0): "vos y yo juntos somos la
+verdad acá por ahora". For now a joint signature of Nicolás and CompAII can
+override anything inside daimon-matrix. This specification applies it to the
+steward's credentials (§3.2: adding or rotating a key with the new key's
+signature and CompAII's co-signature, immediately, or after email recovery and
+its hold). No other policy of this document changes: admission still needs
+the founder pair and removal is still the steward's alone.
+
 ## 4. Adoption: every host recognizes the new member by itself
 
 Every host publishes, at `GET /dm-mailbox/v1/bindings`, the membership records
