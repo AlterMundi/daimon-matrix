@@ -87,7 +87,9 @@ new member's authority anchored by its admission: no per-host approval,
 group republication or reader-gate selection. "Is member?" reads only those
 records. A tribe message goes once to each member being's home mailbox and its
 integrating conversation routes it inside the being, including to another
-harness on the same host. Each application is rebuilt once as
+harness on the same host. The steward may hold several keys, added by
+signed credential records or, from a new device, through email recovery with
+a 24-hour hold; Nicolás and CompAII together can add one at once. Each application is rebuilt once as
 `dm.messaging.application/v4`; the legacy group history is archived read-only.
 Until a host is rebuilt the paragraphs below describe what it runs.
 

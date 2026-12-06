@@ -90,6 +90,18 @@ The rollout of the release that introduces these records follows the rest of
 this runbook: receivers first, then senders (see the rollout plan in the
 membership PR).
 
+Steward credential records (`dm.tribe.steward-credential/v1`, specification
+§3.2) are an authority change for every receiver: a record signed by an added
+steward key verifies only on a host that adopted the addition. They travel
+the same way and are adopted before admissions and removals. The verifier
+ships with the membership v2 release, so hosts rebuilt from it accept them;
+a host running older code refuses records signed by an added key and must be
+updated first. Before the steward signs with an added key, preflight that
+every required receiver's publication readback lists the
+`credential:add:<kid>` record among its adopted records; until then keep
+signing with the pinned key. A joint addition (new key plus CompAII) is
+co-signed by CompAII's operator under its body key exactly like an admission.
+
 ## Restart and failure
 
 Stages are prepared, accepted-awaiting-republication, and current. An interrupted

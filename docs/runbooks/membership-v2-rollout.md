@@ -158,6 +158,22 @@ stay on disk, so mail received under v4 is still read from the mailbox and
 nothing is resent. Do not roll back a body after v2 envelopes are in use:
 older code refuses them and they wait in the sender's outbox instead.
 
+## Additional steward devices and recovery
+
+The steward may register more keys (specification §3.2). From a device that
+already signs, the signing page prepares a `dm.tribe.steward-credential/v1`
+addition; from a new device with no registered one, the recovery page
+(`recuperar.html`, served next to the signing page with its API behind the same
+origin) mails a single-use link to the owner-configured address, registers the
+device, holds it 24 hours with notices and a cancel link, and accepts an
+immediate approval from a registered passkey. The service
+(`python -m daimon_matrix.steward_recovery --config <owner file> serve`) keeps
+its state, receipts and `credentials.json` (the active keys and their records)
+in an owner-only directory. Records marked `needs_co_signature` are co-signed
+by CompAII under its body key (`tribe_membership.co_sign`) before they join
+`membership.records` or a host's publication. `approve-joint --pending <id>`
+activates a held key at once when Nicolás asks CompAII explicitly (§3.3).
+
 ## Not decided here
 
 Who signs a member's voluntary leave, whether the admitted being must also

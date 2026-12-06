@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Recuperar la firma de la tribu</title>
+<link rel="stylesheet" href="page.css">
+<script src="recuperar.js" defer></script>
+</head>
+<body>
+<main>
+<header>
+<h1>Recuperar la firma</h1>
+<p>Si perdiste o cambiaste el teléfono con el que firmás en la tribu, desde acá registrás un dispositivo nuevo. Te mandamos un enlace a tu correo; el dispositivo nuevo queda en espera 24 horas y te avisamos en el correo y en tu conversación general con CompAII.</p>
+</header>
+
+<section id="ask" aria-labelledby="ask-title" hidden>
+<h2 id="ask-title">Pedir el enlace</h2>
+<p>El enlace llega a la dirección de correo que dejaste configurada. Dura 15 minutos y sirve una sola vez. Abrilo en el dispositivo nuevo.</p>
+<button type="button" id="ask-button" class="primary">Mandarme el enlace</button>
+</section>
+
+<section id="enroll" aria-labelledby="enroll-title" hidden>
+<h2 id="enroll-title">Registrar este dispositivo</h2>
+<p>Tu dispositivo te va a pedir la huella, el rostro o el PIN dos veces: una para crear la llave y otra para firmar que es tuya.</p>
+<button type="button" id="enroll-button" class="primary">Registrar este dispositivo</button>
+</section>
+
+<section id="approve" aria-labelledby="approve-title" hidden>
+<h2 id="approve-title">Aprobar el dispositivo nuevo</h2>
+<p id="approve-text"></p>
+<div id="approve-buttons"></div>
+<p class="quiet">Usá un dispositivo que ya tenga registrada la firma. Si no tenés ninguno, el dispositivo nuevo se activa solo cuando termina la espera.</p>
+</section>
+
+<section id="cancel" aria-labelledby="cancel-title" hidden>
+<h2 id="cancel-title">Cancelar el dispositivo nuevo</h2>
+<p>Si no fuiste vos quien registró el dispositivo nuevo, cancelalo. No va a poder firmar.</p>
+<button type="button" id="cancel-button" class="primary">Cancelar el dispositivo nuevo</button>
+</section>
+
+<section id="done" role="status" hidden>
+<h2 id="done-title"></h2>
+<p id="done-text"></p>
+</section>
+
+<section id="problem" role="alert" hidden>
+<h2>No se pudo completar</h2>
+<p id="problem-text"></p>
+<details>
+<summary>Detalles técnicos</summary>
+<p id="problem-detail"></p>
+</details>
+</section>
+<p class="quiet"><a href="./">Volver a la firma de la tribu</a></p>
+</main>
+</body>
+</html>

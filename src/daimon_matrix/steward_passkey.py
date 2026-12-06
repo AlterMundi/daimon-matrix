@@ -467,14 +467,19 @@ def batch_challenge(batch: Mapping[str, Any]) -> bytes:
 
 
 def key_from_registration(
-    registration: Mapping[str, Any], *, rp_id: str, origins: Sequence[str]
+    registration: Mapping[str, Any],
+    *,
+    rp_id: str,
+    origins: Sequence[str],
+    challenge: bytes | None = None,
 ) -> dict[str, Any]:
     """Pin the public key a `webauthn.create` registration produced.
 
     Attestation is not evaluated: the key is trusted because the steward sends
     the registration through their own conversation and an operator pins it.
     The ceremony must still match the relying party and an allowed origin and
-    carry user presence and verification.
+    carry user presence and verification. With `challenge` (a server-issued
+    registration, such as a steward recovery) the ceremony must answer it.
     """
     if (
         not isinstance(registration, Mapping)
@@ -488,6 +493,8 @@ def key_from_registration(
         raise PasskeyError("passkey_client_data_invalid") from error
     if not isinstance(client, dict) or client.get("type") != "webauthn.create":
         raise PasskeyError("passkey_ceremony_type")
+    if challenge is not None and client.get("challenge") != b64url(challenge):
+        raise PasskeyError("passkey_challenge_mismatch")
     if (
         client.get("origin") not in list(origins)
         or client.get("crossOrigin", False) is not False

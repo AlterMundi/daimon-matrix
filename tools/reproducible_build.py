@@ -130,6 +130,7 @@ BUILD_INPUTS: Final = (
     Path("src/daimon_matrix/species_runner.py"),
     Path("src/daimon_matrix/sources.py"),
     Path("src/daimon_matrix/steward_passkey.py"),
+    Path("src/daimon_matrix/steward_recovery.py"),
     Path("src/daimon_matrix/sync.py"),
     Path("src/daimon_matrix/synthetic_birth.py"),
     Path("src/daimon_matrix/synthetic_multihost.py"),
