@@ -42,6 +42,13 @@ MAX_FILE = 512 * 1024 * 1024
 MAX_LEDGER = 4 * 1024 * 1024 * 1024
 LEDGER_CHUNK = 1024 * 1024
 CONTROLLER_LIFETIME = "owner-profile-horizon/v1"
+# A profile becomes renewable in the last quarter of its own validity, at most
+# seven days before expiry. Renewal still re-validates the signed runtime and
+# existing custody; the window only selects which active rows are reissued.
+PROFILE_RENEWAL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
+AUTOMATIC_RENEWAL_PREFIX = ".profile-renewal-"
+AUTOMATIC_RENEWAL_REQUEST_MS = 15 * 60 * 1000
+AUTOMATIC_RENEWAL_MARGIN_MS = 60 * 1000
 
 
 class UpgradeError(ValueError):
@@ -674,6 +681,20 @@ def _additions(value: Any) -> dict[str, list[str]]:
     return value
 
 
+def profile_renewal_window_ms(descriptor: dict[str, Any]) -> int:
+    """Renewal lead for one descriptor: min(7 days, 25% of its lifetime)."""
+    lifetime = descriptor["not_after_ms"] - descriptor["not_before_ms"]
+    if type(lifetime) is not int:
+        raise UpgradeError("upgrade_invalid_profile_renewal")
+    return min(PROFILE_RENEWAL_WINDOW_MS, max(0, lifetime) // 4)
+
+
+def profile_renewal_due(descriptor: dict[str, Any], now_ms: int) -> bool:
+    """Expired rows and rows inside their renewal window are renewable."""
+    remaining: int = descriptor["not_after_ms"] - now_ms
+    return remaining <= profile_renewal_window_ms(descriptor)
+
+
 def _renewed_profile_expiry(
     bundle: dict[str, Any], profile: dict[str, Any], renewal: dict[str, int]
 ) -> int:
@@ -686,7 +707,7 @@ def _renewed_profile_expiry(
         row["descriptor"]["not_after_ms"]
         for row in bundle["capabilities"]
         if row["profile"] != profile
-        and row["descriptor"]["not_after_ms"] > renewal["issued_at_ms"]
+        and not profile_renewal_due(row["descriptor"], renewal["issued_at_ms"])
     )
     return min(horizons)
 
@@ -694,7 +715,7 @@ def _renewed_profile_expiry(
 def _profile_renewal_successor(
     before: _Snapshot, after: _Snapshot, renewal: Any
 ) -> None:
-    """Permit only expired-role lifetimes and one monotonic custody advance."""
+    """Permit only renewable-role lifetimes and one monotonic custody advance."""
     if not isinstance(renewal, dict) or set(renewal) != {
         "issued_at_ms",
         "not_after_ms",
@@ -727,7 +748,7 @@ def _profile_renewal_successor(
         descriptor = row["descriptor"]
         if descriptor["status"] != "active" or issued < descriptor["not_before_ms"]:
             raise UpgradeError("upgrade_legacy_authorization_inactive")
-        if issued < descriptor["not_after_ms"]:
+        if not profile_renewal_due(descriptor, issued):
             if row != successor:
                 raise UpgradeError("upgrade_unrelated_profile_changed")
             continue
@@ -971,7 +992,8 @@ def stage_capabilities(
     This is a signed bundle successor, never a capability-file edit. Optional
     controller renewal uses still-valid original owner roles. Explicit V8 profile
     renewal instead validates current signed body authority and existing custody,
-    renewing only expired active local profiles without adding methods or keys.
+    renewing only active local profiles that are expired or inside their renewal
+    window (see profile_renewal_due) without adding methods or keys.
     Both retain the original until exact atomic publication.
     """
     if not externally_quiesced or not 1 <= len(password) <= 4096:
@@ -1067,10 +1089,10 @@ def stage_capabilities(
             ):
                 raise UpgradeError("upgrade_profile_renewal_horizon")
             if not any(
-                row["descriptor"]["not_after_ms"] <= now
+                profile_renewal_due(row["descriptor"], now)
                 for row in bundle["capabilities"]
             ):
-                raise UpgradeError("upgrade_expired_profile_required")
+                raise UpgradeError("upgrade_renewable_profile_required")
             renewal = {
                 "issued_at_ms": now,
                 "not_after_ms": profile_renewal_not_after_ms,
@@ -1128,7 +1150,7 @@ def stage_capabilities(
         if renewal is not None:
             for row in bundle["capabilities"]:
                 previous = row["descriptor"]
-                if previous["not_after_ms"] > renewal["issued_at_ms"]:
+                if not profile_renewal_due(previous, renewal["issued_at_ms"]):
                     continue
                 capability = create_capability(
                     current.secrets[row["secret_slot"]],
@@ -1435,6 +1457,121 @@ def publish(
             os.rename(temporary, transaction / "published.json")
             _sync(transaction)
         return result
+
+
+def profile_renewal_status(source: Path, now_ms: int | None = None) -> dict[str, Any]:
+    """Read-only renewal schedule of one body's local profiles; no custody read."""
+    source = Path(source)
+    snapshot = _snapshot(source)
+    bundle = json.loads(_metadata(snapshot["runtime.json"]))
+    now = time.time_ns() // 1_000_000 if now_ms is None else now_ms
+    active = [
+        row["descriptor"]
+        for row in bundle.get("capabilities", [])
+        if row["descriptor"]["status"] == "active"
+    ]
+    return {
+        "schema": "dm.operator.profile-renewal-status/v1",
+        "bundle_schema": bundle.get("schema"),
+        "profiles": len(active),
+        "due": sum(profile_renewal_due(row, now) for row in active),
+        "expired": sum(row["not_after_ms"] <= now for row in active),
+        "earliest_not_after_ms": min(
+            (row["not_after_ms"] for row in active), default=None
+        ),
+        "next_due_ms": min(
+            (row["not_after_ms"] - profile_renewal_window_ms(row) for row in active),
+            default=None,
+        ),
+    }
+
+
+def _prune_automatic_renewals(source: Path, keep: Path) -> None:
+    """Keep only the newest published automatic transaction as rollback evidence.
+
+    Unpublished or ambiguous transactions are retained for owner review.
+    """
+    import shutil
+
+    prefix = "." + source.name + AUTOMATIC_RENEWAL_PREFIX
+    for item in source.parent.iterdir():
+        if (
+            item == keep
+            or not item.name.startswith(prefix)
+            or item.is_symlink()
+            or not item.is_dir()
+            or not (item / "published.json").is_file()
+        ):
+            continue
+        shutil.rmtree(item)
+    _sync(source.parent)
+
+
+def renew_due_profiles(
+    *,
+    source: Path,
+    password: bytes,
+    externally_quiesced: bool,
+) -> dict[str, Any]:
+    """Body-owned maintenance: renew due local profiles through stage + publish.
+
+    The caller is the body's own supervisor, before it starts (or after it has
+    stopped) the runtime that consumes this tree. Pins are read from the current
+    signed bundle and every existing check still applies: exact inventory,
+    custody counter and control head, signed runtime validation of source and
+    successor, the strict successor comparison and atomic exchange. Nothing is
+    renewed when no active row is due, so this is not a periodic extender.
+    """
+    if not externally_quiesced or not 1 <= len(password) <= 4096:
+        raise UpgradeError("upgrade_quiescence_and_password_required")
+    source = Path(source)
+    _path(source)
+    status = profile_renewal_status(source)
+    if status["bundle_schema"] != "dm.runtime.bundle/v8":
+        return {**status, "state": "unsupported"}
+    if not status["due"]:
+        return {**status, "state": "not-due"}
+    snapshot = _snapshot(source)
+    bundle = json.loads(_metadata(snapshot["runtime.json"]))
+    now = time.time_ns() // 1_000_000
+    transaction = source.parent / (
+        "." + source.name + AUTOMATIC_RENEWAL_PREFIX + f"{now}-{os.urandom(4).hex()}"
+    )
+    ready = stage_capabilities(
+        source=source,
+        transaction=transaction,
+        expected_source_sha256=_inventory(snapshot),
+        expected_counter=bundle["keystore"]["counter"],
+        expected_control_head=bundle["control_head"],
+        expected_being_ref=bundle["manifest"]["being_ref"],
+        expected_origin=bundle["local_origin"],
+        add_methods={},
+        expires_at_ms=now + AUTOMATIC_RENEWAL_REQUEST_MS,
+        password=password,
+        externally_quiesced=externally_quiesced,
+        profile_renewal_not_after_ms=now
+        + profiles.OPERATOR_CAPABILITY_TTL_MS
+        - AUTOMATIC_RENEWAL_MARGIN_MS,
+    )
+    published = publish(
+        source=source,
+        transaction=transaction,
+        expected_receipt_sha256=hashlib.sha256(
+            (transaction / "ready.json").read_bytes()
+        ).hexdigest(),
+        password=password,
+        externally_quiesced=externally_quiesced,
+        capability_upgrade=True,
+    )
+    _prune_automatic_renewals(source, transaction)
+    after = profile_renewal_status(source)
+    return {
+        **after,
+        "state": "renewed",
+        "renewed": len(ready["changes"]),
+        "counter_after": published["counter_after"],
+        "renewed_not_after_ms": ready["profile_renewal"]["not_after_ms"],
+    }
 
 
 def _legacy_time(bundle: dict[str, Any]) -> None:
@@ -1766,6 +1903,15 @@ def main(argv: list[str] | None = None) -> int:
     capability_publication = commands.add_parser(
         "publish-capabilities", help="publish the exact scoped capability successor"
     )
+    renewal_status = commands.add_parser(
+        "profile-renewal-status", help="read-only local profile renewal schedule"
+    )
+    renewal_status.add_argument("--source", type=Path, required=True)
+    due_renewal = commands.add_parser(
+        "renew-due-profiles",
+        help="body-owned renewal of expired or in-window local profiles",
+    )
+    due_renewal.add_argument("--source", type=Path, required=True)
     publication = commands.add_parser(
         "publish", help="atomic activation or exact interrupted retry"
     )
@@ -1791,6 +1937,7 @@ def main(argv: list[str] | None = None) -> int:
         capability_publication,
         reverse_stage,
         reverse_publish,
+        due_renewal,
     ):
         command.add_argument("--password-fd", type=int, required=True)
         command.add_argument(
@@ -1802,12 +1949,21 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "inventory":
             print(inventory_digest(args.source))
             return 0
+        if args.command == "profile-renewal-status":
+            print(canonical_bytes(profile_renewal_status(args.source)).decode())
+            return 0
         # Read to EOF, bounded; no password argv, environment, prompt or logs.
         with os.fdopen(os.dup(args.password_fd), "rb") as stream:
             password.extend(stream.read(4097))
         if not 1 <= len(password) <= 4096:
             raise UpgradeError("upgrade_invalid_password_length")
-        if args.command in {"stage", "stage-capabilities"}:
+        if args.command == "renew-due-profiles":
+            result = renew_due_profiles(
+                source=args.source,
+                password=bytes(password),
+                externally_quiesced=args.externally_quiesced,
+            )
+        elif args.command in {"stage", "stage-capabilities"}:
             is_capability = args.command == "stage-capabilities"
             staging_operation = stage_capabilities if is_capability else stage
             result = staging_operation(
