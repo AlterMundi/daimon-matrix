@@ -2082,10 +2082,15 @@ def configure_group_mailbox(
     keys and stores are unchanged; the previous generation stays retained for
     rollback, and a lost selection acknowledgement recovers the same signed
     generation. `mailbox=None` removes the block (back to reader-gated).
+
+    On a v4 tribe application this is the integrating-role switch
+    (specs/tribe-membership.md §6.3): only the mailbox's `listen`,
+    `sequence_floor` and `echo` may change; its address, stores, bindings
+    file and routes stay, and the block is never removed.
     """
     import fcntl
 
-    from .messaging_config import APPLICATION_SCHEMA_V3
+    from .messaging_config import APPLICATION_SCHEMA_V3, APPLICATION_SCHEMA_V4
 
     conflict = "messaging_group_mailbox_conflict"
     root = _directory(app_directory)
@@ -2106,10 +2111,18 @@ def configure_group_mailbox(
                 runtime, previous, read_document(metadata / "predecessor-binding.json")
             )
         if (
-            previous["schema"] != APPLICATION_SCHEMA_V3
+            previous["schema"] not in (APPLICATION_SCHEMA_V3, APPLICATION_SCHEMA_V4)
             or config_digest(previous) != expected_application_sha256
         ):
             raise MessagingConfigError(conflict)
+        if previous["schema"] == APPLICATION_SCHEMA_V4:
+            switchable = {"listen", "sequence_floor", "echo"}
+            if mailbox is None or any(
+                previous["mailbox"].get(key) != mailbox.get(key)
+                for key in set(previous["mailbox"]) | set(mailbox)
+                if key not in switchable
+            ):
+                raise MessagingConfigError(conflict)
         candidate = copy.deepcopy(previous)
         candidate.pop("mailbox", None)
         if mailbox is not None:

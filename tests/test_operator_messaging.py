@@ -4905,6 +4905,85 @@ class GroupMailboxMaintenanceTests(GroupRouteMaintenanceTests):
                 path.chmod(0o700)
         (self.app / "archive-group-v3").chmod(0o700)
 
+    def test_v4_integrating_role_switch_changes_only_the_listener(self):
+        """specs/tribe-membership.md §6.3: the role moves by one signed switch."""
+        from daimon_matrix.messaging_config import (
+            APPLICATION_SCHEMA_V4,
+            MessagingConfigError,
+        )
+        from daimon_matrix.operator_messaging import (
+            _close_mailbox,
+            configure_group_mailbox,
+            rebuild_tribe_application,
+        )
+
+        try:
+            self.configure(self.mailbox())
+        except ValueError as error:
+            self.skipTest(f"fixture runtime cannot compose a mailbox: {error}")
+        published, _ = read_publication(self.runtime, self.app)
+        membership = self.membership(published["tribe"]["policy"]["tribe_ref"])
+        rebuilt = rebuild_tribe_application(
+            self.fresh(),
+            self.app,
+            membership,
+            expected_application_sha256=config_digest(published),
+        )
+        holder, _ = read_publication(self.runtime, self.app)
+        self.assertEqual(holder["schema"], APPLICATION_SCHEMA_V4)
+        # The former holder keeps its mailbox on a loopback intake only.
+        other = dict(
+            holder["mailbox"],
+            listen={"host": "127.0.0.1", "port": 48791},
+            sequence_floor=holder["mailbox"].get("sequence_floor", 0) + 100,
+        )
+        result = configure_group_mailbox(
+            self.fresh(),
+            self.app,
+            other,
+            expected_application_sha256=rebuilt["application_sha256"],
+        )
+        self.assertEqual(result["status"], "group-mailbox-published")
+        switched, _ = read_publication(self.runtime, self.app)
+        self.assertEqual(switched["mailbox"], other)
+        self.assertEqual(
+            {k: v for k, v in switched.items() if k != "mailbox"},
+            {k: v for k, v in holder.items() if k != "mailbox"},
+        )
+        # A lost acknowledgement recovers the same signed generation.
+        again = configure_group_mailbox(
+            self.fresh(),
+            self.app,
+            other,
+            expected_application_sha256=rebuilt["application_sha256"],
+        )
+        self.assertEqual(again["generation"], result["generation"])
+        view = load_application(self.fresh(), self.app)
+        self.addCleanup(_close_mailbox, view)
+        self.assertEqual(view.mailbox.listen, ("127.0.0.1", 48791))
+        channel = view.service.messaging.channels["tribe"]
+        self.assertEqual(len(channel.history()), rebuilt["archive"]["rows"])
+        # Nothing but the listener, numbering and echo may change; never removed.
+        current = result["application_sha256"]
+        for refused in (
+            dict(other, address="someone@host-z"),
+            dict(other, store="other.sqlite"),
+            {k: v for k, v in other.items() if k != "routes"},
+            None,
+        ):
+            with self.assertRaises(MessagingConfigError):
+                configure_group_mailbox(
+                    self.fresh(),
+                    self.app,
+                    refused,
+                    expected_application_sha256=current,
+                )
+        self.assertEqual(read_publication(self.runtime, self.app)[0], switched)
+        for path in (self.app / "archive-group-v3").rglob("*"):
+            if path.is_dir():
+                path.chmod(0o700)
+        (self.app / "archive-group-v3").chmod(0o700)
+
 
 class GroupMailboxControlledReadersTests(GroupMailboxMaintenanceTests):
     """The live receiving runtime has a receiving controller on its group."""

@@ -312,6 +312,39 @@ an earlier release has no record to retry and is recorded `failed`
 the last day, `mailbox_echo_stale` after 15 minutes unconfirmed) for the
 operator's alert monitor.
 
+### 6.3 The integrating role is transferable inside a host
+
+Decided by Nicolás on 2026-12-06 (originals 347b2783, 27e38593, d750779a and
+147f913e): the body that serves `being@host` is the body that currently
+runs that host's integrating conversation. Any body of the being can take the
+role when it takes the integrating conversation; one body holds it at a time.
+Every body stays alive with its own presence for `/we` learning sync, and no
+harness name enters an address.
+
+- **Holder.** Exactly one active body per host serves `being@host`: its
+  mailbox listens on the address's peer-facing intake (the endpoint peers
+  route to) and publishes the signed address binding (§6.1).
+- **Other bodies.** They keep their v4 tribe application and mailbox store
+  (history readable, outbound sends authored by their own embodiment from
+  `being@host`), but serve intake only on a loopback listener that no peer
+  routes to. They publish no peer-facing address.
+- **Handover is one switch, without re-enrollment or message loss.** With
+  both units stopped: the holder's mailbox `listen` moves to loopback, its
+  untaken mail is drained (taken by the integrator, or forwarded unchanged to
+  the new holder with `route_within_being`), and the new holder's `listen`
+  moves to the peer-facing intake. Each change is one signed application
+  generation (`configure_group_mailbox` on a v4 application may change only
+  `listen`, `sequence_floor` and `echo`). The new holder's
+  `sequence_floor` continues above the old holder's numbering. Peers keep
+  routing to the same endpoint; their senders' outboxes retry until the new
+  holder's mailbox returns `entregado`, and an unverifiable receipt makes
+  them refresh the address binding. Rollback is the same switch in reverse.
+- **One publisher.** Until address bindings carry a holder generation, only
+  the holder may publish a peer-facing binding for `being@host`, so peers
+  converge on it. A binding with a monotonic generation and the holder's
+  embodiment, adopted by peers through the receiver-compatible runbook, is
+  the planned successor.
+
 ## 7. Continuity: rebuild without the old format
 
 Every host's tribe application is rebuilt once as `dm.messaging.application/v4`
