@@ -12,6 +12,8 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final
 
+from daimon_core.scopes import SCOPE_NAMES
+
 from .canonical import b64url, canonical_bytes
 from .client import (
     ClientConfig,
@@ -482,7 +484,10 @@ def parser() -> argparse.ArgumentParser:
     )
     resolve.add_argument("--scope-request-id", required=True)
     resolve.add_argument(
-        "--scope", choices=("/me", "/we", "/tribe", "/all", "/here"), required=True
+        "--scope",
+        choices=SCOPE_NAMES,
+        required=True,
+        help="any foundation scope; an unimplemented one answers unsupported_scope",
     )
     resolve.add_argument("--view", choices=("discovery",))
     resolve.add_argument("--tribe-ref")

@@ -1634,6 +1634,28 @@ class HostedWeave:
 
         return authorize
 
+    def _tribe_membership(self) -> Any:
+        """The steward-signed membership of a v4 tribe application, if served.
+
+        A host whose mailbox composes the membership registry answers `/tribe`
+        from it alone (specs/tribe-membership.md §4); other hosts keep the
+        verified relationship snapshot.
+        """
+        messaging = self.messaging
+        if messaging is None:
+            return None
+        from .mailbox import MailboxChannel
+        from .scopes import TribeMembership
+
+        for delivery in messaging.deliveries.values():
+            if isinstance(delivery, MailboxChannel) and delivery.membership is not None:
+                directory = delivery.mailbox.directory
+                return TribeMembership(
+                    registry=delivery.membership,
+                    bodies=getattr(directory, "active_bodies", lambda being: ()),
+                )
+        return None
+
     def _messaging_delivery(self, params: Any, *, client_id: str) -> dict[str, Any]:
         value = _closed(params, {"channel_id", "send_id"})
         channel_id = value["channel_id"]
@@ -1912,7 +1934,9 @@ class HostedWeave:
             tribe_ref = _optional_text(value["tribe_ref"], 256)
             if tribe_ref is None:
                 raise ServiceError("invalid_params")
-            return scopes.tribe(tribe_ref=tribe_ref)
+            return scopes.tribe(
+                tribe_ref=tribe_ref, membership=self._tribe_membership()
+            )
         if method == "scope.resolve":
             if params.get("view") == "discovery":
                 value = _closed(params, {"request_id", "scope", "tribe_ref", "view"})
@@ -1932,6 +1956,7 @@ class HostedWeave:
                 scope=scope,
                 request_id=_uuid(value["request_id"]),
                 tribe_ref=tribe_ref,
+                membership=self._tribe_membership() if scope == "/tribe" else None,
             )
         if method in RELATIONSHIP_METHODS:
             relationships = self.relationships

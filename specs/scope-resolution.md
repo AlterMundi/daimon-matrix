@@ -11,8 +11,19 @@ Resolution starts from a local embodiment and never from a display alias.
 - `/we` returns every active/known embodiment in the exact being manifest.
 - `/we.diff` returns known/effective differences and local/remote decisions.
 - `/we.sync` exchanges heads, previews deltas, and pulls valid events.
-- `/tribe/<tribe_ref>` returns active tribe members and separately authorized
-  resources.
+- `/tribe/<tribe_ref>` returns active tribe members. On a host whose tribe
+  application is `dm.messaging.application/v4`, members are the beings holding
+  an adopted steward-signed admission (`dm.tribe.admission/v1`) with no adopted
+  removal ([tribe membership v2](tribe-membership.md) §4); the legacy group
+  application and its relationship snapshot are not read. Elsewhere they come
+  from a verified `dm.tribe-snapshot/v1`, with its separately authorized
+  resources. Membership never grants a resource.
+
+Every foundation scope is registered once with its implementation state
+(`daimon_core.scopes.FOUNDATION_SCOPES`); the CLI and MCP scope enums derive
+from it. A foundation scope not served by the requested view is answered
+`unsupported_scope` (or `unsupported_discovery_scope`), never resolved to
+another scope; a name outside the foundation is `unknown_scope`.
 
 Live `/we` fan-out targets reachable active embodiments. Zero responses is a
 valid availability result. Each reply includes request ID, embodiment,
@@ -56,12 +67,13 @@ all validation without writing. Pull commits a complete bounded page or
 nothing. Imported events become known, not effective. Adoption and projection
 are separate local operations.
 
-`/tribe` is resolved by exact membership artifacts under a `tribe_ref`.
+`/tribe` is resolved by exact membership artifacts under a `tribe_ref`: the
+adopted v2 admissions on v4 hosts, the DM-082 membership artifacts elsewhere.
 Being-manifest membership, Tribe audiences, and tribe membership never imply
 one another.
 
 DM-052 target rows preserve the ontology: same-being targets use
 `recipient_type=embodiment`; tribe targets use
 `recipient_type=relationship` and the exact membership artifact as
-`recipient_id`. `receipt_origin_embodiment_id` separately names the expected
+`recipient_id` (the `admission_id` on v4 hosts). `receipt_origin_embodiment_id` separately names the expected
 receipt author. DM-053 route selection occurs after this target set is frozen.

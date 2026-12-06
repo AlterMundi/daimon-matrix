@@ -58,6 +58,9 @@ from daimon_core.scopes import (
     RESPONSE_SCHEMA as RESPONSE_SCHEMA,
 )
 from daimon_core.scopes import (
+    SCOPE_NAMES as SCOPE_NAMES,
+)
+from daimon_core.scopes import (
     SYNC_PLAN_SCHEMA as SYNC_PLAN_SCHEMA,
 )
 from daimon_core.scopes import (
@@ -81,6 +84,9 @@ from daimon_core.scopes import (
 )
 from daimon_core.scopes import (
     create_scope_response as create_scope_response,
+)
+from daimon_core.scopes import (
+    foundation_scope as foundation_scope,
 )
 from daimon_core.scopes import (
     validate_scope_request as validate_scope_request,
@@ -113,6 +119,30 @@ from .weave import (
 
 Clock = Callable[[], int]
 TribeProvider = Callable[[str, int], VerifiedTribeSnapshot]
+MEMBERSHIP_RESOLUTION_SCHEMA = "dm.tribe.membership-resolution/v1"
+MEMBERSHIP_SOURCE = "dm.tribe.admission/v1"
+
+
+class MembershipRegistryView(Protocol):
+    def policy(self, tribe_ref: str) -> Mapping[str, Any] | None: ...
+
+    def members(self, tribe_ref: str) -> list[dict[str, Any]]: ...
+
+
+@dataclass(frozen=True)
+class TribeMembership:
+    """The steward-signed membership a v4 host adopted (specs/tribe-membership.md).
+
+    `registry` answers who is a member; `bodies(being_ref)` returns the active
+    embodiment ids of a member's authority this host trusts. On a host that has
+    it, `/tribe` is answered from it alone: the legacy group application and its
+    relationship snapshot are never read for membership (§4).
+    """
+
+    registry: MembershipRegistryView
+    bodies: Callable[[str], Sequence[str]]
+
+
 BodyReader = Callable[[str, str, str, int], Mapping[str, Any]]
 
 
@@ -290,8 +320,7 @@ class ScopeResolver:
     def discovery(self, *, scope: str, request_id: str) -> dict[str, Any]:
         """Discover admitted Cluster bodies without creating a messaging plan."""
         request_id = _uuid_text(request_id, "invalid_scope_request_id")
-        if scope not in {"/all", "/here", "/we"}:
-            raise ScopeError("unsupported_discovery_scope")
+        foundation_scope(scope, view="discovery")
         here = scope == "/here"
         reader = getattr(
             self.body_reader, "surface_inventory" if here else "inventory", None
@@ -696,11 +725,50 @@ class ScopeResolver:
             "partial": any(row["availability"] != "available" for row in targets),
         }
 
-    def tribe(self, *, tribe_ref: str) -> dict[str, Any]:
-        return self._tribe_at(
-            tribe_ref=tribe_ref,
-            at_ms=_uint(self.clock(), "invalid_scope_time"),
-        )
+    def tribe(
+        self, *, tribe_ref: str, membership: TribeMembership | None = None
+    ) -> dict[str, Any]:
+        at_ms = _uint(self.clock(), "invalid_scope_time")
+        if membership is not None:
+            return self._membership_at(membership, tribe_ref=tribe_ref, at_ms=at_ms)
+        return self._tribe_at(tribe_ref=tribe_ref, at_ms=at_ms)
+
+    def _membership_at(
+        self, membership: TribeMembership, *, tribe_ref: str, at_ms: int
+    ) -> dict[str, Any]:
+        """Members of one tribe from adopted admissions without adopted removal."""
+        _text(tribe_ref, "invalid_tribe_ref")
+        policy = membership.registry.policy(tribe_ref)
+        if policy is None:
+            raise ScopeError("tribe_not_configured")
+        being_ref = self.authority.manifest.being_ref
+        rows = membership.registry.members(tribe_ref)
+        if not any(row["being_ref"] == being_ref for row in rows):
+            raise ScopeError("tribe_membership_not_active")
+        return {
+            "schema": MEMBERSHIP_RESOLUTION_SCHEMA,
+            "tribe_ref": tribe_ref,
+            "membership_source": MEMBERSHIP_SOURCE,
+            "steward_kid": policy["steward_kid"],
+            "co_signer_being_ref": policy["co_signer_being_ref"],
+            "requester_principal_id": being_ref,
+            "members": [
+                {
+                    "tribe_ref": tribe_ref,
+                    "principal_id": row["being_ref"],
+                    "membership_ref": row["admission_id"],
+                    "authority_manifest_hash": row["authority_manifest_hash"],
+                    "home": row["home"],
+                    "admitted_at_ms": row["issued_at_ms"],
+                    "state": "active",
+                }
+                for row in rows
+            ],
+            # Membership never grants a resource; shared resources stay with
+            # their own grants (DM-082 cards and grants), read separately.
+            "resources": "not-granted-by-membership",
+            "evaluated_at_ms": at_ms,
+        }
 
     def _tribe_at(self, *, tribe_ref: str, at_ms: int) -> dict[str, Any]:
         _text(tribe_ref, "invalid_tribe_ref")
@@ -725,12 +793,16 @@ class ScopeResolver:
             raise ScopeError(exception.code) from exception
 
     def resolution(
-        self, *, scope: str, request_id: str, tribe_ref: str | None = None
+        self,
+        *,
+        scope: str,
+        request_id: str,
+        tribe_ref: str | None = None,
+        membership: TribeMembership | None = None,
     ) -> dict[str, Any]:
         request_id = _uuid_text(request_id, "invalid_scope_request_id")
         now = _uint(self.clock(), "invalid_scope_time")
-        if scope not in {"/me", "/we", "/tribe"}:
-            raise ScopeError("unsupported_scope")
+        foundation_scope(scope, view="resolve")
         targets: list[dict[str, Any]] = []
         if scope == "/me":
             self._me_at(now)
@@ -744,9 +816,24 @@ class ScopeResolver:
         else:
             if tribe_ref is None:
                 raise ScopeError("tribe_ref_required")
-            tribe = self._tribe_at(tribe_ref=tribe_ref, at_ms=now)
-            origins = cast(list[Mapping[str, Any]], tribe["members"])
-            if self.tribe_authority_resolver is not None:
+            if membership is not None:
+                tribe = self._membership_at(membership, tribe_ref=tribe_ref, at_ms=now)
+                origins = []
+                for member in cast(list[Mapping[str, Any]], tribe["members"]):
+                    bodies = sorted(set(membership.bodies(str(member["principal_id"]))))
+                    if not bodies:
+                        # Authority not adopted yet: retried, never guessed.
+                        raise ScopeError(
+                            "tribe_member_authority_required", retryable=True
+                        )
+                    origins.extend(
+                        {**member, "embodiment_id": embodiment_id}
+                        for embodiment_id in bodies
+                    )
+            else:
+                tribe = self._tribe_at(tribe_ref=tribe_ref, at_ms=now)
+                origins = cast(list[Mapping[str, Any]], tribe["members"])
+            if membership is None and self.tribe_authority_resolver is not None:
                 expanded: list[Mapping[str, Any]] = []
                 for member in origins:
                     resolved = self.tribe_authority_resolver(

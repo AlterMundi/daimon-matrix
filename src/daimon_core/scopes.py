@@ -8,6 +8,7 @@ import json
 import sqlite3
 from collections.abc import Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass
 from typing import Any, Final, Protocol, cast
 
 from cryptography.exceptions import InvalidSignature
@@ -84,6 +85,91 @@ class ScopeError(ValueError):
         super().__init__(code)
         self.code = code
         self.retryable = retryable
+
+
+# Every scope named by the foundation (docs/foundation/daimon-matrix.md), with
+# what this implementation serves for it. The table is the single source for the
+# CLI and MCP scope enums and for `unsupported_scope` answers: a foundation scope
+# that is not implemented is a recognized name answered as unsupported, never
+# mapped to another scope. `resolve` marks the target-plan view of
+# `scope.resolve`, `discovery` its discovery view; `served_by` names the
+# methods that answer the scope today (the foundation's own sub-names such as
+# `/we.incoming` and `/we.pull` are served by `we.preview` and `we.sync.pull`).
+SCOPE_IMPLEMENTED: Final = "implemented"
+SCOPE_PARTIAL: Final = "partial"
+SCOPE_UNSUPPORTED: Final = "unsupported"
+
+
+@dataclass(frozen=True)
+class FoundationScope:
+    name: str
+    state: str
+    resolve: bool = False
+    discovery: bool = False
+    served_by: tuple[str, ...] = ()
+
+
+FOUNDATION_SCOPES: Final[tuple[FoundationScope, ...]] = (
+    FoundationScope("/me", SCOPE_IMPLEMENTED, resolve=True, served_by=("scope.me",)),
+    FoundationScope(
+        "/we",
+        SCOPE_IMPLEMENTED,
+        resolve=True,
+        discovery=True,
+        served_by=(
+            "scope.we",
+            "scope.we.diff",
+            "scope.we.sync-plan",
+            "we.diff",
+            "we.preview",
+            "we.sync.pull",
+        ),
+    ),
+    FoundationScope(
+        "/source",
+        SCOPE_PARTIAL,
+        served_by=("source.pull", "source.incoming", "source.status"),
+    ),
+    FoundationScope("/species", SCOPE_PARTIAL, served_by=("species.incoming",)),
+    FoundationScope("/here", SCOPE_IMPLEMENTED, discovery=True),
+    FoundationScope("/near", SCOPE_UNSUPPORTED),
+    FoundationScope("/all", SCOPE_IMPLEMENTED, discovery=True),
+    FoundationScope("/realm", SCOPE_PARTIAL, served_by=("scope.me",)),
+    FoundationScope("/perceptors", SCOPE_UNSUPPORTED),
+    FoundationScope("/actuators", SCOPE_UNSUPPORTED),
+    FoundationScope("/integrators", SCOPE_UNSUPPORTED),
+    FoundationScope("/human", SCOPE_UNSUPPORTED),
+    FoundationScope(
+        "/tribe", SCOPE_IMPLEMENTED, resolve=True, served_by=("scope.tribe",)
+    ),
+    FoundationScope("/everyone", SCOPE_UNSUPPORTED),
+)
+SCOPE_REGISTRY: Final[Mapping[str, FoundationScope]] = {
+    row.name: row for row in FOUNDATION_SCOPES
+}
+SCOPE_NAMES: Final[tuple[str, ...]] = tuple(row.name for row in FOUNDATION_SCOPES)
+RESOLVE_SCOPES: Final = frozenset(row.name for row in FOUNDATION_SCOPES if row.resolve)
+DISCOVERY_SCOPES: Final = frozenset(
+    row.name for row in FOUNDATION_SCOPES if row.discovery
+)
+
+
+def foundation_scope(name: Any, *, view: str) -> FoundationScope:
+    """The registered scope a request names, or the refusal it gets.
+
+    A name outside the foundation is `unknown_scope`; a foundation scope the
+    requested view does not serve is `unsupported_scope` (target plan) or
+    `unsupported_discovery_scope` (discovery), with no fallback to another scope.
+    """
+    row = SCOPE_REGISTRY.get(name) if isinstance(name, str) else None
+    if row is None:
+        raise ScopeError("unknown_scope")
+    if view == "discovery":
+        if not row.discovery:
+            raise ScopeError("unsupported_discovery_scope")
+    elif not row.resolve:
+        raise ScopeError("unsupported_scope")
+    return row
 
 
 def _text(value: Any, code: str, maximum: int = 256) -> str:

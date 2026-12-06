@@ -1459,3 +1459,208 @@ class ClusterDiscoveryTests(ScopeFixture):
         )
         self.assertTrue(response["ok"], response.get("error"))
         self.assertEqual(response["result"]["schema"], "dm.scope.discovery/v1")
+
+
+class FoundationScopeRegistryTests(ScopeFixture):
+    """One registry names every foundation scope; unimplemented is answered."""
+
+    def test_registry_names_every_foundation_scope_once(self) -> None:
+        from daimon_core.scopes import FOUNDATION_SCOPES, SCOPE_NAMES
+
+        foundation = (ROOT / "docs/foundation/daimon-matrix.md").read_text()
+        for name in SCOPE_NAMES:
+            self.assertIn(name, foundation)
+        self.assertEqual(len(set(SCOPE_NAMES)), len(FOUNDATION_SCOPES))
+        self.assertEqual(
+            set(SCOPE_NAMES),
+            {
+                "/me",
+                "/we",
+                "/source",
+                "/species",
+                "/here",
+                "/near",
+                "/all",
+                "/realm",
+                "/perceptors",
+                "/actuators",
+                "/integrators",
+                "/human",
+                "/tribe",
+                "/everyone",
+            },
+        )
+
+    def test_cli_and_mcp_enums_come_from_the_registry(self) -> None:
+        from daimon_core.scopes import SCOPE_NAMES
+        from daimon_matrix.cli import parser as build_parser
+        from daimon_matrix.mcp_server import TOOL_CONTRACTS
+
+        schema = TOOL_CONTRACTS["scope_resolve"][1]
+        self.assertEqual(schema["properties"]["scope"]["enum"], list(SCOPE_NAMES))
+        parser = build_parser()
+        for name in SCOPE_NAMES:
+            parsed = parser.parse_args(
+                [
+                    "--client-config",
+                    "c.json",
+                    "--capability-key-fd",
+                    "3",
+                    "--socket",
+                    "s",
+                    "scope",
+                    "resolve",
+                    "--scope-request-id",
+                    request_id(900),
+                    "--scope",
+                    name,
+                ]
+            )
+            self.assertEqual(parsed.scope, name)
+
+    def test_unimplemented_scopes_answer_unsupported_never_another_scope(
+        self,
+    ) -> None:
+        for index, name in enumerate(
+            ("/near", "/human", "/everyone", "/perceptors", "/source", "/realm")
+        ):
+            with self.subTest(scope=name):
+                with self.assertRaises(ScopeError) as refused:
+                    self.resolver_a.resolution(
+                        scope=name, request_id=request_id(910 + index)
+                    )
+                self.assertEqual(refused.exception.code, "unsupported_scope")
+                with self.assertRaises(ScopeError) as refused:
+                    self.resolver_a.discovery(
+                        scope=name, request_id=request_id(920 + index)
+                    )
+                self.assertEqual(refused.exception.code, "unsupported_discovery_scope")
+        with self.assertRaises(ScopeError) as unknown:
+            self.resolver_a.resolution(scope="/friends", request_id=request_id(930))
+        self.assertEqual(unknown.exception.code, "unknown_scope")
+
+
+class MembershipTribeScopeTests(ScopeFixture):
+    """On a v4 host `/tribe` reads the steward-signed membership registry only."""
+
+    TRIBE = "dm:tribe:v1:scope-membership"
+
+    def membership(self) -> tuple[Any, Any, Any]:
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+            Ed25519PrivateKey,
+        )
+
+        from daimon_matrix.scopes import TribeMembership
+        from daimon_matrix.tribe_membership import (
+            MembershipRegistry,
+            sign_admission,
+            sign_policy,
+        )
+
+        key = Ed25519PrivateKey.generate()
+        public = key.public_key().public_bytes_raw()
+        registry = MembershipRegistry(None, steward=public)
+        registry.adopt(
+            sign_policy(
+                tribe_ref=self.TRIBE,
+                steward=key.sign,
+                steward_public=public,
+                issued_at_ms=NOW,
+            )
+        )
+        own = self.authority.manifest.being_ref
+        other = "dm:being:v1:" + "B" * 43
+        admissions = {}
+        for being, home in ((own, "self@host-a"), (other, "other@host-b")):
+            record = sign_admission(
+                tribe_ref=self.TRIBE,
+                being_ref=being,
+                authority_manifest_hash="a" * 64,
+                home=home,
+                endpoint=None,
+                steward=key.sign,
+                steward_public=public,
+                issued_at_ms=NOW,
+            )
+            registry.adopt(record)
+            admissions[being] = record["record"]["admission_id"]
+        bodies = {own: ["embodiment:daimonmatrix"], other: ["embodiment:other"]}
+        view = TribeMembership(
+            registry=registry, bodies=lambda being: bodies.get(being, [])
+        )
+        return (key, public, registry), view, (admissions, bodies, other)
+
+    def test_v4_scope_tribe_reads_adopted_admissions_and_removals(self) -> None:
+        from daimon_matrix.tribe_membership import sign_removal
+
+        (key, public, registry), view, (admissions, _, other) = self.membership()
+        # A legacy snapshot under the same reference is never consulted.
+        resolver = ScopeResolver(
+            self.ledger_a,
+            clock=lambda: self.now,
+            tribe_provider=lambda *_: self.fail("legacy snapshot read"),
+        )
+        tribe = resolver.tribe(tribe_ref=self.TRIBE, membership=view)
+        self.assertEqual(tribe["schema"], "dm.tribe.membership-resolution/v1")
+        self.assertEqual(tribe["membership_source"], "dm.tribe.admission/v1")
+        self.assertEqual(
+            {row["principal_id"]: row["membership_ref"] for row in tribe["members"]},
+            admissions,
+        )
+        plan = resolver.resolution(
+            scope="/tribe",
+            request_id=request_id(940),
+            tribe_ref=self.TRIBE,
+            membership=view,
+        )
+        self.assertEqual(
+            sorted(
+                (row["recipient_id"], row["receipt_origin_embodiment_id"])
+                for row in plan["targets"]
+            ),
+            sorted(
+                [
+                    (
+                        admissions[self.authority.manifest.being_ref],
+                        "embodiment:daimonmatrix",
+                    ),
+                    (admissions[other], "embodiment:other"),
+                ]
+            ),
+        )
+        self.assertTrue(
+            all(row["recipient_type"] == "relationship" for row in plan["targets"])
+        )
+        # A removal signed by the steward alone, with no DM-082 counterpart,
+        # takes effect in the scope at once.
+        registry.adopt(
+            sign_removal(
+                tribe_ref=self.TRIBE,
+                admission_id=admissions[other],
+                being_ref=other,
+                signer=key.sign,
+                signer_public=public,
+                issued_at_ms=NOW + 1,
+            )
+        )
+        tribe = resolver.tribe(tribe_ref=self.TRIBE, membership=view)
+        self.assertEqual(
+            [row["principal_id"] for row in tribe["members"]],
+            [self.authority.manifest.being_ref],
+        )
+
+    def test_v4_scope_tribe_fails_closed_without_policy_or_authority(self) -> None:
+        _, view, (_, bodies, other) = self.membership()
+        with self.assertRaises(ScopeError) as missing:
+            self.resolver_a.tribe(tribe_ref="dm:tribe:v1:absent", membership=view)
+        self.assertEqual(missing.exception.code, "tribe_not_configured")
+        bodies[other] = []
+        with self.assertRaises(ScopeError) as unknown:
+            self.resolver_a.resolution(
+                scope="/tribe",
+                request_id=request_id(941),
+                tribe_ref=self.TRIBE,
+                membership=view,
+            )
+        self.assertEqual(unknown.exception.code, "tribe_member_authority_required")
+        self.assertTrue(unknown.exception.retryable)
