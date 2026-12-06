@@ -282,7 +282,9 @@ This is a local owner operation, not a daemon/model capability. The body's own
 supervisor may run it as body maintenance through `renew-due-profiles`, which
 reads its pins from the current signed bundle, stages and publishes the same
 checked transaction only when a row is due, keeps the newest published automatic
-transaction as rollback evidence and retains any failed one for review. It runs
+transaction as evidence (compacted to the previous versions of the files it
+replaced, since the rest is byte-identical to the live tree) and retains any
+failed one for review. It runs
 only while that supervisor holds the runtime stopped; it is not Matrix attention,
 peer messaging or a model action. `profile-renewal-status` is its read-only
 schedule. Deploy missing methods separately through
