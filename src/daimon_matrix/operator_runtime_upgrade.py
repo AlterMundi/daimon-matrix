@@ -1486,6 +1486,46 @@ def profile_renewal_status(source: Path, now_ms: int | None = None) -> dict[str,
     }
 
 
+def _compact_automatic_renewal(source: Path, transaction: Path) -> None:
+    """Retain only the changed files of a published automatic renewal.
+
+    After publication the successor directory holds the previous tree, which is
+    byte-identical to the checkpoint. Every checkpoint file whose bytes equal
+    the live tree (history, ledger, request journals) is likewise a duplicate.
+    Keep the receipts and the previous versions of the files the renewal
+    replaced (bundle, custody, client bindings) instead of two full copies of
+    a possibly large runtime on a disk shared by every body on the host.
+    """
+    import shutil
+
+    if not (transaction / "published.json").is_file():
+        raise UpgradeError("upgrade_publication_required")
+    shutil.rmtree(transaction / "successor")
+    checkpoint = transaction / "checkpoint"
+    live = _snapshot(source)
+    for name, data in _snapshot(checkpoint).items():
+        if name.endswith("/") or name not in live:
+            continue
+        current = live[name]
+        same = (
+            data.sha256 == current.sha256
+            if isinstance(data, _StreamedLedger)
+            and isinstance(current, _StreamedLedger)
+            else data == current
+        )
+        if same:
+            (checkpoint / name).unlink()
+    for directory in sorted(
+        (path for path in checkpoint.rglob("*") if path.is_dir()),
+        key=lambda path: len(path.parts),
+        reverse=True,
+    ):
+        if not any(directory.iterdir()):
+            directory.rmdir()
+    _write(transaction / "compacted.json", canonical_bytes({"compacted": True}))
+    _sync(transaction)
+
+
 def _prune_automatic_renewals(source: Path, keep: Path) -> None:
     """Keep only the newest published automatic transaction as rollback evidence.
 
@@ -1563,6 +1603,7 @@ def renew_due_profiles(
         externally_quiesced=externally_quiesced,
         capability_upgrade=True,
     )
+    _compact_automatic_renewal(source, transaction)
     _prune_automatic_renewals(source, transaction)
     after = profile_renewal_status(source)
     return {

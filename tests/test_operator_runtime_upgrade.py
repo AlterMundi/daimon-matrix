@@ -740,6 +740,21 @@ class CurrentCapabilityUpgradeTests(unittest.TestCase):
         ]
         self.assertEqual(len(retained), 1)
         self.assertTrue((retained[0] / "published.json").is_file())
+        # The retained evidence keeps only the files the renewal replaced.
+        self.assertTrue((retained[0] / "compacted.json").is_file())
+        self.assertFalse((retained[0] / "successor").exists())
+        kept = {
+            str(path.relative_to(retained[0] / "checkpoint"))
+            for path in (retained[0] / "checkpoint").rglob("*")
+            if path.is_file()
+        }
+        self.assertIn("runtime.json", kept)
+        self.assertIn("custody.json", kept)
+        live = upgrade._snapshot(self.source)
+        for name in kept:
+            self.assertNotEqual(
+                upgrade._snapshot(retained[0] / "checkpoint")[name], live.get(name)
+            )
 
     def test_owner_renewal_exact_lost_publication_replay_after_expiry(self):
         from unittest.mock import patch
