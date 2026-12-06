@@ -101,6 +101,9 @@ def files(root):
     }
 
 
+DAY = 24 * 60 * 60 * 1000
+
+
 class LegacyAcquisitionTests(unittest.TestCase):
     def test_acquire_pinned_artifact_without_scratch_path(self):
         import io
@@ -324,7 +327,7 @@ class CurrentCapabilityUpgradeTests(unittest.TestCase):
             capability_upgrade=True,
         )
 
-    def expire_profiles(self, *, partial=False):
+    def expire_profiles(self, *, partial=False, remaining_ms=None):
         from daimon_matrix.canonical import canonical_bytes
         from daimon_matrix.local_api import create_capability
         from daimon_matrix.operator_capabilities import (
@@ -344,8 +347,8 @@ class CurrentCapabilityUpgradeTests(unittest.TestCase):
                 custody.secrets[row["secret_slot"]],
                 client_id=old["client_id"],
                 methods=old["methods"],
-                not_before_ms=now - 5000,
-                not_after_ms=now - 1000,
+                not_before_ms=now - 5000 if remaining_ms is None else now - 28 * DAY,
+                not_after_ms=now - 1000 if remaining_ms is None else now + remaining_ms,
             ).descriptor
             path = self.source / row["profile"]["client_directory"] / "client.json"
             client = json.loads(path.read_bytes())
@@ -626,13 +629,117 @@ class CurrentCapabilityUpgradeTests(unittest.TestCase):
         (self.source / "runtime.json").write_bytes(canonical_bytes(self.bundle))
         self.args["expected_source_sha256"] = upgrade.inventory_digest(self.source)
         with self.assertRaisesRegex(
-            upgrade.UpgradeError, "upgrade_expired_profile_required"
+            upgrade.UpgradeError, "upgrade_renewable_profile_required"
         ):
             self.stage(
                 add_methods={},
                 profile_renewal_not_after_ms=time.time_ns() // 1_000_000 + 86400000,
             )
         self.assertFalse(self.transaction.exists())
+
+    def test_renewal_window_is_last_quarter_capped_at_seven_days(self):
+        thirty = {"not_before_ms": 0, "not_after_ms": 30 * DAY}
+        self.assertEqual(upgrade.profile_renewal_window_ms(thirty), 7 * DAY)
+        self.assertFalse(upgrade.profile_renewal_due(thirty, 23 * DAY - 1))
+        self.assertTrue(upgrade.profile_renewal_due(thirty, 23 * DAY))
+        self.assertTrue(upgrade.profile_renewal_due(thirty, 31 * DAY))
+        short = {"not_before_ms": 0, "not_after_ms": 4 * DAY}
+        self.assertEqual(upgrade.profile_renewal_window_ms(short), DAY)
+        self.assertFalse(upgrade.profile_renewal_due(short, 3 * DAY - 1))
+        self.assertTrue(upgrade.profile_renewal_due(short, 3 * DAY))
+
+    def test_owner_renewal_accepts_unexpired_profiles_inside_window(self):
+        self.expire_profiles(remaining_ms=2 * DAY)
+        ready = self.stage()
+        self.assertEqual(len(ready["changes"]), len(self.bundle["capabilities"]))
+        new = json.loads((self.transaction / "successor/runtime.json").read_bytes())
+        self.assertEqual(
+            {row["descriptor"]["not_after_ms"] for row in new["capabilities"]},
+            {ready["profile_renewal"]["not_after_ms"]},
+        )
+        for old, row in zip(
+            self.bundle["capabilities"], new["capabilities"], strict=True
+        ):
+            self.assertEqual(old["descriptor"]["methods"], row["descriptor"]["methods"])
+            self.assertEqual(old["secret_slot"], row["secret_slot"])
+        self.assertEqual(self.publish()["state"], "published")
+        self.assertEqual(upgrade.profile_renewal_status(self.source)["due"], 0)
+
+    def test_owner_renewal_outside_window_stays_refused(self):
+        self.expire_profiles(remaining_ms=10 * DAY)
+        with self.assertRaisesRegex(
+            upgrade.UpgradeError, "upgrade_renewable_profile_required"
+        ):
+            self.stage()
+        self.assertFalse(self.transaction.exists())
+        self.assertEqual(upgrade._snapshot(self.source), self.before)
+
+    def test_early_renewal_candidate_cannot_touch_rows_outside_window(self):
+        self.expire_profiles(partial=True, remaining_ms=DAY)
+        ready = self.stage()
+        self.assertEqual(len(ready["changes"]), 1)
+        after = upgrade._snapshot(self.transaction / "successor")
+        bundle = json.loads(after["runtime.json"])
+        bundle["capabilities"][1]["descriptor"]["not_after_ms"] += 1
+        with self.assertRaises(upgrade.UpgradeError):
+            upgrade._profile_renewal_successor(
+                self.before,
+                {**after, "runtime.json": json.dumps(bundle).encode()},
+                ready["profile_renewal"],
+            )
+        self.publish()
+
+    def test_body_owned_due_renewal_is_noop_until_due_then_publishes(self):
+        self.bundle["schema"] = "dm.runtime.bundle/v8"
+        from daimon_matrix.canonical import canonical_bytes
+
+        (self.source / "runtime.json").write_bytes(canonical_bytes(self.bundle))
+        untouched = upgrade._snapshot(self.source)
+        result = upgrade.renew_due_profiles(
+            source=self.source, password=PASSWORD, externally_quiesced=True
+        )
+        self.assertEqual(result["state"], "not-due")
+        self.assertEqual(upgrade._snapshot(self.source), untouched)
+        self.assertEqual(
+            [p for p in self.parent.iterdir() if p.name.startswith(".runtime")], []
+        )
+        self.expire_profiles(remaining_ms=DAY)
+        with self.assertRaises(upgrade.UpgradeError):
+            upgrade.renew_due_profiles(
+                source=self.source, password=b"wrong", externally_quiesced=True
+            )
+        with self.assertRaises(upgrade.UpgradeError):
+            upgrade.renew_due_profiles(
+                source=self.source, password=PASSWORD, externally_quiesced=False
+            )
+        first = upgrade.renew_due_profiles(
+            source=self.source, password=PASSWORD, externally_quiesced=True
+        )
+        self.assertEqual(first["state"], "renewed")
+        self.assertEqual(first["due"], 0)
+        self.assertEqual(first["renewed"], len(self.bundle["capabilities"]))
+        self.assertEqual(
+            upgrade.renew_due_profiles(
+                source=self.source, password=PASSWORD, externally_quiesced=True
+            )["state"],
+            "not-due",
+        )
+        # Only the newest published automatic transaction is retained.
+        self.bundle = json.loads((self.source / "runtime.json").read_bytes())
+        self.expire_profiles()
+        self.assertEqual(
+            upgrade.renew_due_profiles(
+                source=self.source, password=PASSWORD, externally_quiesced=True
+            )["state"],
+            "renewed",
+        )
+        retained = [
+            p
+            for p in self.parent.iterdir()
+            if p.name.startswith(".runtime" + upgrade.AUTOMATIC_RENEWAL_PREFIX)
+        ]
+        self.assertEqual(len(retained), 1)
+        self.assertTrue((retained[0] / "published.json").is_file())
 
     def test_owner_renewal_exact_lost_publication_replay_after_expiry(self):
         from unittest.mock import patch

@@ -245,7 +245,7 @@ startup mutation or general role renewal service. Runtime validation, authentic
 serving-process load, selected readers and actual communication remain separate
 observed outcomes under the receiving update workflow.
 
-## Expired original local profiles
+## Expired or expiring original local profiles
 
 A V8 body can retain valid signed identity and custody after its local operator
 profiles expire. Do not recreate its embodiment, reset credentials or rotate
@@ -257,13 +257,16 @@ above. This option is mutually exclusive with method additions and optional
 controller provisioning/renewal.
 
 The native loader validates current signed body authority and custody at the
-actual current time. Only expired descriptors whose status is still active are
-renewed, with their existing client IDs, methods, keys and profile bindings.
-Unexpired descriptors stay byte-identical; revoked or future-dated profiles
+actual current time. Only active descriptors that are expired or inside their
+renewal window are renewed, with their existing client IDs, methods, keys and
+profile bindings. The window is the last quarter of a descriptor's own validity,
+at most seven days before its expiry (`profile_renewal_due`), so a body can renew
+before it stops instead of only after an outage. Descriptors outside the window
+stay byte-identical; revoked or future-dated profiles
 refuse. The explicit new horizon must cover the finite transaction authorization
 and cannot exceed thirty days from staging. An expired optional receiving
 controller is additionally bounded by the earliest resulting original-role
-expiry; it never outlives an original role that remains unexpired. It does not extend the body's signed
+expiry; it never outlives an original role that is not renewed. It does not extend the body's signed
 identity, grants, authority or any other credential. V7 is deliberately unsupported
 by this recovery; no clock substitution or runtime authentication bypass is used.
 
@@ -275,8 +278,14 @@ exact recovery of an already committed exchange also works after expiry without
 issuing again. Preserve old requests with their original capability IDs. An old
 uncertain request cannot be re-signed under the renewal and called an exact retry.
 
-This is an explicitly authorized local owner operation, not a daemon/model
-capability or automatic renewal timer. Deploy missing methods separately through
+This is a local owner operation, not a daemon/model capability. The body's own
+supervisor may run it as body maintenance through `renew-due-profiles`, which
+reads its pins from the current signed bundle, stages and publishes the same
+checked transaction only when a row is due, keeps the newest published automatic
+transaction as rollback evidence and retains any failed one for review. It runs
+only while that supervisor holds the runtime stopped; it is not Matrix attention,
+peer messaging or a model action. `profile-renewal-status` is its read-only
+schedule. Deploy missing methods separately through
 the existing scoped method upgrade. Verify the actual loaded daemon and its
 selected client after the authorized scoped reload; source tests and staged
 files alone do not establish adoption. Retain a software rollback compatible with
