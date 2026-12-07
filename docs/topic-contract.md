@@ -6,7 +6,8 @@ human–daimon pair and is served by one native session at a time, on any
 harness. This contract says what every topic has from the moment it exists, so
 that its directory, repositories, issues and results make sense without anyone
 arranging them by hand. The [project contract](project-contract.md) covers the
-projects a topic works on.
+projects a topic works on, and the [work standard](work-standard.md) lists
+every clause a topic must meet with its current status.
 
 ## Created complete
 
