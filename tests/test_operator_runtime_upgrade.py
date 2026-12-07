@@ -756,6 +756,42 @@ class CurrentCapabilityUpgradeTests(unittest.TestCase):
                 upgrade._snapshot(retained[0] / "checkpoint")[name], live.get(name)
             )
 
+    def test_body_owned_renewal_tolerates_first_keystore_lock(self):
+        # A tree that never wrote custody since installation has no keystore
+        # lock; its first renewal creates the empty lock and still publishes.
+        self.bundle["schema"] = "dm.runtime.bundle/v8"
+        from daimon_matrix.canonical import canonical_bytes
+
+        (self.source / "runtime.json").write_bytes(canonical_bytes(self.bundle))
+        (self.source / upgrade.KEYSTORE_LOCK).unlink(missing_ok=True)
+        self.expire_profiles(remaining_ms=DAY)
+        before = upgrade._snapshot(self.source)
+        self.assertNotIn(upgrade.KEYSTORE_LOCK, before)
+        result = upgrade.renew_due_profiles(
+            source=self.source, password=PASSWORD, externally_quiesced=True
+        )
+        self.assertEqual(result["state"], "renewed")
+        self.assertEqual((self.source / upgrade.KEYSTORE_LOCK).read_bytes(), b"")
+
+    def test_renewal_successor_refuses_lock_with_content_or_other_files(self):
+        self.expire_profiles(remaining_ms=DAY)
+        before = {k: v for k, v in self.before.items() if k != upgrade.KEYSTORE_LOCK}
+        ready = self.stage()
+        after = upgrade._snapshot(self.transaction / "successor")
+        self.assertEqual(after[upgrade.KEYSTORE_LOCK], b"")
+        upgrade._profile_renewal_successor(before, after, ready["profile_renewal"])
+        for changed in (
+            {**after, upgrade.KEYSTORE_LOCK: b"x"},
+            {**after, ".other.lock": b""},
+        ):
+            with self.assertRaisesRegex(
+                upgrade.UpgradeError, "upgrade_history_or_unrelated_files_changed"
+            ):
+                upgrade._profile_renewal_successor(
+                    before, changed, ready["profile_renewal"]
+                )
+        self.publish()
+
     def test_owner_renewal_exact_lost_publication_replay_after_expiry(self):
         from unittest.mock import patch
 

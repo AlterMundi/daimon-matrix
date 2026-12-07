@@ -712,6 +712,25 @@ def _renewed_profile_expiry(
     return min(horizons)
 
 
+KEYSTORE_LOCK = ".custody.json.lock"
+
+
+def _created_keystore_lock(before: _Snapshot, after: _Snapshot) -> set[str]:
+    """The keystore's own empty lock file, first created by this custody write.
+
+    ``EncryptedKeystore`` serializes writers with ``.custody.json.lock``. A tree
+    that never wrote custody since its installation has none, so the successor
+    of its first renewal or capability upgrade gains it. Only that exact empty
+    regular file is tolerated; any content, or any other new file, still fails
+    the strict successor comparison.
+    """
+    if KEYSTORE_LOCK in before or KEYSTORE_LOCK not in after:
+        return set()
+    if after[KEYSTORE_LOCK] != b"":
+        raise UpgradeError("upgrade_history_or_unrelated_files_changed")
+    return {KEYSTORE_LOCK}
+
+
 def _profile_renewal_successor(
     before: _Snapshot, after: _Snapshot, renewal: Any
 ) -> None:
@@ -776,7 +795,7 @@ def _profile_renewal_successor(
         renewed += 1
     if (
         not renewed
-        or set(before) != set(after)
+        or set(before) | _created_keystore_lock(before, after) != set(after)
         or any(before[name] != after[name] for name in before if name not in allowed)
     ):
         raise UpgradeError("upgrade_history_or_unrelated_files_changed")
@@ -962,7 +981,8 @@ def _capability_successor(
     if (
         found != set(additions)
         or renewed != renew_receiving_controller
-        or set(before) | added_files != set(after)
+        or set(before) | added_files | _created_keystore_lock(before, after)
+        != set(after)
         or any(
             before[name] != after[name] for name in before if name not in allowed_files
         )
