@@ -29,8 +29,9 @@ mirrored to it.
 
 An item's identity is a UUID chosen when it is created, offline and without
 coordination. Its display alias is `<prefix>-<first 8 hex digits>`, for example
-`cg-841fa0af`; tools accept the alias, a longer unambiguous hex prefix or the
-full UUID. A forge number or URL is never an item's identity. Issue numbers on
+`cg-841fa0af`; tools accept, case-insensitively, the alias, the alias with
+more hex digits (8 to 32, without dashes) or the full UUID. Commit trailers
+may cite the full UUID so they never become ambiguous. A forge number or URL is never an item's identity. Issue numbers on
 a forge from before a project adopted the record may be kept in a comment as
 historical references.
 
@@ -55,7 +56,7 @@ Every change is one immutable event file. Fields:
 
 Canonical form: JSON with sorted keys, separators `,` and `:`, UTF-8 without
 ASCII escaping, every string in Unicode NFC, `parents` and `origins` sorted
-and unique. The event id is the first 32 hex digits of the SHA-256 of those
+and unique, no NaN or infinity. The event id is the first 32 hex digits of the SHA-256 of those
 bytes, and the file is `<event-id>.json` holding exactly those bytes. A file
 whose bytes are not canonical or do not hash to its name is invalid.
 
@@ -66,16 +67,19 @@ whose bytes are not canonical or do not hash to its name is invalid.
   that field that are not an ancestor (through `parents`) of another writer of
   the same field. One maximal writer, or several with equal values, gives the
   value. Several different values are an **explicit conflict**: every view shows
-  all of them and the item is in state `conflict` until a later `set` whose
-  parents include every conflicting head chooses a value. Two concurrent
+  all of them and the item is in state `conflict` until a later `set` that
+  descends from every conflicting writer chooses a value (a new event's parents
+  are all current heads, so any later `set` written after the merge does). Two concurrent
   settlements with different values conflict again. Nothing is overwritten
   silently.
-- **State.** The `state` field; `done`, `withdrawn` and `closed` are closed,
-  any other value is open. Default `open`.
+- **State.** The `state` field, compared case-insensitively; `done`,
+  `withdrawn` and `closed` are closed, any other value is open. Default
+  `open`.
 - **Order.** Comments and links appear in topological order of the event graph,
   ties broken by event id.
-- **Withdrawal.** Events are never deleted or changed. A `tombstone` hides a
-  comment's text or a link in views; the original stays in history. An item is
+- **Withdrawal.** Events are never deleted or changed. A `tombstone` may only
+  target a comment or a commit link and hides it in views; the original stays
+  in history. Fields change only through `set`. An item is
   withdrawn by setting its state.
 
 ## Reconciliation
@@ -84,16 +88,29 @@ Clones exchange record changes with ordinary Git (push, fetch, bundles, any
 peer). New events are new files, so merging record changes never conflicts
 textually. Only `STATE.md` can conflict; it is resolved by regenerating it.
 `work_record.py check` validates every event, its parents and the single
-`create` per item; `check --base <rev>` also fails when an event present at
-`<rev>` was removed or changed. Run it before accepting a merge.
+`create` per item, and fails when an event present at HEAD, at any parent of
+HEAD or at ORIG_HEAD was removed or changed, so a deletion merged from a peer
+is caught at the merge (`--base <rev>` checks other revisions, for example
+the main branch in CI). `work_record.py install-hook` installs a post-merge
+hook that runs it. Files whose names start with a dot (interrupted writes)
+are ignored.
 
 ## Generated summary
 
 `STATE.md` is a pure function of the record tree and the plan and progress
-files named in `project.json` (cited by path and content digest). It has no
+files named in `project.json` (cited by path and the digest of their content
+with line endings normalized to LF). It has no
 generation time and lists items by state, sorted by UUID, with conflicts
 first. `state --check` fails when the committed file differs from a fresh
 render. It never reads `git log`: commit links are `link_commit` events.
+
+## Gate interface
+
+`work_record.py ref <item>` prints the item's alias, UUID, title and state as
+one JSON line and exits 0 when the item is open, 3 when closed, 4 when its
+state is in conflict, 2 for an unknown item or malformed reference and 5 when
+no record is found or the record fails validation. Gates call it locally; no
+network is involved.
 
 ## Working mode
 

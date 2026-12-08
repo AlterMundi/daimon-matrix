@@ -179,5 +179,75 @@ class WorkRecordAcceptanceTests(unittest.TestCase):
         self.assertEqual(self.a.tool("state", "--check", check=False).returncode, 1)
 
 
+    def test_peer_deletion_is_caught_after_a_real_merge(self):
+        victim = next(p for p in (self.b.path / "record" / "items" / self.first).iterdir()
+                      if b'"kind":"comment"' in p.read_bytes())
+        self.b.git("rm", "-q", str(victim))
+        self.b.commit("drop a comment")
+        self.assertEqual(self.a.tool("check").returncode, 0)
+        self.b.bundle_to(self.a, "b-drop")
+        result = self.a.tool("check", check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("append-only", result.stderr)
+
+    def test_ref_exit_codes_tell_gates_why(self):
+        self.a.tool("set", self.second, "state", "x")
+        self.a.commit("a")
+        self.b.tool("set", self.second, "state", "y")
+        self.b.commit("b")
+        self.b.bundle_to(self.a, "b")
+        self.assertEqual(self.a.tool("ref", self.second, check=False).returncode, 4)
+        self.assertEqual(self.a.tool("ref", "not-a-ref", check=False).returncode, 2)
+        (self.a.path / "record" / "items" / self.first / ("0" * 32 + ".json")).write_text("{}")
+        self.assertEqual(self.a.tool("ref", self.first, check=False).returncode, 5)
+        missing = subprocess.run([sys.executable, "-I", str(TOOL), "ref", "wr-12345678", "--root",
+                                  str(self.tmp / "nowhere")], capture_output=True)
+        self.assertEqual(missing.returncode, 5)
+
+    def test_tombstone_withdraws_comments_only(self):
+        comment = self.a.tool("comment", self.first, "to withdraw").stdout.strip()
+        setting = self.a.tool("set", self.first, "owner", "bob").stdout.strip()
+        self.assertEqual(self.a.tool("tombstone", self.first, setting, check=False).returncode, 2)
+        self.a.tool("tombstone", self.first, comment)
+        texts = [c["text"] for c in self.show(self.a, self.first)["comments"]]
+        self.assertIn("[withdrawn]", texts)
+        self.assertNotIn("to withdraw", texts)
+
+    def test_canonical_form_is_pinned_and_locale_independent(self):
+        sys.path.insert(0, str(TOOL.parent))
+        try:
+            import work_record
+        finally:
+            sys.path.pop(0)
+        event = {"schema": "work-record/event/v1", "item": "00000000-0000-4000-8000-000000000000", "kind": "create",
+                 "actor": "a", "at": "2026-01-01T00:00:00Z", "parents": [], "origins": ["o2", "o1"],
+                 "fields": {"title": "Café ñ"}}
+        raw = work_record.canonical(event)
+        self.assertEqual(raw, '{"actor":"a","at":"2026-01-01T00:00:00Z","fields":{"title":"Café ñ"},'
+                              '"item":"00000000-0000-4000-8000-000000000000","kind":"create","origins":["o1","o2"],'
+                              '"parents":[],"schema":"work-record/event/v1"}'.encode("utf-8"))
+        self.assertEqual(work_record.event_id(raw), __import__("hashlib").sha256(raw).hexdigest()[:32])
+        self.a.tool("new", "Mañana → listo")
+        env = {**os.environ, **ENV, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONIOENCODING": "ascii"}
+        result = subprocess.run([sys.executable, "-I", str(TOOL), "state", "--root", str(self.a.path / "record")],
+                                capture_output=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Mañana".encode("utf-8"), result.stdout)
+
+    def test_plan_line_endings_do_not_change_state(self):
+        plan = self.a.path / "PLAN.md"
+        before = self.a.tool("state").stdout
+        plan.write_bytes(plan.read_bytes().replace(b"\n", b"\r\n"))
+        self.assertEqual(self.a.tool("state").stdout, before)
+
+    def test_options_after_subcommand_and_case_insensitive_refs(self):
+        alias = "WR-" + self.first.replace("-", "")[:8].upper()
+        result = subprocess.run([sys.executable, "-I", str(TOOL), "set", alias, "state", "Done",
+                                 "--root", str(self.a.path / "record"), "--actor", "late"],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.a.tool("ref", alias, check=False).returncode, 3)
+
+
 if __name__ == "__main__":
     unittest.main()
