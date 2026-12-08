@@ -12,7 +12,7 @@ later edit that saw both settles it. STATE.md is generated from the record only.
     work_record.py comment ITEM "text"        work_record.py set ITEM FIELD VALUE
     work_record.py link-commit ITEM REPO SHA  work_record.py tombstone ITEM EVENT
     work_record.py list [--all] [--json]      work_record.py show ITEM
-    work_record.py ref ITEM        exit 0 open, 3 closed, 4 conflict, 2 unknown, 5 no/invalid record
+    work_record.py ref ITEM        exit 0 open, 3 closed, 4 conflict, 2 unknown, 5 no/invalid record, 64 usage
     work_record.py check [--base REV]         work_record.py state [--write|--check]
     work_record.py install-hook               (post-merge check in this repository)
 
@@ -44,7 +44,15 @@ FIELD = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 PREFIX = re.compile(r"^[a-z][a-z0-9]{0,11}$")
 EVENT_ID = re.compile(r"^[0-9a-f]{32}$")
 MAX_EVENT = 64 * 1024
-EXIT_CLOSED, EXIT_CONFLICT, EXIT_UNKNOWN, EXIT_NO_RECORD = 3, 4, 2, 5
+EXIT_CLOSED, EXIT_CONFLICT, EXIT_UNKNOWN, EXIT_NO_RECORD, EXIT_USAGE = 3, 4, 2, 5, 64
+
+
+class Parser(argparse.ArgumentParser):
+    """Usage errors exit 64, distinct from an unknown item (2)."""
+
+    def error(self, message):
+        self.print_usage(sys.stderr)
+        self.exit(EXIT_USAGE, f"{self.prog}: error: {message}\n")
 BT = "\u0060"
 
 
@@ -461,11 +469,11 @@ def _write_atomic(path: Path, data: bytes):
 
 
 def main(argv=None) -> int:
-    common = argparse.ArgumentParser(add_help=False)
+    common = Parser(add_help=False)
     common.add_argument("--root", default=argparse.SUPPRESS)
     common.add_argument("--actor", default=argparse.SUPPRESS)
-    ap = argparse.ArgumentParser(description="Distributed work record", parents=[common])
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    ap = Parser(description="Distributed work record", parents=[common])
+    sub = ap.add_subparsers(dest="cmd", required=True, parser_class=Parser)
     add = lambda name: sub.add_parser(name, parents=[common])
     s = add("init")
     s.add_argument("--prefix", required=True)

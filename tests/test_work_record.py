@@ -247,6 +247,9 @@ class WorkRecordAcceptanceTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.a.tool("ref", alias, check=False).returncode, 3)
+        self.assertEqual(self.a.tool("ref", check=False).returncode, 64)
+        dashed = self.a.tool("new", "--", "-starts with a dash")
+        self.assertTrue(dashed.stdout.startswith("wr-"))
 
 
 if __name__ == "__main__":

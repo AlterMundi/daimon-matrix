@@ -108,8 +108,9 @@ render. It never reads `git log`: commit links are `link_commit` events.
 
 `work_record.py ref <item>` prints the item's alias, UUID, title and state as
 one JSON line and exits 0 when the item is open, 3 when closed, 4 when its
-state is in conflict, 2 for an unknown item or malformed reference and 5 when
-no record is found or the record fails validation. Gates call it locally; no
+state is in conflict, 2 for an unknown item or malformed reference, 5 when no
+record is found or the record fails validation and 64 for a usage error.
+Arguments that may start with a dash follow `--`. Gates call it locally; no
 network is involved.
 
 ## Working mode
