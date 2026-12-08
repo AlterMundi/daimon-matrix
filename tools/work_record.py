@@ -7,8 +7,9 @@ hash of its canonical content. Clones exchange events with ordinary Git; two
 edits of one field that do not see each other stay an explicit conflict until a
 later edit that saw both settles it. STATE.md is generated from the record only.
 
-    work_record.py init --prefix cg --name compaii-goals [--plan F] [--progress F]
+    work_record.py init --prefix eg --name example-goals [--plan F] [--progress F]
     work_record.py new "Title" [--origin ID]... [--owner O] [--state open]
+    states: open, in-progress, blocked (open); done, withdrawn, closed (closed)
     work_record.py comment ITEM "text"        work_record.py set ITEM FIELD VALUE
     work_record.py link-commit ITEM REPO SHA  work_record.py tombstone ITEM EVENT
     work_record.py list [--all] [--json]      work_record.py show ITEM
@@ -40,6 +41,9 @@ EVENT_SCHEMA = "work-record/event/v1"
 PROJECT_SCHEMA = "work-record/project/v1"
 KINDS = ("create", "set", "comment", "link_commit", "tombstone")
 CLOSED = ("done", "withdrawn", "closed")
+# Protocol tokens, never display text; surfaces localize their own labels.
+STATES = ("open", "in-progress", "blocked") + CLOSED
+CONFLICT = "conflict"  # reserved: derived when concurrent writers disagree, never written
 FIELD = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 PREFIX = re.compile(r"^[a-z][a-z0-9]{0,11}$")
 EVENT_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -62,6 +66,19 @@ class RecordError(Exception):
 
 class NoRecord(RecordError):
     pass
+
+
+class UsageError(RecordError):
+    pass
+
+
+def state_token(value: str) -> str:
+    token = value.strip().lower()
+    if token == CONFLICT:
+        raise UsageError("state 'conflict' is reserved; it is derived from disagreeing writers")
+    if token not in STATES:
+        raise UsageError(f"unknown state {value!r}; use one of: {', '.join(STATES)}")
+    return token
 
 
 def strict_json(raw):
@@ -100,6 +117,24 @@ def alias(prefix: str, item: str) -> str:
     return f"{prefix}-{item.replace('-', '')[:8]}"
 
 
+def event_problem(raw: bytes, name: str, item_dir: str) -> str | None:
+    """Why the bytes of file name in item directory item_dir are not a valid event, or None."""
+    if not name.endswith(".json") or not EVENT_ID.match(name[:-5]):
+        return "not an event file"
+    try:
+        event = strict_json(raw)
+        ok = canonical(event) == raw and event_id(raw) == name[:-5]
+    except (ValueError, TypeError, AttributeError, RecordError):
+        ok = False
+    if not ok or len(raw) > MAX_EVENT:
+        return "content does not match its id"
+    try:
+        item = str(uuid.UUID(item_dir))
+    except ValueError:
+        return "not in an item directory"
+    return Record._invalid(event, item)
+
+
 class Record:
     def __init__(self, root: Path):
         self.root = root
@@ -113,7 +148,13 @@ class Record:
         self.prefix = self.project["prefix"]
         self.items: dict[str, dict[str, dict]] = {}
         self.errors: list[str] = []
+        self.item_errors: dict[str, list[str]] = {}
         self._load()
+
+    def _error(self, message: str, item: str | None = None):
+        self.errors.append(message)
+        if item:
+            self.item_errors.setdefault(item, []).append(message)
 
     @property
     def project_dir(self) -> Path:
@@ -124,42 +165,43 @@ class Record:
         if not items.is_dir():
             return
         for item_dir in sorted(items.iterdir()):
+            if item_dir.name.startswith("."):
+                continue
             try:
                 item = str(uuid.UUID(item_dir.name))
             except ValueError:
-                self.errors.append(f"{item_dir.name}: not an item UUID")
+                self._error(f"{item_dir.name}: not an item UUID")
+                continue
+            if not item_dir.is_dir():
+                self._error(f"{item_dir.name}: not an item directory", item)
                 continue
             if item != item_dir.name:
-                self.errors.append(f"{item_dir.name}: item directory is not a canonical UUID")
+                self._error(f"{item_dir.name}: item directory is not a canonical UUID", item)
             events = {}
             for path in sorted(item_dir.iterdir()):
                 name = path.name
                 if name.startswith("."):
                     continue  # an interrupted write's temporary file
-                if not name.endswith(".json") or not EVENT_ID.match(name[:-5]):
-                    self.errors.append(f"{item_dir.name}/{name}: not an event file")
+                if not path.is_file():
+                    self._error(f"{item_dir.name}/{name}: not an event file", item)
                     continue
-                raw = path.read_bytes()
                 try:
-                    event = strict_json(raw)
-                    ok = canonical(event) == raw and event_id(raw) == name[:-5]
-                except (ValueError, TypeError, RecordError):
-                    ok = False
-                if not ok or len(raw) > MAX_EVENT:
-                    self.errors.append(f"{item_dir.name}/{name}: content does not match its id")
+                    raw = path.read_bytes()
+                except OSError as exc:
+                    self._error(f"{item_dir.name}/{name}: unreadable ({exc.strerror})", item)
                     continue
-                problem = self._invalid(event, item)
+                problem = event_problem(raw, name, item)
                 if problem:
-                    self.errors.append(f"{item_dir.name}/{name}: {problem}")
+                    self._error(f"{item_dir.name}/{name}: {problem}", item)
                     continue
-                events[name[:-5]] = event
+                events[name[:-5]] = strict_json(raw)
             creates = [i for i, e in events.items() if e["kind"] == "create"]
             if len(creates) != 1:
-                self.errors.append(f"{alias(self.prefix, item)}: {len(creates)} create events (exactly one required)")
+                self._error(f"{alias(self.prefix, item)}: {len(creates)} create events (exactly one required)", item)
             for eid, event in events.items():
                 for parent in event["parents"]:
                     if parent not in events:
-                        self.errors.append(f"{alias(self.prefix, item)}/{eid}: missing parent {parent}")
+                        self._error(f"{alias(self.prefix, item)}/{eid}: missing parent {parent}", item)
             self.items[item] = events
 
     @staticmethod
@@ -191,8 +233,10 @@ class Record:
         if kind == "link_commit" and not (isinstance(event.get("repository"), str)
                                           and re.fullmatch(r"[0-9a-f]{7,64}", str(event.get("commit")))):
             return "link_commit needs repository and commit"
-        if kind == "set" and event["field"] == "state" and not isinstance(event.get("value"), str):
-            return "state must be text"
+        if kind == "set" and event["field"] == "state" and event.get("value") not in STATES:
+            return "state must be one of " + ", ".join(STATES)
+        if kind == "create" and "state" in event["fields"] and event["fields"]["state"] not in STATES:
+            return "state must be one of " + ", ".join(STATES)
         if kind == "tombstone" and not EVENT_ID.match(str(event.get("target"))):
             return "tombstone needs a target event"
         return None
@@ -288,9 +332,9 @@ class Record:
                                  "text": "[withdrawn]" if eid in hidden else event["text"]})
             elif event["kind"] == "link_commit" and eid not in hidden:
                 links.append({"repository": event["repository"], "commit": event["commit"]})
-        state = str(fields.get("state") or "open").strip().lower()
+        state = fields.get("state") or "open"
         return {"item": item, "alias": alias(self.prefix, item), "title": fields.get("title"),
-                "state": "conflict" if "state" in conflicts else state,
+                "state": CONFLICT if "state" in conflicts else state,
                 "open": "state" not in conflicts and state not in CLOSED,
                 "fields": fields, "conflicts": conflicts, "origins": sorted(origins),
                 "comments": comments, "links": links, "heads": self.heads(item)}
@@ -347,7 +391,7 @@ class Record:
         groups: dict[str, list[dict]] = {}
         for v in views:
             groups.setdefault(v["state"], []).append(v)
-        rank = lambda s: (s in CLOSED, s not in ("conflict", "in-progress"), s)
+        rank = lambda s: -1 if s == CONFLICT else STATES.index(s)
         for state in sorted(groups, key=rank):
             lines += [f"## {state} ({len(groups[state])})", ""]
             for v in groups[state]:
@@ -426,22 +470,37 @@ def check_base(record: Record, base: str) -> list[str]:
     algorithm = "sha256" if _git(top, "rev-parse", "--show-object-format").strip() == "sha256" else "sha1"
     _git(top, "rev-parse", "--verify", "-q", f"{base}^{{commit}}")
     errors = []
-    for line in _git(top, "ls-tree", "-r", base, "--", rel).splitlines():
-        meta, _, path = line.partition("\t")
+    # -z: paths unquoted and NUL-terminated, so non-ASCII project paths match the working tree
+    for entry in _git(top, "ls-tree", "-r", "-z", base, "--", rel).split("\0"):
+        if not entry:
+            continue
+        meta, _, path = entry.partition("\t")
         blob = meta.split()[2]
         current = top / path
-        if Path(path).name.startswith("."):
+        name = Path(path).name
+        if name.startswith("."):
+            continue
+        if current.is_file() and _blob_id(current.read_bytes(), algorithm) == blob:
+            continue
+        # repairing a file that was never a valid event is allowed: no valid history is lost
+        old = subprocess.run(["git", "-C", str(top), "cat-file", "blob", blob], capture_output=True).stdout
+        if event_problem(old, name, Path(path).parent.name):
             continue
         if not current.is_file():
             errors.append(f"{path}: event removed since {base} (the record is append-only; use tombstone)")
-        elif _blob_id(current.read_bytes(), algorithm) != blob:
+        else:
             errors.append(f"{path}: event changed since {base}")
     return errors
 
 
 HOOK = """#!/bin/sh
 # Installed by work_record.py: refuse silently merged removals of record events.
-exec python3 -I {tool} --root {root} check || {{
+tool={tool}
+if [ ! -f "$tool" ]; then
+    echo "work record hook: $tool not found; run work_record.py install-hook again" >&2
+    exit 1
+fi
+python3 -I "$tool" --root {root} check || {{
     echo "work record check failed after merge; inspect before committing (git merge --abort or git reset --merge ORIG_HEAD)" >&2
     exit 1
 }}
@@ -543,7 +602,7 @@ def main(argv=None) -> int:
             item = str(uuid.UUID(a.item_id)) if a.item_id else str(uuid.uuid4())
             if item in record.items:
                 raise RecordError(f"Item {item} already exists")
-            fields = {"title": a.title, "state": a.state.strip().lower()}
+            fields = {"title": a.title, "state": state_token(a.state)}
             if a.owner:
                 fields["owner"] = a.owner
             for pair in a.field:
@@ -558,7 +617,7 @@ def main(argv=None) -> int:
             if a.cmd == "comment":
                 eid = record.append(item, "comment", actor, text=a.text, origins=a.origin)
             elif a.cmd == "set":
-                value = a.value.strip().lower() if a.field == "state" else a.value
+                value = state_token(a.value) if a.field == "state" else a.value
                 eid = record.append(item, "set", actor, field=a.field, value=value, origins=a.origin)
             elif a.cmd == "link-commit":
                 eid = record.append(item, "link_commit", actor, repository=a.repository, commit=a.commit.lower())
@@ -582,9 +641,15 @@ def main(argv=None) -> int:
         elif a.cmd == "show":
             out.append(json.dumps(record.view(record.resolve(a.item)), indent=2, ensure_ascii=False))
         elif a.cmd == "ref":
+            item = record.resolve(a.item)
+            if record.item_errors.get(item):
+                for e in record.item_errors[item]:
+                    _emit(f"work_record: {e}\n", sys.stderr)
+                raise NoRecord(f"{alias(record.prefix, item)} fails validation; see specs/work-record.md (repair)")
             if record.errors:
-                raise NoRecord("the record fails validation; run work_record.py check")
-            v = record.view(record.resolve(a.item))
+                _emit(f"work_record: warning: {len(record.errors)} validation errors elsewhere in the record; "
+                      "run work_record.py check\n", sys.stderr)
+            v = record.view(item)
             _emit(json.dumps({k: v[k] for k in ("alias", "item", "title", "state", "open")}, ensure_ascii=False) + "\n")
             return 0 if v["open"] else EXIT_CONFLICT if v["state"] == "conflict" else EXIT_CLOSED
         elif a.cmd == "conflicts":
@@ -602,8 +667,8 @@ def main(argv=None) -> int:
             return 1 if errors else 0
         elif a.cmd == "install-hook":
             hooks = Path(_git(record.root, "rev-parse", "--git-path", "hooks").strip())
-            if not hooks.is_absolute():
-                hooks = Path(_git(record.root, "rev-parse", "--show-toplevel").strip()) / hooks
+            if not hooks.is_absolute():  # git prints it relative to the directory it ran in
+                hooks = (record.root / hooks).resolve()
             hooks.mkdir(parents=True, exist_ok=True)
             hook = hooks / "post-merge"
             if hook.exists() and "work_record.py" not in hook.read_text(encoding="utf-8", errors="replace"):
@@ -626,6 +691,9 @@ def main(argv=None) -> int:
         if out:
             _emit("\n".join(out) + "\n")
         return 0
+    except UsageError as exc:
+        _emit(f"work_record: {exc}\n", sys.stderr)
+        return EXIT_USAGE
     except NoRecord as exc:
         _emit(f"work_record: {exc}\n", sys.stderr)
         return EXIT_NO_RECORD

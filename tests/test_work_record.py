@@ -123,14 +123,14 @@ class WorkRecordAcceptanceTests(unittest.TestCase):
         self.assertEqual(self.a.tool("state").stdout, self.b.tool("state").stdout)
 
     def test_concurrent_settlements_conflict_again(self):
-        self.a.tool("set", self.second, "state", "x")
+        self.a.tool("set", self.second, "state", "blocked")
         self.a.commit("a")
-        self.b.tool("set", self.second, "state", "y")
+        self.b.tool("set", self.second, "state", "in-progress")
         self.b.commit("b")
         self.exchange()
-        self.a.tool("set", self.second, "state", "x")
+        self.a.tool("set", self.second, "state", "blocked")
         self.a.commit("a settles")
-        self.b.tool("set", self.second, "state", "y")
+        self.b.tool("set", self.second, "state", "in-progress")
         self.b.commit("b settles")
         self.exchange()
         for clone in (self.a, self.b):
@@ -178,6 +178,91 @@ class WorkRecordAcceptanceTests(unittest.TestCase):
         state.write_text(state.read_text() + "hand edit\n")
         self.assertEqual(self.a.tool("state", "--check", check=False).returncode, 1)
 
+    def test_state_is_a_fixed_set_of_protocol_tokens(self):
+        for value in ("someday", "conflict", "Conflict"):
+            result = self.a.tool("set", self.first, "state", value, check=False)
+            self.assertEqual(result.returncode, 64, value)
+        self.assertEqual(self.a.tool("new", "Bad", "--state", "later", check=False).returncode, 64)
+        self.assertEqual(self.a.tool("new", "Bad", "--state", "conflict", check=False).returncode, 64)
+        self.a.tool("set", self.first, "state", " In-Progress ")
+        self.assertEqual(self.show(self.a, self.first)["state"], "in-progress")
+        # a well-formed event whose state is not a token is invalid, wherever it came from
+        sys.path.insert(0, str(TOOL.parent))
+        try:
+            import work_record
+        finally:
+            sys.path.pop(0)
+        heads = self.show(self.a, self.first)["heads"]
+        event = {"schema": "work-record/event/v1", "item": self.first, "kind": "set", "actor": "peer",
+                 "at": "2026-01-01T00:00:00Z", "parents": heads, "origins": [], "field": "state", "value": "later"}
+        raw = work_record.canonical(event)
+        (self.a.path / "record" / "items" / self.first / (work_record.event_id(raw) + ".json")).write_bytes(raw)
+        result = self.a.tool("check", check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("state must be one of", result.stderr)
+        self.assertEqual(self.a.tool("ref", self.first, check=False).returncode, 5)
+        self.assertEqual(self.a.tool("ref", self.second, check=False).returncode, 0)
+
+    def test_non_ascii_project_path_checks_cleanly(self):
+        repo = Clone(self.tmp / "nonascii", "gamma")
+        repo.path.mkdir()
+        repo.git("init", "-q")
+        root = repo.path / "diseño" / "record"
+        subprocess.run([sys.executable, "-I", str(TOOL), "--root", str(root), "init", "--prefix", "ds",
+                        "--name", "diseño"], check=True, capture_output=True)
+        run = lambda *args, check=True: subprocess.run(
+            [sys.executable, "-I", str(TOOL), "--root", str(root), "--actor", "gamma", *args],
+            capture_output=True, text=True, cwd=repo.path, check=check, env={**os.environ, **ENV})
+        item = run("new", "Plano").stdout.split()[1]
+        run("comment", item, "nota")
+        repo.commit("record")
+        result = run("check", "--base", "HEAD", check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        victim = next(p for p in (root / "items" / item).iterdir() if b'"kind":"comment"' in p.read_bytes())
+        victim.unlink()
+        result = run("check", "--base", "HEAD", check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("append-only", result.stderr)
+        self.assertIn("diseño", result.stderr)
+
+    def test_invalid_event_file_can_be_removed_as_repair(self):
+        bad = self.a.path / "record" / "items" / self.first / ("0" * 32 + ".json")
+        bad.write_text("{}")
+        self.a.commit("a peer's invalid file")
+        self.assertEqual(self.a.tool("check", check=False).returncode, 1)
+        self.a.git("rm", "-q", str(bad))
+        self.a.commit("remove the invalid file")
+        result = self.a.tool("check", "--base", "HEAD~1", "--base", "HEAD", check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_stray_entries_are_errors_not_crashes(self):
+        items = self.a.path / "record" / "items"
+        (items / "00000000-0000-4000-8000-000000000001").write_text("not a directory")
+        (items / self.first / ("1" * 32 + ".json")).mkdir()
+        result = self.a.tool("check", check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertIn("not an item directory", result.stderr)
+        self.assertIn("not an event file", result.stderr)
+        self.assertEqual(self.a.tool("ref", self.second, check=False).returncode, 0)
+        self.assertEqual(self.a.tool("ref", self.first, check=False).returncode, 5)
+
+    def test_post_merge_hook_reports_recovery(self):
+        hook = Path(self.a.tool("install-hook").stdout.strip())
+        self.assertNotIn("exec ", hook.read_text())
+        victim = next(p for p in (self.b.path / "record" / "items" / self.first).iterdir()
+                      if b'"kind":"comment"' in p.read_bytes())
+        self.b.git("rm", "-q", str(victim))
+        self.b.commit("drop a comment")
+        bundle = self.tmp / "drop.bundle"
+        self.b.git("bundle", "create", str(bundle), "main")
+        self.a.git("fetch", "-q", str(bundle), "main:refs/peer/drop")
+        merged = self.a.git("merge", "--no-edit", "refs/peer/drop", check=False)
+        self.assertIn("work record check failed after merge", merged.stderr)
+        hook.write_text(hook.read_text().replace(str(TOOL), str(self.tmp / "gone.py")))
+        missing = subprocess.run(["sh", str(hook)], capture_output=True, text=True, cwd=self.a.path)
+        self.assertEqual(missing.returncode, 1)
+        self.assertIn("not found", missing.stderr)
 
     def test_peer_deletion_is_caught_after_a_real_merge(self):
         victim = next(p for p in (self.b.path / "record" / "items" / self.first).iterdir()
@@ -191,15 +276,19 @@ class WorkRecordAcceptanceTests(unittest.TestCase):
         self.assertIn("append-only", result.stderr)
 
     def test_ref_exit_codes_tell_gates_why(self):
-        self.a.tool("set", self.second, "state", "x")
+        self.a.tool("set", self.second, "state", "blocked")
         self.a.commit("a")
-        self.b.tool("set", self.second, "state", "y")
+        self.b.tool("set", self.second, "state", "in-progress")
         self.b.commit("b")
         self.b.bundle_to(self.a, "b")
         self.assertEqual(self.a.tool("ref", self.second, check=False).returncode, 4)
         self.assertEqual(self.a.tool("ref", "not-a-ref", check=False).returncode, 2)
         (self.a.path / "record" / "items" / self.first / ("0" * 32 + ".json")).write_text("{}")
         self.assertEqual(self.a.tool("ref", self.first, check=False).returncode, 5)
+        # an invalid event in one item does not block gates on another; it is reported
+        other = self.a.tool("ref", self.second, check=False)
+        self.assertEqual(other.returncode, 4)
+        self.assertIn("validation errors elsewhere", other.stderr)
         missing = subprocess.run([sys.executable, "-I", str(TOOL), "ref", "wr-12345678", "--root",
                                   str(self.tmp / "nowhere")], capture_output=True)
         self.assertEqual(missing.returncode, 5)
