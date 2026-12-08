@@ -95,6 +95,10 @@ Non-negotiable operating rules:
   human messages, merges and deploys are never blocked: follow the Skills
   `subagent-orchestration` skill (self-contained brief, one worktree per writer,
   PRs, the session merges and deploys, verify the real result).
+- Significant changes get an independent adversarial-constructive review of the
+  plan (optional) and of the final commits before deploy or publish. Fix the
+  findings first and record the lessons in your own memory; small changes skip
+  it (Skills `subagent-orchestration`, "Review significant changes").
 
 Evidence discipline — these three cost a red head and a corrected public record:
 
