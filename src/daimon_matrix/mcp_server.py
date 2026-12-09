@@ -1240,6 +1240,8 @@ def _tool_params(name: str, arguments: Any) -> tuple[str, dict[str, Any], str | 
     return method, params, operation_id
 
 
+_DEFAULT_THREAD_NAMESPACE = uuid.UUID("6f1d2c3b-8a4e-4f5d-9c7b-2e1a0d3f4b5c")
+
 # Recovery is an explicit closed variant of the existing send capability.
 # It cannot carry replacement speech, destination, thread or caller-made proofs.
 _send_schema = MESSAGING_TOOL_CONTRACTS["messaging_send"][1]
@@ -1253,7 +1255,7 @@ _send_schema["properties"].update(
 _send_schema["required"] = ["channel_id"]
 _send_schema["oneOf"] = [
     {
-        "required": ["send_id", "thread_id", "text"],
+        "required": ["send_id", "text"],
         "not": {
             "anyOf": [
                 {"required": [key]}
@@ -1294,6 +1296,15 @@ def _messaging_tool_params(
             required = {"schema", "channel_id", "original_send_id", "recovery_id"}
             allowed = required | {"operation_id"}
         else:
+            # A new conversation's thread defaults to one derived from send_id, so
+            # a client that drops the advertised oneOf still sends, and a retry with
+            # the same send_id names the same thread.
+            if "thread_id" not in arguments and isinstance(arguments.get("send_id"), str):
+                try:
+                    arguments = {**arguments, "thread_id": str(uuid.uuid5(
+                        _DEFAULT_THREAD_NAMESPACE, str(uuid.UUID(arguments["send_id"]))))}
+                except ValueError:
+                    pass
             required = {"channel_id", "send_id", "thread_id", "text"}
             allowed -= {"schema", "original_send_id", "recovery_id"}
     if not required <= set(arguments) or not set(arguments) <= allowed:

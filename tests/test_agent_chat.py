@@ -65,6 +65,21 @@ class AgentChatTests(unittest.TestCase):
                     "messaging_send", base | {"coordination": invalid}
                 )
 
+    def test_send_without_thread_id_derives_a_stable_thread_from_send_id(self):
+        from daimon_matrix.mcp_server import MESSAGING_TOOL_CONTRACTS, _messaging_tool_params
+
+        send_id = str(uuid.uuid4())
+        base = dict(channel_id="out", send_id=send_id, text="speech")
+        _, first, _ = _messaging_tool_params("messaging_send", base)
+        _, again, _ = _messaging_tool_params("messaging_send", base)
+        self.assertEqual(first["thread_id"], again["thread_id"])
+        self.assertEqual(str(uuid.UUID(first["thread_id"])), first["thread_id"])
+        explicit = str(uuid.uuid4())
+        _, chosen, _ = _messaging_tool_params("messaging_send", base | {"thread_id": explicit})
+        self.assertEqual(chosen["thread_id"], explicit)
+        variant = MESSAGING_TOOL_CONTRACTS["messaging_send"][1]["oneOf"][0]
+        self.assertNotIn("thread_id", variant["required"])
+
     def tooling_fixture(
         self, *, disabled=False, binding_filename="binding.json", startup=""
     ):
