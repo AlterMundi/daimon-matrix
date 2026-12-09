@@ -25,7 +25,7 @@ private operations record, not here.
 | --- | --- |
 | 1. Permanent topic workspace | Exists for new topics; Partial for existing topics |
 | 2. Repositories as own checkouts with a project link | Partial |
-| 3. Distributed issue record | Gap |
+| 3. Distributed issue record | Partial |
 | 4. Topic created complete by Gateway | Partial |
 | 5. Mailbox messaging with the echo in the general conversation | Partial |
 | 6. Standing identity block | Partial |
@@ -89,25 +89,30 @@ and project link have been verified working.
 - Two authorized collaborators can recover the open issues, their discussions
   and their commit links without a forge such as GitHub and without the
   original server, from what they already hold or from any peer copy.
-- Every item has a stable identifier that does not depend on a forge. A forge
-  number or URL is one locator of the item, not its identity.
+- Every item has a stable identifier that does not depend on a forge. Issue
+  numbers on a forge from before a project adopted its record are historical
+  references only.
 - Work done offline reconciles later by stable identifier. Concurrent changes
   that cannot be merged are kept as explicit conflicts for a person or daimon
   to resolve; nothing is silently overwritten.
-- There is one authoritative record per item. A forge is a mirror of the
-  record, not the authority. Cards and other projections show the item and act
-  on it through its record.
+- There is one authoritative record per item, kept in the project's own
+  storage. A forge mirrors only the repository; issues are not mirrored to it.
+  Cards and other projections show the item and act on it through its record.
 - A `STATE.md` summary is generated from that history and never edited by
   hand.
 
-**Exists.** The rule is stated in the project contract. Gateway's migration
-contract already requires issue references in checkpoints to carry an issue
-UUID, a provider or locator and provenance, so that a GitHub URL is only one
-locator. This repository generates `CURRENT-STATE.md` from source data, which
-is the intended pattern for `STATE.md`.
+**Exists.** The record format is specified in
+[`specs/work-record.md`](../specs/work-record.md) and implemented by
+`tools/work_record.py` (create, comment, set, commit links, conflicts,
+append-only check and a generated `STATE.md`). `tests/test_work_record.py`
+runs the acceptance test below. Gateway's migration contract already requires
+issue references in checkpoints to carry an issue UUID and provenance; the
+record's item UUID is that identifier.
 
-**Gap.** No issue record that satisfies the rule is implemented yet. It is the
-precondition for calling any project fully migrated. Acceptance: two
+**Partial.** One pilot project uses the record. Gates that require a record
+reference before work is dispatched, committed or deployed are not in place
+yet. A record is the precondition for calling any project fully migrated.
+Acceptance: two
 independent clones, with the forge and the original server unreachable, each
 list the same open issues with their discussions and commit links; each edits
 the same issue offline; after exchanging changes both see the same merged

@@ -9,10 +9,10 @@ issues. This applies to software, games, stories, designs and other creative
 work. The person can start by describing or playing with the idea in their
 usual surface. The daimon handles project setup as part of making the thing.
 
-Reuse the project's existing tracker where there is one. A project with no
-forge account still has an issue record with stable identifiers, state and
-references an authorized collaborator can recover. Keep one authoritative
-record for each item. A Questbook card can show and act on a linked issue;
+Keep the project's issues in its own distributed work record
+([`specs/work-record.md`](../specs/work-record.md)), with stable identifiers,
+state and references an authorized collaborator can recover with or without a
+forge account. Keep one authoritative record for each item. A Questbook card can show and act on a linked issue;
 its issue status comes from that issue's writer. Cards can also own quests
 whose state belongs to the shared board. Keep a short conversation or a
 one-off answer in the topic without requiring a project.
@@ -247,7 +247,8 @@ authorized collaborators can recover the open issues, their discussions and
 their commit links without a forge or the original server. Offline work
 reconciles later with stable identifiers and explicit conflicts, and a
 generated state summary is derived from that history. A forge such as GitHub
-is one mirror, not the authority.
+mirrors only the repository; issues live in the project's record and are not
+mirrored to it.
 
 ## House standard
 
