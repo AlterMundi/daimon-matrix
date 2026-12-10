@@ -130,6 +130,13 @@ PEER_METHODS: Final = frozenset({"we.converse", "we.sync.peer-pull"})
 MESSAGING_METHODS: Final = frozenset(
     {"messaging.inbox", "messaging.send", "messaging.delivery", "messaging.reply"}
 )
+# Exact retries of these read-only methods are always reconciled against current
+# state (_receiving_response, _messaging_response), so their journal rows only
+# bridge a client's retry window. Without retention every poll adds its full
+# response to the ledger and runtime.status' integrity check scans all of it.
+OBSERVATION_RPC_RETENTION_METHODS: Final = ("messaging.inbox", "runtime.status")
+OBSERVATION_RPC_RETENTION_MS: Final = 3_600_000
+OBSERVATION_RPC_PRUNE_BATCH: Final = 256
 _MESSAGING_CHANNEL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 COMMUNICATION_METHODS: Final = frozenset(
     {
@@ -1226,6 +1233,8 @@ class HostedWeave:
             method=method,
             response=response,
         )
+        if method in OBSERVATION_RPC_RETENTION_METHODS:
+            self._retain_observation_rpcs()
         verified = verify_response(
             stored,
             capability,
@@ -1463,6 +1472,18 @@ class HostedWeave:
                 error="reader_roster_invalid",
                 retryable=False,
             )
+
+    def _retain_observation_rpcs(self) -> None:
+        # Bounded housekeeping after the response is journaled; a busy or
+        # failed batch leaves the rows for a later call and never changes it.
+        try:
+            self.ledger.prune_completed_rpc(
+                methods=OBSERVATION_RPC_RETENTION_METHODS,
+                completed_before_ms=max(0, self.clock() - OBSERVATION_RPC_RETENTION_MS),
+                limit=OBSERVATION_RPC_PRUNE_BATCH,
+            )
+        except (LedgerError, sqlite3.OperationalError):
+            return
 
     def _messaging_response(
         self,

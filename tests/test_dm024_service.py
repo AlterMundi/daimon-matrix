@@ -761,6 +761,55 @@ class HostedServiceTests(RootLedgerFixture):
             service.handle(never_seen)
         self.assertEqual(len(self.ledger_a.events()), 1)
 
+    def test_observation_rpc_journal_is_bounded(self) -> None:
+        old = NOW - 2 * 3_600_000
+        rows = [
+            ("client:poller", rpc_id(9001), "runtime.status", "completed", old),
+            ("client:poller", rpc_id(9002), "messaging.inbox", "completed", old),
+            ("client:poller", rpc_id(9003), "runtime.status", "completed", NOW - 1),
+            ("client:poller", rpc_id(9004), "runtime.status", "pending", old),
+            ("client:writer", rpc_id(9005), "messaging.send", "completed", old),
+            ("client:writer", rpc_id(9006), "we.propose", "completed", old),
+        ]
+        self.ledger_a.initialize()
+        with closing(sqlite3.connect(self.ledger_a.path)) as database:
+            for client_id, request_id, method, state, at in rows:
+                completed = state == "completed"
+                database.execute(
+                    "INSERT INTO rpc_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        client_id,
+                        request_id,
+                        "0" * 64,
+                        method,
+                        state,
+                        b"{}" if completed else None,
+                        at,
+                        at if completed else None,
+                    ),
+                )
+            database.commit()
+        _, status = self.invoke(self.service_a, 9100, "runtime.status", {})
+        self.assertTrue(status["ok"])
+        remaining = {row["request_id"] for row in self.ledger_a.rpc_requests()}
+        self.assertEqual(
+            remaining,
+            {rpc_id(9003), rpc_id(9004), rpc_id(9005), rpc_id(9006), rpc_id(9100)},
+        )
+        # A non-observation request leaves the journal as it is.
+        _, heads = self.invoke(self.service_a, 9101, "we.heads", {})
+        self.assertTrue(heads["ok"])
+        self.assertEqual(len(self.ledger_a.rpc_requests()), 6)
+        for methods, before, limit in (
+            ((), NOW, 1),
+            (("runtime.status",), -1, 1),
+            (("runtime.status",), NOW, 0),
+        ):
+            with self.assertRaisesRegex(Exception, "invalid_rpc_retention"):
+                self.ledger_a.prune_completed_rpc(
+                    methods=methods, completed_before_ms=before, limit=limit
+                )
+
     def test_schema_v2_to_v3_preserves_canonical_events(self) -> None:
         original = self.append(self.ledger_a, "legion", "migration")
         with closing(sqlite3.connect(self.ledger_a.path)) as database:

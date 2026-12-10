@@ -1301,6 +1301,51 @@ class Ledger(Generic[AuthorityT, SignerT]):
             raise
         return result
 
+    def prune_completed_rpc(
+        self,
+        *,
+        methods: Sequence[str],
+        completed_before_ms: int,
+        limit: int,
+    ) -> int:
+        """Delete at most `limit` completed journal rows of the named methods.
+
+        Only for methods whose exact retries are re-read from current state, so a
+        retained response is never the evidence a caller depends on. Signed
+        events, pending rows and every other method stay untouched. One bounded
+        batch per call keeps the write lock short on a large journal.
+        """
+
+        names = tuple(sorted(set(methods)))
+        if (
+            not names
+            or not all(
+                isinstance(name, str) and 1 <= len(name) <= 128 for name in names
+            )
+            or type(completed_before_ms) is not int
+            or completed_before_ms < 0
+            or type(limit) is not int
+            or not 1 <= limit <= 4096
+        ):
+            raise LedgerError("invalid_rpc_retention")
+        self.initialize()
+        placeholders = ", ".join("?" for _ in names)
+        with self._database() as database:
+            database.execute("BEGIN IMMEDIATE")
+            try:
+                deleted = database.execute(
+                    "DELETE FROM rpc_requests WHERE (client_id, request_id) IN ("
+                    "SELECT client_id, request_id FROM rpc_requests "
+                    f"WHERE state='completed' AND method IN ({placeholders}) "
+                    "AND completed_at_ms < ? LIMIT ?)",
+                    (*names, completed_before_ms, limit),
+                ).rowcount
+                database.commit()
+            except BaseException:
+                database.rollback()
+                raise
+        return int(deleted)
+
     def rpc_requests(self) -> list[dict[str, Any]]:
         self.initialize()
         with self._database() as database:
