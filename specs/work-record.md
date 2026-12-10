@@ -134,8 +134,29 @@ network is involved.
 
 ## Working mode
 
-When a human and a daimon agree to do something, the daimon creates the item in
-the project's record (one `new` call that returns its alias) and adds it to the
-plan, then starts. Work dispatches, commits and deploys cite the item alias as
-`Plan-Ref:` or `Work-Item:`. One reference per human message covers every
-dispatch made from that message.
+An explicit agreement with a human becomes an item in one call, then work
+starts; nothing else is required of ordinary work.
+
+- **Record.** `work_record.py new "<what we agreed>" --origin <id> --commit`
+  writes the item, regenerates `STATE.md` when the project keeps one and
+  commits only those paths (other staged changes are left alone). It prints
+  `<alias> <uuid>` and then `commit <sha>`, or `commit none: <reason>` when
+  the item was written but could not be committed. A Gateway may offer the same
+  call as one operation.
+- **Cite.** A commit that does agreed work carries the trailer
+  `Record: <alias>` (`Work-Item:` and `Plan-Ref:` are read as the same).
+  A reference with another record's prefix is left to that record.
+- **Scope, optionally.** An item may name the files it covers in a `paths`
+  field: patterns separated by commas or spaces, shell-style (`*` also
+  crosses directories), a pattern ending in `/` naming a directory.
+- **Check.** `work_record.py refs <rev-list arguments>` and `refs --pre-push`
+  (from a pre-push hook's standard input) fail only when a trailer cites an
+  item that does not exist, or when a pushed commit changes a file an open
+  item's `paths` cover and no pushed commit cites that item. Each failure is
+  one line naming the fix. Work with no trailer that touches no covered file
+  passes. A missing or unreadable record never blocks a push. `--link
+  <repository>` also records a `link_commit` event per citation, once.
+  `work_record.py install-hook --pre-push <repo>` installs the check as that
+  repository's pre-push hook, or names the line to add when it already has one.
+  A CI job that has the record can run the same `refs` over the pull
+  request's range.

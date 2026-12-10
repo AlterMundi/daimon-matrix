@@ -16,6 +16,9 @@ later edit that saw both settles it. STATE.md is generated from the record only.
     work_record.py ref ITEM        exit 0 open, 3 closed, 4 conflict, 2 unknown, 5 no/invalid record, 64 usage
     work_record.py check [--base REV]         work_record.py state [--write|--check]
     work_record.py install-hook               (post-merge check in this repository)
+    work_record.py new "Title" --commit       record an agreement and commit it in one call
+    work_record.py refs [REV...|--pre-push]   commits cite agreed items: Record: <alias> trailers
+    work_record.py install-hook --pre-push REPO   run refs before every push of REPO
 
 The record is found from --root, $WORK_RECORD or the nearest record/project.json
 above the current directory. Standard library only.
@@ -25,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fnmatch
 import hashlib
 import heapq
 import json
@@ -493,6 +497,115 @@ def check_base(record: Record, base: str) -> list[str]:
     return errors
 
 
+TRAILERS = ("record", "work-item", "plan-ref")
+FOREIGN_REF = re.compile(r"([a-z][a-z0-9]*)-[0-9a-f]{8,32}")
+ZERO_SHA = re.compile(r"0+")
+MAX_PUSH_COMMITS = 500
+
+
+def item_paths(view: dict) -> list[str]:
+    """The optional paths field: patterns, separated by commas or spaces, naming the files an agreement covers."""
+    return [p for p in re.split(r"[\s,]+", str(view["fields"].get("paths") or "")) if p]
+
+
+def covered(patterns: list[str], path: str) -> bool:
+    return any(path.startswith(p) if p.endswith("/") else fnmatch.fnmatchcase(path, p) for p in patterns)
+
+
+def commit_refs(repo: Path, revs: list[str]) -> list[tuple[str, list[str], list[str]]]:
+    """(commit, cited references, changed files) for each commit rev-list selects."""
+    out = []
+    for commit in _git(repo, "rev-list", f"--max-count={MAX_PUSH_COMMITS}", *revs).split():
+        refs = []
+        for line in _git(repo, "show", "-s", "--format=%(trailers:only,unfold)", commit).splitlines():
+            key, sep, value = line.partition(":")
+            if sep and key.strip().lower() in TRAILERS:
+                refs += [v for v in re.split(r"[\s,]+", value.strip()) if v]
+        files = _git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root", commit)
+        out.append((commit, refs, [f for f in files.split("\0") if f]))
+    return out
+
+
+def check_refs(record: Record, repo: Path, revsets: list[list[str]], link: str | None, actor: str) -> int:
+    """Cited items must exist; files an open item covers (its paths) need a commit citing it.
+    Ordinary work, with no trailer and no covered file, passes without ceremony."""
+    problems, cited, touched, links = [], set(), {}, []
+    for revs in revsets:
+        for commit, refs, files in commit_refs(repo, revs):
+            for path in files:
+                touched.setdefault(path, commit)
+            for ref in refs:
+                foreign = FOREIGN_REF.fullmatch(ref.lower())
+                if foreign and foreign.group(1) != record.prefix:
+                    continue  # an item of another project's record
+                try:
+                    item = record.resolve(ref)
+                except RecordError as exc:
+                    problems.append(f"{commit[:12]}: {exc}. Fix the trailer, or record the agreement first: "
+                                    'work_record.py new "<what we agreed>" --commit')
+                    continue
+                cited.add(item)
+                links.append((item, commit))
+    for item in sorted(record.items):
+        view = record.view(item)
+        patterns = item_paths(view)
+        if not patterns or not view["open"] or item in cited:
+            continue
+        hit = next((path for path in sorted(touched) if covered(patterns, path)), None)
+        if hit:
+            title = (view["title"] or "")[:80]
+            problems.append(f"{hit} is covered by the agreed item {view['alias']} ({title}): add the trailer "
+                            f"'Record: {view['alias']}' to one of the pushed commits (git commit --amend).")
+    if link and not problems:
+        for item, commit in links:
+            if not any(l["repository"] == link and l["commit"] == commit for l in record.view(item)["links"]):
+                record.append(item, "link_commit", actor, repository=link, commit=commit)
+    for problem in problems:
+        _emit(f"work_record: {problem}\n", sys.stderr)
+    return 1 if problems else 0
+
+
+def pre_push_revsets(lines: list[str], repo: Path) -> list[list[str]]:
+    """The commits a pre-push hook is about to publish, from its standard input."""
+    revsets = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) != 4 or ZERO_SHA.fullmatch(parts[1]):
+            continue  # malformed, or a deletion
+        local, remote = parts[1], parts[3]
+        known = not ZERO_SHA.fullmatch(remote) and subprocess.run(
+            ["git", "-C", str(repo), "cat-file", "-e", f"{remote}^{{commit}}"], capture_output=True).returncode == 0
+        revsets.append([f"{remote}..{local}"] if known else [local, "--not", "--remotes"])
+    return revsets
+
+
+def commit_item(record: Record, item: str, title: str) -> str:
+    """Commit only the new item (and the regenerated summary, where the project keeps one)."""
+    paths = [record.root / "items" / item]
+    try:
+        state = record.state_path()
+        if state.is_file():
+            _write_atomic(state, record.render_state().encode("utf-8"))
+            paths.append(state)
+        names = [str(p.resolve()) for p in paths]
+        short = title if len(title) <= 60 else title[:59] + "…"
+        _git(record.root, "add", "--", *names)
+        _git(record.root, "commit", "-q", "--only", "-m", f"Record {alias(record.prefix, item)}: {short}", "--", *names)
+        return "commit " + _git(record.root, "rev-parse", "HEAD").strip()
+    except (RecordError, OSError) as exc:
+        return f"commit none: {str(exc).splitlines()[0] if str(exc) else 'unavailable'}"
+
+
+PRE_PUSH = """#!/bin/sh
+# Installed by work_record.py: agreed work cites its record item (Record: <alias>).
+tool={tool}
+if [ ! -f "$tool" ]; then
+    echo "work record pre-push: $tool not found; push not checked" >&2
+    exit 0
+fi
+exec python3 -I "$tool" --root {root} refs --pre-push --repo "$(git rev-parse --show-toplevel)"
+"""
+
 HOOK = """#!/bin/sh
 # Installed by work_record.py: refuse silently merged removals of record events.
 tool={tool}
@@ -547,6 +660,8 @@ def main(argv=None) -> int:
     s.add_argument("--state", default="open")
     s.add_argument("--field", action="append", default=[], help="extra key=value (not title or state)")
     s.add_argument("--item-id", help="keep an existing stable UUID (import)")
+    s.add_argument("--commit", action="store_true",
+                   help="commit the new item (and STATE.md) in the record's repository")
     for name in ("comment", "set"):
         s = add(name)
         s.add_argument("item")
@@ -572,7 +687,13 @@ def main(argv=None) -> int:
     s = add("check")
     s.add_argument("--base", action="append", default=[],
                    help="revision whose events must still exist (default: HEAD, its parents and ORIG_HEAD)")
-    add("install-hook")
+    s = add("install-hook")
+    s.add_argument("--pre-push", metavar="REPO", help="install the refs check as REPO's pre-push hook")
+    s = add("refs")
+    s.add_argument("revs", nargs="*", help="rev-list arguments, for example origin/main..HEAD")
+    s.add_argument("--pre-push", action="store_true", help="read the refs from a pre-push hook's standard input")
+    s.add_argument("--repo", default=".")
+    s.add_argument("--link", metavar="REPOSITORY", help="record a link_commit event for each cited item")
     s = add("state")
     g = s.add_mutually_exclusive_group()
     g.add_argument("--write", action="store_true")
@@ -597,6 +718,16 @@ def main(argv=None) -> int:
                 (json.dumps(project, indent=2, sort_keys=True, ensure_ascii=False) + "\n").encode("utf-8"))
             _emit(f"{root}\n")
             return 0
+        if a.cmd == "refs":
+            try:
+                record = Record(find_root(root_arg))
+            except NoRecord as exc:
+                _emit(f"work_record: {exc}; references not checked\n", sys.stderr)
+                return 0
+            revsets = pre_push_revsets(sys.stdin.read().splitlines(), Path(a.repo)) if a.pre_push else [a.revs]
+            if not a.pre_push and not a.revs:
+                raise UsageError("refs needs revisions (for example origin/main..HEAD) or --pre-push")
+            return check_refs(record, Path(a.repo), revsets, a.link, actor)
         record = Record(find_root(root_arg))
         if a.cmd == "new":
             item = str(uuid.UUID(a.item_id)) if a.item_id else str(uuid.uuid4())
@@ -612,6 +743,8 @@ def main(argv=None) -> int:
                 fields[key] = value
             record.append(item, "create", actor, fields=fields, origins=a.origin)
             out.append(f"{alias(record.prefix, item)} {item}")
+            if a.commit:
+                out.append(commit_item(record, item, a.title))
         elif a.cmd in ("comment", "set", "link-commit", "tombstone"):
             item = record.resolve(a.item)
             if a.cmd == "comment":
@@ -666,15 +799,19 @@ def main(argv=None) -> int:
                 _emit(e + "\n", sys.stderr)
             return 1 if errors else 0
         elif a.cmd == "install-hook":
-            hooks = Path(_git(record.root, "rev-parse", "--git-path", "hooks").strip())
+            repo = Path(a.pre_push) if a.pre_push else record.root
+            hooks = Path(_git(repo, "rev-parse", "--git-path", "hooks").strip())
             if not hooks.is_absolute():  # git prints it relative to the directory it ran in
-                hooks = (record.root / hooks).resolve()
+                hooks = (repo / hooks).resolve()
             hooks.mkdir(parents=True, exist_ok=True)
-            hook = hooks / "post-merge"
+            hook = hooks / ("pre-push" if a.pre_push else "post-merge")
+            tool = shlex.quote(str(Path(__file__).resolve()))
+            root = shlex.quote(str(record.root.resolve()))
             if hook.exists() and "work_record.py" not in hook.read_text(encoding="utf-8", errors="replace"):
-                raise RecordError(f"{hook} exists; add 'work_record.py check' to it by hand")
-            hook.write_text(HOOK.format(tool=shlex.quote(str(Path(__file__).resolve())),
-                                        root=shlex.quote(str(record.root.resolve()))), encoding="utf-8")
+                line = (f"python3 -I {tool} --root {root} refs --pre-push --repo \"$(git rev-parse --show-toplevel)\""
+                        if a.pre_push else "work_record.py check")
+                raise RecordError(f"{hook} exists; add this line to it by hand: {line}")
+            hook.write_text((PRE_PUSH if a.pre_push else HOOK).format(tool=tool, root=root), encoding="utf-8")
             hook.chmod(0o755)
             out.append(str(hook))
         elif a.cmd == "state":
