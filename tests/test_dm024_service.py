@@ -800,13 +800,15 @@ class HostedServiceTests(RootLedgerFixture):
         _, heads = self.invoke(self.service_a, 9101, "we.heads", {})
         self.assertTrue(heads["ok"])
         self.assertEqual(len(self.ledger_a.rpc_requests()), 6)
-        for bad in (
-            {"methods": (), "completed_before_ms": NOW, "limit": 1},
-            {"methods": ("runtime.status",), "completed_before_ms": -1, "limit": 1},
-            {"methods": ("runtime.status",), "completed_before_ms": NOW, "limit": 0},
+        for methods, before, limit in (
+            ((), NOW, 1),
+            (("runtime.status",), -1, 1),
+            (("runtime.status",), NOW, 0),
         ):
             with self.assertRaisesRegex(Exception, "invalid_rpc_retention"):
-                self.ledger_a.prune_completed_rpc(**bad)
+                self.ledger_a.prune_completed_rpc(
+                    methods=methods, completed_before_ms=before, limit=limit
+                )
 
     def test_schema_v2_to_v3_preserves_canonical_events(self) -> None:
         original = self.append(self.ledger_a, "legion", "migration")
