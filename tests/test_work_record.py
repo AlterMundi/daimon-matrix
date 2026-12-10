@@ -341,5 +341,124 @@ class WorkRecordAcceptanceTests(unittest.TestCase):
         self.assertTrue(dashed.stdout.startswith("wr-"))
 
 
+class AgreementWorkflowTests(unittest.TestCase):
+    """Agreement -> record item in one call; commits cite it only where it matters."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.goals = Clone(self.tmp / "goals", "founder")
+        self.goals.path.mkdir()
+        self.goals.git("init", "-q")
+        subprocess.run([sys.executable, "-I", str(TOOL), "--root", str(self.goals.path / "record"), "init",
+                        "--prefix", "wr", "--name", "workflow"], check=True, capture_output=True)
+        self.goals.tool("state", "--write")
+        self.goals.commit("record")
+        self.code = Clone(self.tmp / "code", "dev")
+        self.code.path.mkdir()
+        self.code.git("init", "-q")
+        (self.code.path / "src").mkdir()
+        (self.code.path / "src" / "gate.rs").write_text("one\n")
+        (self.code.path / "README").write_text("readme\n")
+        self.code.commit("base")
+        self.base = self.code.git("rev-parse", "HEAD").stdout.strip()
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def refs(self, *args, stdin=None):
+        return subprocess.run([sys.executable, "-I", str(TOOL), "--root", str(self.goals.path / "record"),
+                               "--actor", "dev", "refs", "--repo", str(self.code.path), *args],
+                              capture_output=True, text=True, input=stdin, env={**os.environ, **ENV})
+
+    def change(self, path, message):
+        target = self.code.path / path
+        target.write_text(target.read_text() + "more\n")
+        self.code.commit(message)
+        return self.code.git("rev-parse", "HEAD").stdout.strip()
+
+    def test_new_commit_records_the_agreement_in_one_call(self):
+        out = self.goals.tool("new", "Show open agreements", "--origin", "1a2b3c4d", "--commit").stdout.split("\n")
+        alias, item = out[0].split()
+        self.assertTrue(out[1].startswith("commit "), out)
+        self.assertEqual(self.goals.git("status", "--porcelain").stdout, "")
+        self.assertIn(alias, self.goals.git("log", "-1", "--format=%s").stdout)
+        self.assertIn(alias, (self.goals.path / "STATE.md").read_text())
+        self.assertEqual(self.goals.tool("state", "--check").returncode, 0)
+        self.assertEqual(json.loads(self.goals.tool("ref", alias).stdout)["item"], item)
+
+    def test_new_commit_leaves_unrelated_staged_changes_alone(self):
+        (self.goals.path / "notes.txt").write_text("draft\n")
+        self.goals.git("add", "notes.txt")
+        self.goals.tool("new", "Agreed work", "--commit")
+        self.assertIn("A  notes.txt", self.goals.git("status", "--porcelain").stdout)
+
+    def test_ordinary_work_needs_no_reference(self):
+        self.goals.tool("new", "Unscoped agreement")
+        self.change("README", "Tidy the readme")
+        self.assertEqual(self.refs(f"{self.base}..HEAD").returncode, 0)
+
+    def test_files_of_an_agreed_item_need_its_record_trailer(self):
+        alias = self.goals.tool("new", "Gate work", "--field", "paths=src/*.rs").stdout.split()[0]
+        self.change("README", "Unrelated")
+        self.assertEqual(self.refs(f"{self.base}..HEAD").returncode, 0)
+        self.change("src/gate.rs", "Touch the gate")
+        refused = self.refs(f"{self.base}..HEAD")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn(f"Record: {alias}", refused.stderr)
+        self.code.git("commit", "-q", "--amend", "-m", f"Touch the gate\n\nRecord: {alias}")
+        self.assertEqual(self.refs(f"{self.base}..HEAD").returncode, 0, self.refs(f"{self.base}..HEAD").stderr)
+        self.goals.tool("set", alias, "state", "done")
+        self.code.git("commit", "-q", "--amend", "-m", "Touch the gate")
+        self.assertEqual(self.refs(f"{self.base}..HEAD").returncode, 0)  # closed items cover nothing
+
+    def test_cited_references_must_exist_and_older_trailers_count(self):
+        alias = self.goals.tool("new", "Gate work", "--field", "paths=src/").stdout.split()[0]
+        self.change("src/gate.rs", f"Gate\n\nWork-Item: {alias}")
+        self.assertEqual(self.refs(f"{self.base}..HEAD").returncode, 0)
+        self.change("README", "Readme\n\nRecord: wr-deadbeef")
+        unknown = self.refs("HEAD~1..HEAD")
+        self.assertEqual(unknown.returncode, 1)
+        self.assertIn("Unknown work item", unknown.stderr)
+        self.change("README", "Other project\n\nRecord: zz-deadbeef")
+        self.assertEqual(self.refs("HEAD~1..HEAD").returncode, 0)
+
+    def test_pre_push_input_and_links(self):
+        alias = self.goals.tool("new", "Gate work", "--field", "paths=src/gate.rs").stdout.split()[0]
+        head = self.change("src/gate.rs", f"Gate\n\nRecord: {alias}")
+        zero = "0" * 40
+        line = f"refs/heads/main {head} refs/heads/main {self.base}\n"
+        self.assertEqual(self.refs("--pre-push", "--link", "example/code", stdin=line).returncode, 0)
+        self.assertEqual(self.refs("--pre-push", "--link", "example/code", stdin=line).returncode, 0)
+        links = json.loads(self.goals.tool("show", alias).stdout)["links"]
+        self.assertEqual(links, [{"repository": "example/code", "commit": head}])
+        new_branch = f"refs/heads/topic {head} refs/heads/topic {zero}\n"
+        self.assertEqual(self.refs("--pre-push", stdin=new_branch).returncode, 0)
+        self.code.git("commit", "-q", "--amend", "-m", "Gate")
+        amended = self.code.git("rev-parse", "HEAD").stdout.strip()
+        forced = f"refs/heads/main {amended} refs/heads/main {'1' * 40}\n"
+        self.assertEqual(self.refs("--pre-push", stdin=forced).returncode, 1)
+
+    def test_missing_record_never_blocks_a_push(self):
+        result = subprocess.run([sys.executable, "-I", str(TOOL), "--root", str(self.tmp / "absent"), "refs",
+                                 "--repo", str(self.code.path), "--pre-push"], capture_output=True, text=True, input="")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("not checked", result.stderr)
+
+    def test_install_pre_push_hook(self):
+        self.goals.tool("install-hook", "--pre-push", str(self.code.path))
+        hook = Path(self.code.git("rev-parse", "--git-path", "hooks").stdout.strip())
+        hook = (hook if hook.is_absolute() else self.code.path / hook) / "pre-push"
+        self.assertIn("refs --pre-push", hook.read_text())
+        remote = self.tmp / "remote.git"
+        self.code.git("init", "-q", "--bare", str(remote))
+        self.code.git("remote", "add", "origin", str(remote))
+        self.assertEqual(self.code.git("push", "-q", "origin", "HEAD:main", check=False).returncode, 0)
+        alias = self.goals.tool("new", "Gate work", "--field", "paths=src/").stdout.split()[0]
+        self.change("src/gate.rs", "Gate")
+        self.assertNotEqual(self.code.git("push", "-q", "origin", "HEAD:main", check=False).returncode, 0)
+        self.code.git("commit", "-q", "--amend", "-m", f"Gate\n\nRecord: {alias}")
+        self.assertEqual(self.code.git("push", "-q", "origin", "HEAD:main", check=False).returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
