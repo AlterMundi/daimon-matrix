@@ -115,3 +115,12 @@ reads the reviewed base allowlist and uses the `DAIMON_PRIVATE_TERMS` Actions
 secret. If the secret is unavailable, CI warns and checks address and credential
 patterns. Public logs omit the findings. Only exact reviewed synthetic examples
 belong in the allowlist.
+
+The PR check runs on `pull_request_target` so that the trusted base workflow,
+not the candidate, receives the owner-held terms. Since 2026-12-02 GitHub
+blocks `pull_request_target` on public repositories unless an Actions event
+policy allows it. Without that policy every run ends in `startup_failure` with
+no job and no scan. A repository admin keeps one repository Actions policy that
+allows `pull_request_target` for `.github/workflows/public-audience.yml`
+only. Do not move the check to `pull_request`, because the candidate could then
+change the checker that reads the terms.
