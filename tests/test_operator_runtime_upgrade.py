@@ -756,6 +756,47 @@ class CurrentCapabilityUpgradeTests(unittest.TestCase):
                 upgrade._snapshot(retained[0] / "checkpoint")[name], live.get(name)
             )
 
+    def test_body_owned_renewal_discards_only_staging_that_never_became_ready(self):
+        # A renewal killed (for example by the OOM killer) or rejected while
+        # staging leaves full runtime copies; each retry used to add another.
+        self.bundle["schema"] = "dm.runtime.bundle/v8"
+        from daimon_matrix.canonical import canonical_bytes
+
+        (self.source / "runtime.json").write_bytes(canonical_bytes(self.bundle))
+        self.expire_profiles(remaining_ms=DAY)
+        prefix = ".runtime" + upgrade.AUTOMATIC_RENEWAL_PREFIX
+        killed = self.parent / (prefix + "1-00000000")
+        (killed / "validation").mkdir(parents=True)
+        (killed / "validation" / "ledger.sqlite").write_bytes(b"copy" * 1024)
+        ambiguous = self.parent / (prefix + "2-00000000")
+        ambiguous.mkdir()
+        (ambiguous / "ready.json").write_bytes(b"{}")
+        other = self.parent / ".runtime.owner-upgrade"
+        other.mkdir()
+        before = upgrade._snapshot(self.source)
+        with self.assertRaises(upgrade.UpgradeError):
+            upgrade.renew_due_profiles(
+                source=self.source, password=b"wrong", externally_quiesced=True
+            )
+        self.assertEqual(upgrade._snapshot(self.source), before)
+        self.assertFalse(killed.exists())
+        self.assertEqual(
+            sorted(p.name for p in self.parent.iterdir() if p.name.startswith(prefix)),
+            [ambiguous.name],
+        )
+        result = upgrade.renew_due_profiles(
+            source=self.source, password=PASSWORD, externally_quiesced=True
+        )
+        self.assertEqual(result["state"], "renewed")
+        self.assertTrue((ambiguous / "ready.json").is_file())
+        self.assertTrue(other.is_dir())
+        published = [
+            p
+            for p in self.parent.iterdir()
+            if p.name.startswith(prefix) and (p / "published.json").is_file()
+        ]
+        self.assertEqual(len(published), 1)
+
     def test_body_owned_renewal_tolerates_first_keystore_lock(self):
         # A tree that never wrote custody since installation has no keystore
         # lock; its first renewal creates the empty lock and still publishes.

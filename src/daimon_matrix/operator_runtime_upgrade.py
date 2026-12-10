@@ -1549,7 +1549,8 @@ def _compact_automatic_renewal(source: Path, transaction: Path) -> None:
 def _prune_automatic_renewals(source: Path, keep: Path) -> None:
     """Keep only the newest published automatic transaction as rollback evidence.
 
-    Unpublished or ambiguous transactions are retained for owner review.
+    Ready but unpublished (ambiguous) transactions are retained for owner
+    review; staging that never became ready is discarded before each attempt.
     """
     import shutil
 
@@ -1565,6 +1566,36 @@ def _prune_automatic_renewals(source: Path, keep: Path) -> None:
             continue
         shutil.rmtree(item)
     _sync(source.parent)
+
+
+def _discard_unstaged_automatic_renewals(source: Path) -> None:
+    """Remove automatic renewal staging that never became ready.
+
+    A transaction without ready.json was never handed to publish, so the live
+    tree never changed for it: it only holds the full copies (checkpoint,
+    validation, legacy code) that a killed or rejected attempt left behind.
+    Every retry adds another such copy of a possibly large runtime on a disk
+    shared by every body on the host. Ready or published transactions are
+    never touched here.
+    """
+    import shutil
+
+    prefix = "." + source.name + AUTOMATIC_RENEWAL_PREFIX
+    removed = False
+    for item in source.parent.iterdir():
+        ready = item / "ready.json"
+        if (
+            not item.name.startswith(prefix)
+            or item.is_symlink()
+            or not item.is_dir()
+            or ready.exists()
+            or ready.is_symlink()
+        ):
+            continue
+        shutil.rmtree(item)
+        removed = True
+    if removed:
+        _sync(source.parent)
 
 
 def renew_due_profiles(
@@ -1591,28 +1622,40 @@ def renew_due_profiles(
         return {**status, "state": "unsupported"}
     if not status["due"]:
         return {**status, "state": "not-due"}
+    with _locks(source):
+        _discard_unstaged_automatic_renewals(source)
     snapshot = _snapshot(source)
     bundle = json.loads(_metadata(snapshot["runtime.json"]))
     now = time.time_ns() // 1_000_000
     transaction = source.parent / (
         "." + source.name + AUTOMATIC_RENEWAL_PREFIX + f"{now}-{os.urandom(4).hex()}"
     )
-    ready = stage_capabilities(
-        source=source,
-        transaction=transaction,
-        expected_source_sha256=_inventory(snapshot),
-        expected_counter=bundle["keystore"]["counter"],
-        expected_control_head=bundle["control_head"],
-        expected_being_ref=bundle["manifest"]["being_ref"],
-        expected_origin=bundle["local_origin"],
-        add_methods={},
-        expires_at_ms=now + AUTOMATIC_RENEWAL_REQUEST_MS,
-        password=password,
-        externally_quiesced=externally_quiesced,
-        profile_renewal_not_after_ms=now
-        + profiles.OPERATOR_CAPABILITY_TTL_MS
-        - AUTOMATIC_RENEWAL_MARGIN_MS,
-    )
+    try:
+        ready = stage_capabilities(
+            source=source,
+            transaction=transaction,
+            expected_source_sha256=_inventory(snapshot),
+            expected_counter=bundle["keystore"]["counter"],
+            expected_control_head=bundle["control_head"],
+            expected_being_ref=bundle["manifest"]["being_ref"],
+            expected_origin=bundle["local_origin"],
+            add_methods={},
+            expires_at_ms=now + AUTOMATIC_RENEWAL_REQUEST_MS,
+            password=password,
+            externally_quiesced=externally_quiesced,
+            profile_renewal_not_after_ms=now
+            + profiles.OPERATOR_CAPABILITY_TTL_MS
+            - AUTOMATIC_RENEWAL_MARGIN_MS,
+        )
+    except BaseException:
+        # A rejected stage leaves no ready receipt and changed nothing live.
+        # A killed one is removed by the next due attempt's sweep above.
+        try:
+            with _locks(source):
+                _discard_unstaged_automatic_renewals(source)
+        except (OSError, UpgradeError):
+            pass
+        raise
     published = publish(
         source=source,
         transaction=transaction,
