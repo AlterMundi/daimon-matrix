@@ -56,7 +56,12 @@ has a migration operation for them (`topics workspace plan`, `prepare`,
 transaction while keeping the same native session. For Claude, the next turn
 relocates the native transcript to the new directory and resumes the same
 session. Only Claude and Codex topics are supported; fixed portable profiles
-and other harnesses are refused.
+and other harnesses are refused. On the first body migrated, Claude topics
+with an existing native session kept their resident console and transcript in
+the old directory after the commit; the
+[tidy runbook](runbooks/topic-workspace-tidy.md) holds those migrations as a
+stop condition and gives the repeatable per-body procedure and its read-only
+audit.
 
 ## 2. Repositories: own checkout plus project link
 
