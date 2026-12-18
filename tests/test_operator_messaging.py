@@ -5129,7 +5129,10 @@ class NewBeingTribeApplicationTests(unittest.TestCase):
         self.assertFalse(directory.is_member(own_ref, self.tribe_ref))
 
     def test_run_serves_a_v4_application_with_closed_visibility(self):
-        """The native `run` entrypoint serves v4 without an installation; never older."""
+        """The native `run` entrypoint serves v4 without an installation.
+
+        It never serves an older application version.
+        """
         import contextlib
         import io
 
