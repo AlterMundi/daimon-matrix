@@ -2550,8 +2550,33 @@ def load_application(
     app_directory: Path | str,
     *,
     verified_publication: VerifiedPublication | None = None,
+    expected_application_sha256: str | None = None,
 ) -> HostedRuntime:
-    """Load signed owner-local state; no signing, enrollment or network activity."""
+    """Load signed owner-local state; no signing, enrollment or network activity.
+
+    With `expected_application_sha256` (the host's selected pin), a different
+    signed application is refused before anything is composed, so a stale
+    selection never serves (#629).
+    """
+    from .publication_control import attach
+
+    view = _load_application(
+        runtime,
+        app_directory,
+        verified_publication=verified_publication,
+        expected_application_sha256=expected_application_sha256,
+    )
+    attach(view)
+    return view
+
+
+def _load_application(
+    runtime: HostedRuntime,
+    app_directory: Path | str,
+    *,
+    verified_publication: VerifiedPublication | None,
+    expected_application_sha256: str | None,
+) -> HostedRuntime:
     try:
         root = _directory(app_directory)
         if root == runtime.state_root or runtime.state_root in root.parents:
@@ -2573,6 +2598,11 @@ def load_application(
         validate_shape(application)
         if config_digest(application) != packet["body"]["application_sha256"]:
             raise MessagingConfigError("messaging_publication_rejected")
+        if (
+            expected_application_sha256 is not None
+            and config_digest(application) != expected_application_sha256
+        ):
+            raise MessagingConfigError("messaging_application_selection_mismatch")
         if application["schema"] == APPLICATION_SCHEMA_V3 and "mailbox" in application:
             # The old group format is not loaded any more: rebuild it once
             # (operator_messaging.rebuild_tribe_application), keeping history.

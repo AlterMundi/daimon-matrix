@@ -36,6 +36,7 @@ from .mandatory_echo import (
     EchoTransport,
     MandatoryEcho,
     RetryDecision,
+    _record_part_result,
     validate_policy,
 )
 from .mandatory_echo import (
@@ -625,6 +626,7 @@ def load_owner_visibility(
             mirror_sibling_conversations=mirror_siblings,
             private_sibling_visibility=private_sibling,
             additional_private_sibling_visibility=additional_siblings,
+            application_reference=expected_application_sha256,
         )
     except NativeEgressError:
         raise
@@ -1016,9 +1018,21 @@ class MandatoryEgressController:
         additional_private_sibling_visibility: tuple[
             _PrivateSiblingVisibility, ...
         ] = (),
+        application_reference: str | None = None,
     ) -> None:
         if not isinstance(proof_key, bytes) or len(proof_key) != 32:
             raise NativeEgressError("egress_proof_key_invalid")
+        if application_reference is not None and (
+            not isinstance(application_reference, str)
+            or _SHA256.fullmatch(application_reference) is None
+        ):
+            raise NativeEgressError("egress_installation_invalid")
+        # The installation's application (or runtime bundle) reference, as
+        # verified at load; reported by the publication status (#629 C).
+        self._application_reference = application_reference
+        # Bound by the composing host: a held pause of a resource stops every
+        # fresh publication of it, on every route (#629 A).
+        self._publication_control: Any = None
         self._presentation_resolver = presentation_resolver
         self._policy = json.loads(json.dumps(dict(policy)))
         self._proof_key = bytes(proof_key)
@@ -2638,6 +2652,49 @@ class MandatoryEgressController:
     ) -> OperationBinding:
         """Atomically join one obligation to caller-owned authoritative state."""
 
+        control = self._publication_control
+        if control is None:
+            return self._admit_in_transaction(
+                database,
+                catalog_id=catalog_id,
+                path_id=path_id,
+                operation_id=operation_id,
+                locator=locator,
+                native_bytes=native_bytes,
+                projection=projection,
+                deadline_ms=deadline_ms,
+                authority_head=authority_head,
+                sibling_embodiments=sibling_embodiments,
+            )
+        # New work is serialized with a pause or resume decision (#629 A).
+        with control.boundary:
+            return self._admit_in_transaction(
+                database,
+                catalog_id=catalog_id,
+                path_id=path_id,
+                operation_id=operation_id,
+                locator=locator,
+                native_bytes=native_bytes,
+                projection=projection,
+                deadline_ms=deadline_ms,
+                authority_head=authority_head,
+                sibling_embodiments=sibling_embodiments,
+            )
+
+    def _admit_in_transaction(
+        self,
+        database: sqlite3.Connection,
+        *,
+        catalog_id: str,
+        path_id: str,
+        operation_id: str,
+        locator: str,
+        native_bytes: bytes,
+        projection: Mapping[str, Any],
+        deadline_ms: int,
+        authority_head: str,
+        sibling_embodiments: tuple[str, str] | None = None,
+    ) -> OperationBinding:
         if not database.in_transaction:
             raise NativeEgressError("egress_transaction_required")
         if (
@@ -2874,6 +2931,26 @@ class MandatoryEgressController:
         return self._publication_transport(retained) is not None
 
     def _publication_transport(
+        self, retained: Mapping[str, Any]
+    ) -> EchoTransport | None:
+        control = self._publication_control
+        publication = retained.get("publication")
+        if (
+            control is not None
+            and isinstance(publication, Mapping)
+            and not control.admits(
+                {
+                    "surface_ref": publication.get("surface_ref"),
+                    "audience": publication.get("audience"),
+                }
+            )
+        ):
+            # Paused (#629 A): no transport, so no attempt is recorded and the
+            # obligation stays queued on its original route.
+            return None
+        return self._unpaused_publication_transport(retained)
+
+    def _unpaused_publication_transport(
         self, retained: Mapping[str, Any]
     ) -> EchoTransport | None:
         if retained["origin"] == PRIVATE_SIBLING_POLICY_ORIGIN:
@@ -3714,6 +3791,270 @@ class MandatoryEgressController:
             "registered_catalogs": len(self._catalogs),
             "registered_paths": len(self._paths),
             "registered_bindings": sum(len(value) for value in self._paths.values()),
+        }
+
+    # -- #629: publication control ----------------------------------------
+    def attach_publication_control(self, control: Any) -> None:
+        """Bind the composing body's durable pause (the latest binding wins)."""
+        self._publication_control = control
+
+    def publication_routes(self) -> list[dict[str, Any]]:
+        """Every effective publication route of this controller (#629 C).
+
+        The default route and each owner-signed private sibling pair are
+        listed independently: a loaded pair has its own transport even when
+        the default transport is absent and `release_enabled` is false.
+        """
+
+        def route(
+            kind: str,
+            policy: Mapping[str, Any],
+            transport: Any,
+            embodiments: list[str] | None,
+        ) -> dict[str, Any]:
+            publication = policy.get("publication")
+            path = getattr(transport, "path", None)
+            return {
+                "route": kind,
+                "embodiments": embodiments,
+                "socket_path": None if path is None else str(path),
+                "publication": (
+                    None
+                    if not isinstance(publication, Mapping)
+                    else {
+                        "surface_ref": publication.get("surface_ref"),
+                        "audience": publication.get("audience"),
+                    }
+                ),
+                "policy_sha256": _digest(canonical_bytes(dict(policy))),
+            }
+
+        routes = []
+        if self._transport is not None:
+            routes.append(route("default", self._policy, self._transport, None))
+        for pair, private in sorted(
+            self._private_siblings.items(), key=lambda item: sorted(item[0])
+        ):
+            routes.append(
+                route(
+                    "private-sibling", private.policy, private.transport, sorted(pair)
+                )
+            )
+        return routes
+
+    def loaded_route_binding(self) -> dict[str, Any]:
+        return {
+            "installation_sha256": self._installation_digest,
+            "application_reference": self._application_reference,
+            "policy_origin": self._policy.get("origin"),
+            "release_enabled": self.release_enabled,
+            "private_sibling_routes": len(self._private_siblings),
+        }
+
+    def _publication_records(
+        self, resource: Mapping[str, Any]
+    ) -> list[tuple[int, OperationBinding, dict[str, Any]]]:
+        from .publication_control import _same_resource
+
+        found = []
+        for created, _, _, binding in self._queued_bindings():
+            catalog = self._catalogs[binding.catalog_id]
+            try:
+                with self._database(catalog) as database:
+                    if self._retired_status(database, binding) is not None:
+                        continue
+                    journal = EchoJournal(
+                        database,
+                        catalog_id=binding.catalog_id,
+                        authentication_key=self._proof_key,
+                    )
+                    record = journal._load(
+                        binding.echo_operation_id, binding.echo_binding_digest
+                    )
+            except (EchoError, NativeEgressError, sqlite3.Error):
+                continue
+            if _same_resource(record["binding"]["policy"].get("publication"), resource):
+                found.append((created, binding, record))
+        return found
+
+    def publication_obligations(
+        self, resource: Mapping[str, Any], *, since_ms: int | None
+    ) -> list[dict[str, Any]]:
+        """Unsettled native obligations of one resource with part evidence."""
+        from .publication_control import (
+            MAX_READBACK,
+            NEVER_ATTEMPTED,
+            PRODUCER_NATIVE,
+            PROVEN,
+            UNCERTAIN,
+        )
+
+        items: list[dict[str, Any]] = []
+        for created, binding, record in self._publication_records(resource):
+            state = _echo_status(record)["state"]
+            if state in {"confirmed", "suppressed"}:
+                continue
+            parts = []
+            for index, part in enumerate(record["parts"]):
+                result = _record_part_result(record, index)[0]
+                parts.append(
+                    {
+                        "index": index,
+                        "evidence": (
+                            PROVEN
+                            if result == "confirmed"
+                            else UNCERTAIN
+                            if part["attempts"]
+                            else NEVER_ATTEMPTED
+                        ),
+                    }
+                )
+            policy = record["binding"]["policy"]
+            route = self._unpaused_publication_transport(policy)
+            if state != "queued":
+                pending, reason = "unresolved", state
+            elif route is None:
+                # Retained from a producer whose route is no longer loaded: it
+                # is never redirected; closed visibility cannot settle it.
+                pending, reason = "unresolved", "original_route_unavailable"
+            else:
+                pending, reason = "pending", None
+            items.append(
+                {
+                    "producer": PRODUCER_NATIVE,
+                    "id": binding.echo_operation_id,
+                    "binding_sha256": binding.echo_binding_digest,
+                    "state": pending,
+                    "reason": reason,
+                    "original_destination": {
+                        "policy_origin": policy.get("origin"),
+                        "policy_sha256": _digest(canonical_bytes(policy)),
+                        "socket_path": (
+                            None
+                            if getattr(route, "path", None) is None
+                            else str(getattr(route, "path", None))
+                        ),
+                    },
+                    "not_after_ms": record["binding"].get("publication_not_after_ms"),
+                    "created_ms": created,
+                    "arrived": since_ms is not None and created >= since_ms,
+                    "parts": parts,
+                }
+            )
+            if len(items) >= MAX_READBACK:
+                break
+        return items
+
+    def publication_group(
+        self, resource: Mapping[str, Any], group: Mapping[str, Any]
+    ) -> OperationBinding | None:
+        if not isinstance(group, Mapping) or set(group) != {
+            "operation_id",
+            "binding_sha256",
+        }:
+            return None
+        for _created, binding, _record in self._publication_records(resource):
+            if (
+                binding.echo_operation_id == group["operation_id"]
+                and binding.echo_binding_digest == group["binding_sha256"]
+            ):
+                return binding
+        return None
+
+    def reconcile_publication_group(
+        self,
+        resource: Mapping[str, Any],
+        group: Mapping[str, Any],
+        *,
+        completion: Callable[[int], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Reconcile one native group on its original journal (#629 B).
+
+        Uses the existing exact-proof inspection and bounded completion of
+        never-attempted parts. Requires the caller's reconcile grant; the
+        original route must still be loaded, otherwise uncertainty is kept.
+        """
+        from .publication_control import PublicationControlError
+
+        binding = self.publication_group(resource, group)
+        if binding is None:
+            raise PublicationControlError("publication_group_unknown")
+        catalog = self._catalogs[binding.catalog_id]
+
+        def load() -> dict[str, Any]:
+            with self._database(catalog) as database:
+                journal = EchoJournal(
+                    database,
+                    catalog_id=binding.catalog_id,
+                    authentication_key=self._proof_key,
+                )
+                return journal._load(
+                    binding.echo_operation_id, binding.echo_binding_digest
+                )
+
+        original = load()
+        policy = original["binding"]["policy"]
+        not_after = original["binding"].get("publication_not_after_ms")
+        reason = None
+        if self._unpaused_publication_transport(policy) is None:
+            reason = "original_route_unavailable"
+        else:
+            # Authenticated historical status: the original deadline may have
+            # passed, which ends ordinary send authority but not recovery.
+            try:
+                state = self.inspect_retained(binding)["echo_state"]
+                if state == "ambiguous":
+                    state = self.reconcile_publication(binding)["state"]
+            except NativeEgressError as error:
+                state, reason = "unavailable", str(error)
+            if reason is not None:
+                pass
+            elif state == "ambiguous":
+                reason = "uncertain_parts"
+            elif state == "queued":
+                now = self._clock()
+                current = load()
+                if not any(
+                    _record_part_result(current, index)[0] == "confirmed"
+                    for index in range(len(current["parts"]))
+                ):
+                    # No pinned anchor: completion cannot apply and a fresh
+                    # commit would be a new publication. Left unsent.
+                    reason = "anchor_never_attempted"
+                elif not isinstance(not_after, int) or now < not_after:
+                    # Before the original deadline only the ordinary (paused)
+                    # sender may submit; completion opens after it.
+                    reason = "completion_not_open"
+                else:
+                    try:
+                        self.prepare_publication_completion(binding)
+                        state = self.complete_publication(binding, completion(now))[
+                            "state"
+                        ]
+                    except NativeEgressError as error:
+                        reason = str(error)
+                    if reason is None and state != "confirmed":
+                        reason = "uncertain_parts"
+        record = load()
+        from .publication_control import NEVER_ATTEMPTED, PROVEN, UNCERTAIN
+
+        return {
+            "id": binding.echo_operation_id,
+            "settled": _echo_status(record)["state"] == "confirmed",
+            "reason": reason,
+            "parts": [
+                {
+                    "index": index,
+                    "evidence": (
+                        PROVEN
+                        if _record_part_result(record, index)[0] == "confirmed"
+                        else UNCERTAIN
+                        if part["attempts"]
+                        else NEVER_ATTEMPTED
+                    ),
+                }
+                for index, part in enumerate(record["parts"])
+            ],
         }
 
     def operation_record(self, binding: OperationBinding) -> dict[str, Any]:

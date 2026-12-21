@@ -569,7 +569,12 @@ def serve_forever(
     mailbox_server: http.server.ThreadingHTTPServer | None = None
     mailbox_threads: list[threading.Thread] = []
     egress_thread: threading.Thread | None = None
+    from .publication_control import register_served, unregister_served
+
     try:
+        # Bind every producer to the body's durable publication pause before
+        # any worker can send, and record this view for the status (#629).
+        register_served(runtime)
         runtime.egress.validate_registry(_enabled_egress_paths(runtime))
         if runtime.service.receiving is not None:
             for group in runtime.service.receiving.channels.values():
@@ -647,6 +652,7 @@ def serve_forever(
                 workers.submit(run, connection)
     finally:
         stopping.set()
+        unregister_served(runtime)
         if mailbox_server is not None:
             mailbox_server.shutdown()
             mailbox_server.server_close()

@@ -20,6 +20,7 @@ from .local_api import LocalCapability, create_capability
 from .service import (
     CURATOR_METHODS,
     OPERATOR_CAPABILITY_PROFILES,
+    PUBLICATION_CONTROL_METHODS,
     RECEIVING_CONTROL_METHODS,
 )
 
@@ -53,6 +54,9 @@ HOST_CAPABILITY_PROFILES: Final = {
 HOST_PROFILE_NAMES: Final = tuple(sorted(HOST_CAPABILITY_PROFILES))
 OPTIONAL_HOST_CAPABILITY_PROFILES: Final = {
     "receiving-controller": RECEIVING_CONTROL_METHODS,
+    # Owner publication pause, status and reconcile (#629). Optional: a body
+    # without it serves no publication control method.
+    "publication-controller": PUBLICATION_CONTROL_METHODS,
 }
 HOST_CAPABILITY_PROFILE_SCHEMA: Final = "dm.host.capability-profile/v1"
 
@@ -366,7 +370,9 @@ def create_host_capability_set(
         raise OperatorCapabilityError("invalid_host_capability_identity")
     methods_by_profile = dict(HOST_CAPABILITY_PROFILES)
     if include_receiving_controller:
-        methods_by_profile.update(OPTIONAL_HOST_CAPABILITY_PROFILES)
+        methods_by_profile["receiving-controller"] = OPTIONAL_HOST_CAPABILITY_PROFILES[
+            "receiving-controller"
+        ]
     for profile, methods in sorted(methods_by_profile.items()):
         key = key_factory(32)
         if not isinstance(key, bytes) or len(key) != 32:

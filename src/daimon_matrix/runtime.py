@@ -1682,6 +1682,7 @@ def load_runtime(
         peer_context=peer_context,
         we_lane=we_lane,
         visibility_status=visibility.status,
+        publication_root=root,
         projection_observer=projection_observer,
         projection_fence_verifier=projection_fence_verifier,
         loaded_runtime=canonical_bytes(
@@ -1768,7 +1769,7 @@ def load_runtime(
     identity = (root_info.st_dev, root_info.st_ino)
     if (final_root.st_dev, final_root.st_ino) != identity:
         raise RuntimeError("state_root_replaced")
-    return HostedRuntime(
+    hosted = HostedRuntime(
         service,
         root,
         identity,
@@ -1779,6 +1780,11 @@ def load_runtime(
         peer_context=peer_context,
         peer_listen=peer_listen,
     )
+    from .publication_control import attach
+
+    # A held publication pause binds every route before anything can send.
+    attach(hosted)
+    return hosted
 
 
 __all__ = [
