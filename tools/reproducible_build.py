@@ -102,6 +102,7 @@ BUILD_INPUTS: Final = (
     Path("src/daimon_matrix/memory_projection.py"),
     Path("src/daimon_matrix/multihost.py"),
     Path("src/daimon_matrix/native_egress.py"),
+    Path("src/daimon_matrix/publication_control.py"),
     Path("src/daimon_matrix/neutral_binding.py"),
     Path("src/daimon_matrix/owner_memory_sync.py"),
     Path("src/daimon_matrix/owner_sync/__init__.py"),

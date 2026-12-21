@@ -23,7 +23,9 @@ from . import daemon
 from .authority_epochs import RootHistoryAuthority
 from .messaging_config import (
     APPLICATION_SCHEMA_V3,
+    MessagingConfigError,
     _directory,
+    config_digest,
     load_application,
     protected_read,
     read_document,
@@ -91,10 +93,20 @@ def application_view(
     visibility: Path,
     *,
     catalog_mode: str = "validate",
+    expected_application_sha256: str | None = None,
 ) -> HostedRuntime:
-    """Additional link with independent visibility, no duplicate native transport."""
+    """Additional link with independent visibility, no duplicate native transport.
+
+    A host that pins its selected application passes the pin: a different
+    signed application is then refused before any controller is composed.
+    """
     selected = read_verified_publication(base, app)
     document = json.loads(selected.application)
+    if (
+        expected_application_sha256 is not None
+        and config_digest(document) != expected_application_sha256
+    ):
+        raise MessagingConfigError("messaging_application_selection_mismatch")
     group_participants = (
         [item["manifest"]["being_ref"] for item in document["authorities"]]
         if document["schema"] == APPLICATION_SCHEMA_V3
@@ -104,7 +116,10 @@ def application_view(
         document, visibility, clock=base.service.clock, catalog_mode=catalog_mode
     )(visibility_context(base, group_participants=group_participants))
     view = load_application(
-        replace(base, egress=controller), app, verified_publication=selected
+        replace(base, egress=controller),
+        app,
+        verified_publication=selected,
+        expected_application_sha256=expected_application_sha256,
     )
     receiving = view.service.receiving
     return replace(

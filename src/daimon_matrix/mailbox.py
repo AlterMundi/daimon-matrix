@@ -43,6 +43,16 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 from daimon_core.canonical import b64url, canonical_bytes, domain_bytes, unb64url
 
+from .publication_control import (
+    MAX_READBACK,
+    NEVER_ATTEMPTED,
+    PRODUCER_ECHO,
+    PROVEN,
+    UNCERTAIN,
+    PublicationControlError,
+    _same_resource,
+)
+
 ENVELOPE_SCHEMA = "dm.mailbox.envelope/v1"
 # v2 adds `tribe_ref`: a message for a tribe other than the receiver's own
 # (a being may belong to several tribes, specs/tribe-membership.md §5).
@@ -387,6 +397,15 @@ CREATE TABLE IF NOT EXISTS echo (
   state TEXT NOT NULL CHECK (state IN ('pending', 'published', 'failed')),
   error TEXT
 );
+CREATE TABLE IF NOT EXISTS echo_part (
+  send_id TEXT NOT NULL,
+  part_index INTEGER NOT NULL,
+  publication_id TEXT NOT NULL,
+  request_sha256 TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('attempting', 'committed', 'confirmed')),
+  updated_ms INTEGER NOT NULL,
+  PRIMARY KEY (send_id, part_index)
+);
 CREATE TABLE IF NOT EXISTS route (
   message_id TEXT NOT NULL,
   target TEXT NOT NULL,
@@ -448,6 +467,14 @@ class Mailbox:
                     "UPDATE echo SET state='failed', error='echo_record_unavailable'"
                     " WHERE state='pending'"
                 )
+        if "destination" not in {
+            row[1] for row in self._store.read("PRAGMA table_info(echo)")
+        }:
+            # The original echo destination of each job: a retry is only ever
+            # made to it, never to a destination configured later (#629).
+            # Earlier jobs keep NULL: their destination was not recorded.
+            with self._store.transaction() as db:
+                db.execute("ALTER TABLE echo ADD COLUMN destination BLOB")
         if sequence_floor:
             # Continue the numbering of the inbox this mailbox replaces, so a
             # reader's existing cursor stays monotonic across the cutover.
@@ -695,15 +722,21 @@ class Mailbox:
             )
 
     def echo_enqueue(
-        self, send_id: str, record: Mapping[str, Any], *, now_ms: int, not_after_ms: int
+        self,
+        send_id: str,
+        record: Mapping[str, Any],
+        *,
+        now_ms: int,
+        not_after_ms: int,
+        destination: Mapping[str, Any] | None = None,
     ) -> bool:
         """Persist one echo job; False when this send already has one."""
         with self._store.transaction() as db:
             return (
                 db.execute(
                     "INSERT OR IGNORE INTO echo (send_id, state, error, record,"
-                    " created_ms, updated_ms, not_after_ms, next_ms, attempts)"
-                    " VALUES (?, 'pending', NULL, ?, ?, ?, ?, ?, 0)",
+                    " created_ms, updated_ms, not_after_ms, next_ms, attempts,"
+                    " destination) VALUES (?, 'pending', NULL, ?, ?, ?, ?, ?, 0, ?)",
                     (
                         send_id,
                         canonical_bytes(dict(record)),
@@ -711,6 +744,9 @@ class Mailbox:
                         now_ms,
                         not_after_ms,
                         now_ms,
+                        None
+                        if destination is None
+                        else canonical_bytes(dict(destination)),
                     ),
                 ).rowcount
                 == 1
@@ -718,18 +754,113 @@ class Mailbox:
 
     def echo_job(self, send_id: str) -> dict[str, Any] | None:
         rows = self._store.read(
-            "SELECT state, record, not_after_ms, attempts FROM echo WHERE send_id=?",
+            "SELECT state, record, not_after_ms, attempts, destination, created_ms,"
+            " error FROM echo WHERE send_id=?",
             (send_id,),
         )
         if not rows or rows[0][1] is None:
             return None
-        state, record, not_after, attempts = rows[0]
+        state, record, not_after, attempts, destination, created, error = rows[0]
         return {
             "state": state,
             "record": json.loads(record),
             "not_after_ms": not_after,
             "attempts": attempts,
+            "destination": None if destination is None else json.loads(destination),
+            "created_ms": created,
+            "error": error,
         }
+
+    def echo_jobs(
+        self, *, unsettled_only: bool = True, limit: int = 4096
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """Jobs not yet published (or every job), oldest first."""
+        rows = self._store.read(
+            "SELECT send_id FROM echo"
+            + (" WHERE state != 'published'" if unsettled_only else "")
+            + " ORDER BY created_ms, send_id LIMIT ?",
+            (limit,),
+        )
+        jobs: list[tuple[str, dict[str, Any]]] = []
+        for (send_id,) in rows:
+            job = self.echo_job(send_id)
+            if job is None:
+                legacy = self._store.read(
+                    "SELECT state, error, created_ms FROM echo WHERE send_id=?",
+                    (send_id,),
+                )[0]
+                job = {
+                    "state": legacy[0],
+                    "record": None,
+                    "not_after_ms": None,
+                    "attempts": None,
+                    "destination": None,
+                    "created_ms": legacy[2],
+                    "error": legacy[1],
+                }
+            jobs.append((send_id, job))
+        return jobs
+
+    # Per-part evidence of one echo (#629 B). No row: never attempted.
+    # `attempting`: the request may have reached the owner (uncertain).
+    # `committed`: the owner returned or an inspection proved the commit.
+    # `confirmed`: the owner acknowledged the confirmation.
+    def echo_part_attempting(
+        self, send_id: str, index: int, publication_id: str, request_sha256: str
+    ) -> None:
+        with self._store.transaction() as db:
+            prior = db.execute(
+                "SELECT publication_id, request_sha256 FROM echo_part"
+                " WHERE send_id=? AND part_index=?",
+                (send_id, index),
+            ).fetchone()
+            if prior is not None:
+                if tuple(prior) != (publication_id, request_sha256):
+                    raise MailboxError("echo_part_conflict")
+                return
+            db.execute(
+                "INSERT INTO echo_part VALUES (?, ?, ?, ?, 'attempting', ?)",
+                (send_id, index, publication_id, request_sha256, _now_ms()),
+            )
+
+    def echo_part_committed(self, send_id: str, index: int) -> None:
+        with self._store.transaction() as db:
+            db.execute(
+                "UPDATE echo_part SET state='committed', updated_ms=?"
+                " WHERE send_id=? AND part_index=? AND state='attempting'",
+                (_now_ms(), send_id, index),
+            )
+
+    def echo_parts_confirmed(self, send_id: str) -> None:
+        with self._store.transaction() as db:
+            db.execute(
+                "UPDATE echo_part SET state='confirmed', updated_ms=?"
+                " WHERE send_id=? AND state='committed'",
+                (_now_ms(), send_id),
+            )
+
+    def echo_parts(self, send_id: str) -> dict[int, dict[str, Any]]:
+        return {
+            row[0]: {
+                "publication_id": row[1],
+                "request_sha256": row[2],
+                "state": row[3],
+            }
+            for row in self._store.read(
+                "SELECT part_index, publication_id, request_sha256, state"
+                " FROM echo_part WHERE send_id=? ORDER BY part_index",
+                (send_id,),
+            )
+        }
+
+    def echo_settle(self, send_id: str, *, now_ms: int) -> None:
+        """Mark a reconciled job published after every part was confirmed."""
+        with self._store.transaction() as db:
+            db.execute(
+                "UPDATE echo SET state='published', error=NULL, updated_ms=?,"
+                " next_ms=NULL WHERE send_id=? AND state != 'published'",
+                (now_ms, send_id),
+            )
 
     def echo_attempted(
         self, send_id: str, *, error: str | None, now_ms: int, next_ms: int | None
@@ -1549,6 +1680,10 @@ class MailboxChannel:
         # durable job in the mailbox store: retried after a failure or restart
         # until its deadline, then recorded as failed for the alert monitor.
         self.echo = echo
+        # The body's publication control, bound when the view is composed or
+        # served (#629): a held pause stops every fresh echo send.
+        self.publication_control: Any = None
+        self.echo_transport_for: Callable[[str], Any] = _journal_transport
         self._echoing: set[str] = set()
         self._echo_lock = threading.Lock()
         self._policy = hashlib.sha256(canonical_bytes(dict(policy))).hexdigest()
@@ -1568,10 +1703,17 @@ class MailboxChannel:
         if self.echo is None or self.mailbox.echo_of(send_id) is not None:
             return
         now = _now_ms()
-        if not self.mailbox.echo_enqueue(
-            send_id, record, now_ms=now, not_after_ms=now + ECHO_LIFETIME_MS
-        ):
-            return
+        destination = getattr(self.echo, "destination", None)
+        control = self.publication_control
+        with control.boundary if control is not None else contextlib.nullcontext():
+            if not self.mailbox.echo_enqueue(
+                send_id,
+                record,
+                now_ms=now,
+                not_after_ms=now + ECHO_LIFETIME_MS,
+                destination=destination,
+            ):
+                return
         threading.Thread(
             target=self._attempt_echo,
             args=(send_id,),
@@ -1589,17 +1731,51 @@ class MailboxChannel:
             job = self.mailbox.echo_job(send_id)
             if job is None or job["state"] != "pending" or self.echo is None:
                 return
+            current = getattr(self.echo, "destination", None)
+            original = job["destination"]
+            if original is not None and current is not None and original != current:
+                # Never carried over to another journal: it is reconciled on
+                # its original journal while the publication is paused (#629).
+                return
+            target = original if original is not None else current
+            resource = (
+                None
+                if target is None
+                else {
+                    "surface_ref": target["surface_ref"],
+                    "audience": target["audience"],
+                }
+            )
+            control = self.publication_control
+            if (
+                control is not None
+                and resource is not None
+                and not control.admits(resource)
+            ):
+                return  # Paused: nothing attempted, the job keeps its schedule.
             now = _now_ms()
             if now >= job["not_after_ms"]:
                 self.mailbox.echo_attempted(
                     send_id, error="echo_deadline_expired", now_ms=now, next_ms=None
                 )
                 return
+            sending = (
+                control.sending(resource, PRODUCER_ECHO)
+                if control is not None and resource is not None
+                else contextlib.nullcontext()
+            )
             try:
-                if getattr(self.echo, "accepts_deadline", False):
-                    self.echo(job["record"], not_after_ms=job["not_after_ms"])  # type: ignore[call-arg]
-                else:
-                    self.echo(job["record"])
+                with sending:
+                    if isinstance(self.echo, JournalEcho):
+                        self.echo(
+                            job["record"],
+                            not_after_ms=job["not_after_ms"],
+                            evidence=_MailboxEchoEvidence(self.mailbox, send_id),
+                        )
+                    elif getattr(self.echo, "accepts_deadline", False):
+                        self.echo(job["record"], not_after_ms=job["not_after_ms"])  # type: ignore[call-arg]
+                    else:
+                        self.echo(job["record"])
             except Exception as error:
                 delay = min(ECHO_RETRY_MAX_MS, 5_000 * 2 ** min(job["attempts"], 4))
                 retry = now + delay
@@ -1614,6 +1790,225 @@ class MailboxChannel:
         finally:
             with self._echo_lock:
                 self._echoing.discard(send_id)
+
+    def publication_obligations(
+        self, resource: Mapping[str, Any], *, since_ms: int | None
+    ) -> list[dict[str, Any]]:
+        """Unsettled echo jobs of one resource, with per-part evidence (#629)."""
+        current = getattr(self.echo, "destination", None)
+        items: list[dict[str, Any]] = []
+        for send_id, job in self.mailbox.echo_jobs():
+            original = job["destination"]
+            target = original if original is not None else current
+            if target is not None and not _same_resource(target, resource):
+                continue
+            rows = self.mailbox.echo_parts(send_id)
+            requests = (
+                []
+                if job["record"] is None or target is None
+                else echo_requests(
+                    job["record"],
+                    not_after_ms=job["not_after_ms"],
+                    surface_ref=target["surface_ref"],
+                    audience=target["audience"],
+                )
+            )
+            parts = [
+                {
+                    "index": index,
+                    "publication_id": request["publication_id"],
+                    "evidence": (
+                        NEVER_ATTEMPTED
+                        if index not in rows
+                        else UNCERTAIN
+                        if rows[index]["state"] == "attempting"
+                        else PROVEN
+                    ),
+                    "confirmed": rows.get(index, {}).get("state") == "confirmed",
+                }
+                for index, request in enumerate(requests)
+            ]
+            effects = any(part["evidence"] != NEVER_ATTEMPTED for part in parts)
+            reason = None
+            if original is None:
+                state, reason = "unresolved", "destination_unrecorded"
+            elif (
+                job["state"] == "pending"
+                and current is not None
+                and original != current
+            ):
+                state, reason = "unresolved", "destination_changed"
+            elif job["state"] == "pending":
+                state = "pending"
+            elif effects:
+                state, reason = "unresolved", "failed_with_owner_effects"
+            else:
+                state, reason = "failed", job["error"]
+            items.append(
+                {
+                    "producer": PRODUCER_ECHO,
+                    "id": send_id,
+                    "state": state,
+                    "reason": reason,
+                    "original_destination": original,
+                    "binding_sha256": (
+                        None if not requests else requests[0]["binding_sha256"]
+                    ),
+                    "not_after_ms": job["not_after_ms"],
+                    "created_ms": job["created_ms"],
+                    "arrived": since_ms is not None
+                    and job["created_ms"] is not None
+                    and job["created_ms"] >= since_ms,
+                    "parts": parts,
+                }
+            )
+            if len(items) >= MAX_READBACK:
+                break
+        return items
+
+    def reconcile_echo_group(
+        self,
+        resource: Mapping[str, Any],
+        group: Mapping[str, Any],
+        *,
+        completion: Callable[[int], dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Reconcile one echo job on its ORIGINAL journal (#629 B).
+
+        Uncertain parts are inspected by publication id; only proven
+        never-attempted missing parts are completed, after the original
+        deadline, through the bounded completion protocol, keeping the
+        unconfirmed anchor. Then every proven part is confirmed and the job
+        settled. Missing proof is returned as uncertainty, never replayed.
+        """
+        from .mandatory_echo import _hash
+
+        if not isinstance(group, Mapping) or set(group) != {
+            "send_id",
+            "binding_sha256",
+            "not_after_ms",
+        }:
+            raise PublicationControlError("publication_group_invalid")
+        send_id = str(group["send_id"])
+        job = self.mailbox.echo_job(send_id)
+        if (
+            job is None
+            or job["destination"] is None
+            or not _same_resource(job["destination"], resource)
+        ):
+            raise PublicationControlError("publication_group_unknown")
+        original = job["destination"]
+        requests = echo_requests(
+            job["record"],
+            not_after_ms=job["not_after_ms"],
+            surface_ref=original["surface_ref"],
+            audience=original["audience"],
+        )
+        if (
+            requests[0]["binding_sha256"] != group["binding_sha256"]
+            or job["not_after_ms"] != group["not_after_ms"]
+        ):
+            raise PublicationControlError("publication_group_mismatch")
+
+        def report(reason: str | None) -> dict[str, Any]:
+            rows = self.mailbox.echo_parts(send_id)
+            settled = self.mailbox.echo_job(send_id)
+            return {
+                "id": send_id,
+                "original_destination": original,
+                "settled": settled is not None and settled["state"] == "published",
+                "reason": reason,
+                "parts": [
+                    {
+                        "index": index,
+                        "publication_id": request["publication_id"],
+                        "evidence": (
+                            NEVER_ATTEMPTED
+                            if index not in rows
+                            else UNCERTAIN
+                            if rows[index]["state"] == "attempting"
+                            else PROVEN
+                        ),
+                        "confirmed": rows.get(index, {}).get("state") == "confirmed",
+                    }
+                    for index, request in enumerate(requests)
+                ],
+            }
+
+        if job["state"] == "published":
+            return report(None)
+        transport = self.echo_transport_for(original["socket_path"])
+        evidence = _MailboxEchoEvidence(self.mailbox, send_id)
+
+        def proven(raw: bytes, request: Mapping[str, Any]) -> bool:
+            try:
+                value = json.loads(raw)
+            except (TypeError, ValueError):
+                return False
+            return (
+                isinstance(value, dict)
+                and value.get("publication_id") == request["publication_id"]
+                and value.get("request_sha256") == _hash(dict(request))
+            )
+
+        rows = self.mailbox.echo_parts(send_id)
+        for index, request in enumerate(requests):
+            if rows.get(index, {}).get("state") != "attempting":
+                continue
+            try:
+                raw = transport.inspect_publication(dict(request))
+            except Exception:
+                continue  # No proof: the part stays uncertain.
+            if proven(raw, request):
+                evidence.committed(index)
+        rows = self.mailbox.echo_parts(send_id)
+        if any(row["state"] == "attempting" for row in rows.values()):
+            return report("uncertain_parts")
+        missing = [index for index in range(len(requests)) if index not in rows]
+        if missing:
+            if 0 in missing:
+                # No pinned anchor: completion cannot apply and a fresh commit
+                # would be a new publication. Left for the operator, unsent.
+                return report("anchor_never_attempted")
+            now = _now_ms()
+            if now < job["not_after_ms"]:
+                return report("completion_not_open")
+            try:
+                transport.prepare_publication_completion()
+            except Exception:
+                return report("completion_unavailable")
+            control = completion(now)
+            for index in missing:
+                request = requests[index]
+                evidence.attempting(index, request)
+                try:
+                    raw = transport.complete_publication(dict(request), control)
+                except Exception:
+                    return report("uncertain_parts")
+                if not proven(raw, request):
+                    return report("uncertain_parts")
+                evidence.committed(index)
+        rows = self.mailbox.echo_parts(send_id)
+        pending = [
+            {
+                "publication_id": row["publication_id"],
+                "request_sha256": row["request_sha256"],
+            }
+            for _index, row in sorted(rows.items())
+            if row["state"] == "committed"
+        ]
+        if pending:
+            try:
+                transport.confirm_publications(pending)
+            except Exception:
+                return report("confirmation_uncertain")
+            evidence.confirmed()
+        rows = self.mailbox.echo_parts(send_id)
+        if len(rows) == len(requests) and all(
+            row["state"] == "confirmed" for row in rows.values()
+        ):
+            self.mailbox.echo_settle(send_id, now_ms=_now_ms())
+        return report(None)
 
     def retry_echoes(self, *, limit: int = 16) -> int:
         """Attempt every due echo job (after a failure or a restart)."""
@@ -2150,74 +2545,162 @@ def tribe_group(channel: Any) -> Any:
     return channel
 
 
-def journal_echo(
+def _journal_transport(socket_path: str) -> Any:
+    from .mandatory_echo import ConversationJournalTransport
+
+    return ConversationJournalTransport(Path(socket_path))
+
+
+def echo_requests(
+    record: Mapping[str, Any],
     *,
-    socket_path: str,
+    not_after_ms: int,
     surface_ref: str,
     audience: Any,
-    lifetime_ms: int = 600_000,
-) -> Callable[[Mapping[str, Any]], None]:
+) -> list[dict[str, Any]]:
+    """The exact publication requests of one echo: same ids on every retry."""
+    scope = record.get("scope")
+    heading = (
+        "Mensaje a la tribu"
+        if scope == "tribe"
+        else "Mensaje a mis otros cuerpos"
+        if scope == "we"
+        else "Mensaje directo"
+    )
+    text = f"{heading}\n\n{record['text']}"
+    parts = [
+        text[i : i + ECHO_PART_CHARS] for i in range(0, len(text), ECHO_PART_CHARS)
+    ]
+    binding = hashlib.sha256(canonical_bytes(dict(record))).hexdigest()
+    return [
+        {
+            "schema": "dm.visibility.publication/v1",
+            # Gateway accepts only the visibility identity of this exact
+            # binding, deadline and part (same derivation as mandatory echo).
+            "publication_id": str(
+                uuid.uuid5(
+                    uuid.NAMESPACE_URL,
+                    f"dm:visibility:{binding}:{not_after_ms}:{index}",
+                )
+            ),
+            "binding_sha256": binding,
+            "not_after_ms": not_after_ms,
+            "surface_ref": surface_ref,
+            "audience": json.loads(json.dumps(audience)),
+            "part_index": index,
+            "part_count": min(len(parts), 32),
+            "text": part,
+        }
+        for index, part in enumerate(parts[:32])
+    ]
+
+
+class EchoEvidence(Protocol):
+    def attempting(self, index: int, request: Mapping[str, Any]) -> None: ...
+
+    def committed(self, index: int) -> None: ...
+
+    def confirmed(self) -> None: ...
+
+
+class _MailboxEchoEvidence:
+    """Durable per-part evidence of one echo job in its mailbox store."""
+
+    def __init__(self, mailbox: Mailbox, send_id: str) -> None:
+        self.mailbox, self.send_id = mailbox, send_id
+
+    def attempting(self, index: int, request: Mapping[str, Any]) -> None:
+        from .mandatory_echo import _hash
+
+        self.mailbox.echo_part_attempting(
+            self.send_id, index, request["publication_id"], _hash(dict(request))
+        )
+
+    def committed(self, index: int) -> None:
+        self.mailbox.echo_part_committed(self.send_id, index)
+
+    def confirmed(self) -> None:
+        self.mailbox.echo_parts_confirmed(self.send_id)
+
+
+class JournalEcho:
     """Echo a mailbox send into the owner's conversation journal.
 
     Same destination and socket protocol the tribe channel's visibility uses
     today (`dm.visibility.publication/v1` commit, then confirm). Ids derive
     from the send, so Gateway deduplicates a repeated echo of the same send.
+    Its loaded destination is reported as is (#629 C), and with an evidence
+    sink every part is recorded as attempted before its request is sent.
     """
-    from .mandatory_echo import ConversationJournalTransport, _hash
 
-    transport = ConversationJournalTransport(Path(socket_path))
+    accepts_deadline = True
 
-    def echo(record: Mapping[str, Any], *, not_after_ms: int | None = None) -> None:
-        scope = record.get("scope")
-        heading = (
-            "Mensaje a la tribu"
-            if scope == "tribe"
-            else "Mensaje a mis otros cuerpos"
-            if scope == "we"
-            else "Mensaje directo"
-        )
-        text = f"{heading}\n\n{record['text']}"
-        parts = [
-            text[i : i + ECHO_PART_CHARS] for i in range(0, len(text), ECHO_PART_CHARS)
-        ]
-        binding = hashlib.sha256(canonical_bytes(dict(record))).hexdigest()
+    def __init__(
+        self, *, socket_path: str, surface_ref: str, audience: Any, lifetime_ms: int
+    ) -> None:
+        from .mandatory_echo import ConversationJournalTransport
+
+        self.transport: Any = ConversationJournalTransport(Path(socket_path))
+        self.lifetime_ms = lifetime_ms
+        self.destination: dict[str, Any] = {
+            "socket_path": socket_path,
+            "surface_ref": surface_ref,
+            "audience": json.loads(json.dumps(audience)),
+        }
+
+    def __call__(
+        self,
+        record: Mapping[str, Any],
+        *,
+        not_after_ms: int | None = None,
+        evidence: EchoEvidence | None = None,
+    ) -> None:
+        from .mandatory_echo import _hash
+
         # A persisted deadline keeps every retry the same publication.
         not_after = (
             not_after_ms
             if not_after_ms is not None
-            else time.time_ns() // 1_000_000 + lifetime_ms
+            else time.time_ns() // 1_000_000 + self.lifetime_ms
+        )
+        requests = echo_requests(
+            record,
+            not_after_ms=not_after,
+            surface_ref=self.destination["surface_ref"],
+            audience=self.destination["audience"],
         )
         confirmations: list[dict[str, str]] = []
-        for index, part in enumerate(parts[:32]):
-            request: dict[str, Any] = {
-                "schema": "dm.visibility.publication/v1",
-                # Gateway accepts only the visibility identity of this exact
-                # binding, deadline and part (same derivation as mandatory echo).
-                "publication_id": str(
-                    uuid.uuid5(
-                        uuid.NAMESPACE_URL,
-                        f"dm:visibility:{binding}:{not_after}:{index}",
-                    )
-                ),
-                "binding_sha256": binding,
-                "not_after_ms": not_after,
-                "surface_ref": surface_ref,
-                "audience": json.loads(json.dumps(audience)),
-                "part_index": index,
-                "part_count": min(len(parts), 32),
-                "text": part,
-            }
-            transport.send(request)
+        for index, request in enumerate(requests):
+            if evidence is not None:
+                evidence.attempting(index, request)
+            self.transport.send(request)
+            if evidence is not None:
+                evidence.committed(index)
             confirmations.append(
                 {
                     "publication_id": request["publication_id"],
                     "request_sha256": _hash(request),
                 }
             )
-        transport.confirm_publications(confirmations)
+        self.transport.confirm_publications(confirmations)
+        if evidence is not None:
+            evidence.confirmed()
 
-    echo.accepts_deadline = True  # type: ignore[attr-defined]
-    return echo
+
+def journal_echo(
+    *,
+    socket_path: str,
+    surface_ref: str,
+    audience: Any,
+    lifetime_ms: int = 600_000,
+) -> JournalEcho:
+    """Echo a mailbox send into the owner's conversation journal."""
+    return JournalEcho(
+        socket_path=socket_path,
+        surface_ref=surface_ref,
+        audience=audience,
+        lifetime_ms=lifetime_ms,
+    )
 
 
 @dataclass(frozen=True)

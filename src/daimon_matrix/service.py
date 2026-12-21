@@ -126,6 +126,16 @@ METHODS: Final = frozenset(
     }
 )
 RECEIVING_CONTROL_METHODS: Final = frozenset({"runtime.reader-selection"})
+# Owner publication control (#629): status, pause, resume and reconcile of one
+# publication resource across the views this body serves.
+PUBLICATION_CONTROL_METHODS: Final = frozenset(
+    {
+        "publication.status",
+        "publication.pause",
+        "publication.resume",
+        "publication.reconcile",
+    }
+)
 PEER_METHODS: Final = frozenset({"we.converse", "we.sync.peer-pull"})
 MESSAGING_METHODS: Final = frozenset(
     {"messaging.inbox", "messaging.send", "messaging.delivery", "messaging.reply"}
@@ -240,6 +250,7 @@ SERVICE_METHODS: Final = (
     BODY_METHODS
     | METHODS
     | RECEIVING_CONTROL_METHODS
+    | PUBLICATION_CONTROL_METHODS
     | COMMUNICATION_METHODS
     | CURATOR_METHODS
     | MEMORY_METHODS
@@ -611,6 +622,8 @@ class HostedWeave:
         default_factory=dict
     )
     visibility_status: Callable[[], Mapping[str, int | str | None]] | None = None
+    # The runtime state root holding the durable publication pause (#629).
+    publication_root: Path | None = None
     projection_observer: (
         Callable[[Mapping[str, Any], int], Mapping[str, Any]] | None
     ) = None
@@ -784,6 +797,12 @@ class HostedWeave:
                 self.receiving is not None
                 and capability.capability_id != self.receiving.capability_id
             )
+        ):
+            raise LocalApiError("authentication_failed")
+        if method in PUBLICATION_CONTROL_METHODS and (
+            capability.client_id
+            != f"client:host:{self.runtime_label}:publication-controller"
+            or set(capability.methods) != PUBLICATION_CONTROL_METHODS
         ):
             raise LocalApiError("authentication_failed")
         if method in MESSAGING_METHODS:
@@ -1962,6 +1981,56 @@ class HostedWeave:
             # This owner-local boundary never serializes custody/store exceptions.
             raise ServiceError("messaging_rejected") from None
 
+    def _publication_control(
+        self, method: str, params: Any, *, client_id: str
+    ) -> dict[str, Any]:
+        from . import publication_control as control_module
+
+        if self.publication_root is None:
+            raise ServiceError("publication_control_unavailable")
+        control = control_module.control_for(self.publication_root)
+        views = control_module.served_views(self.publication_root)
+        try:
+            if method == "publication.status":
+                value = _closed(params, {"resource"})
+                return control_module.observe(control, views, value["resource"])
+            if method == "publication.pause":
+                value = _closed(params, {"resource", "cutover_id"})
+                return control_module.pause(
+                    control, views, value["resource"], value["cutover_id"], client_id
+                )
+            if method == "publication.resume":
+                value = _closed(
+                    params, {"resource", "cutover_id", "expected_observation_sha256"}
+                )
+                return control_module.resume(
+                    control,
+                    views,
+                    value["resource"],
+                    value["cutover_id"],
+                    value["expected_observation_sha256"],
+                )
+            fields = {"resource", "cutover_id", "producer", "group"}
+            value = _closed(
+                params,
+                fields | {"window_ms"}
+                if isinstance(params, Mapping) and "window_ms" in params
+                else fields,
+            )
+            return control_module.reconcile(
+                control,
+                views,
+                value["resource"],
+                value["cutover_id"],
+                producer=value["producer"],
+                group=value["group"],
+                window_ms=value.get(
+                    "window_ms", control_module.MAX_COMPLETION_WINDOW_MS
+                ),
+            )
+        except control_module.PublicationControlError as error:
+            raise ServiceError(str(error)) from None
+
     def _dispatch(
         self,
         method: str,
@@ -1973,6 +2042,8 @@ class HostedWeave:
     ) -> dict[str, Any]:
         if method == "runtime.reader-selection":
             return self._reader_selection(params, request_hash=request_hash)
+        if method in PUBLICATION_CONTROL_METHODS:
+            return self._publication_control(method, params, client_id=client_id)
         if method == "messaging.inbox":
             return self._messaging_inbox(params, client_id=client_id)
         if method == "messaging.send":
