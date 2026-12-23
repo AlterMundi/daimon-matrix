@@ -187,8 +187,9 @@ itself and each section it names.
 All of it is read as data, at one commit of its repository. Each file is a
 regular UTF-8 text file inside the repository; a symbolic link is not followed.
 The size is bounded: at most 512 KiB a file, 200 files a directory and 40
-relative links a document. The files of a directory follow the same rules. A reader with less
-room gives the governing content first and says what it left out.
+relative links a document. The files of a directory follow the same rules. A
+reader with less room gives the governing content first and says what it left
+out.
 
 A link only makes a file part of what is read. It grants no permission, runs
 nothing and does not reach other repositories.
@@ -207,25 +208,27 @@ nothing.
 
 ### Check the maps
 
-Run `python tools/check_project_norte.py REPOSITORY...`. It reads each listed
-repository at `HEAD`. After a fetch, add `--ref origin/HEAD` to read the remote
-default branch instead of the local checkout. It lists:
+Run `python tools/check_project_norte.py REPOSITORY...` to know which
+repositories have a written map. It reads only `NORTE.md` at the root of each
+one, at `HEAD`. After a fetch, add `--ref origin/HEAD` to read the remote
+default branch instead of the local checkout. It lists each repository once:
 
-- `missing`: no `NORTE.md`;
-- `to_be_completed`: a placeholder, or headings with nothing under them, in
-  `NORTE.md` or in a document it points to, with or without an anchor;
-- `failed`: a guide that does not have the form above, with the target that is
-  absent or cannot be read at that commit;
-- `not_checked_here`: a pointer to a file of another repository. It is never
-  counted as passed. Add `--clone DIRECTORY` with a local clone of the owner,
-  recognized by its `origin`, to check it there. The link is read at the
-  commit, branch or tag it names, never at what the clone has checked out. A
-  branch is the one last fetched from `origin`, or else the local one. When
-  the clone has no such ref the pointer stays here as unverified.
+- `missing`: it has no `NORTE.md`, or that name is not a regular file;
+- `to_be_completed`: it has the placeholder's status, or neither text of its
+  own nor links;
+- `pointer`: it has links and no text of its own;
+- `written`: it has text of its own.
 
-It exits 0 only when it lists nothing, 1 when it lists any repository and 2
-when one cannot be read. It does not judge whether a completed map is right,
-and it changes nothing.
+Text of its own is a section after the title with at least three words and no
+link, code block or HTML in it or in the sections below it. A web address, the
+name of a Markdown file and any square bracket count as a link. What stands
+directly under the title does not count, so write a pointer there, without
+sections, and write a map in sections. In doubt the answer is `pointer`.
+
+It exits 0 only when every map is written, 1 when any is not and 2 when a
+repository cannot be read. It follows no link, so a pointer never counts as
+written, whatever it points to. It does not check the form of the guide, which
+belongs to whoever delivers it, or whether a written map is right.
 
 ## Make project state usable from tools and surfaces
 
