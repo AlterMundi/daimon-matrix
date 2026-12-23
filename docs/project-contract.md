@@ -131,10 +131,9 @@ accounting are still verified through Gateway's receipts.
 
 A project is created with a `NORTE.md` at the root of its repository, in the
 first commit. It is the project's map: what the project is for, where it goes
-and in what order, what closes each step, what it is not and who decides. When
-a project has several repositories, one holds the map and the others point to
-it. A project that already keeps its direction in a roadmap or vision document
-makes `NORTE.md` a short pointer to it, without copying its content.
+and in what order, what closes each step, what it is not and who decides. A
+project that already keeps its direction in a roadmap or vision document makes
+`NORTE.md` a short pointer to it, without copying its content.
 
 The map belongs to the project. Keep it out of a being's identity folder and
 out of another project's files. The project's `AGENTS.md`, when it has one,
@@ -167,12 +166,54 @@ Only the project's people complete it. A daimon can write down what they
 decide, and never infers a direction, a priority or a decision from the code.
 Remove the status line when the map is complete.
 
-Run `python tools/check_project_norte.py REPOSITORY...` to list the
-repositories with no `NORTE.md` and those still to be completed. It reads the
-committed file at `HEAD`. After a fetch, add `--ref origin/HEAD` to read the
-remote default branch instead of the local checkout. It exits 1 when it lists
-any repository and 2 when one cannot be read. It does not judge whether a
-completed map is right, and it changes nothing.
+### The project's guide
+
+A project's guide is `AGENTS.md`, `NORTE.md` and the relative Markdown links of
+`NORTE.md`'s governing content. Those links are the list: no other file belongs
+to the guide. The governing content is `NORTE.md` itself and each section it
+names.
+
+- `[text](path)` names a file, or a directory, which means the text files under
+  it. The path is relative to the document that has the link, with a space
+  written as `%20`.
+- `[text](path#section)` names the governing section of a larger document, by
+  the anchor of a heading that appears once in it. The relative links inside
+  that section belong to the guide too. Links in the rest of that document, in
+  a file named without a section or in `AGENTS.md` do not.
+
+All of it is read as data, at one commit. Each file is a regular UTF-8 text
+file inside the repository; a symbolic link is not followed. The size is
+bounded: at most 512 KiB a file, 200 files a directory and 40 relative links a
+document. A reader with less room gives the governing content first and says
+what it left out.
+
+A link only makes a file part of what is read. It grants no permission, runs
+nothing and does not reach other repositories.
+
+When a project has several repositories, one holds the map. The `NORTE.md` of
+each of the others names the owning repository and the path with the full link
+to the file, such as
+`[the map](https://github.com/OWNER/REPOSITORY/blob/main/NORTE.md)`. That
+pointer tells a person or a daimon where the map is; the guide of the pointing
+repository does not include the file.
+
+### Check the maps
+
+Run `python tools/check_project_norte.py REPOSITORY...`. It reads each
+repository at `HEAD`. After a fetch, add `--ref origin/HEAD` to read the remote
+default branch instead of the local checkout. It lists:
+
+- `missing`: no `NORTE.md`;
+- `to_be_completed`: a placeholder, or headings with nothing under them;
+- `failed`: a guide that does not have the form above, with the target that is
+  absent or cannot be read at that commit;
+- `not_checked_here`: a pointer to a file of another repository. It is never
+  counted as passed. Add `--clone DIRECTORY` with a local clone of the owner,
+  recognized by its `origin`, to check it there.
+
+It exits 0 only when it lists nothing, 1 when it lists any repository and 2
+when one cannot be read. It does not judge whether a completed map is right,
+and it changes nothing.
 
 ## Make project state usable from tools and surfaces
 
