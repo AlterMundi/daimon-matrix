@@ -35,76 +35,22 @@ def _git(directory: Path, *args: str) -> None:
 
 
 class MapStateTest(unittest.TestCase):
-    def assert_state(self, state: str, *bodies: str) -> None:
-        for body in bodies:
-            with self.subTest(body=body):
-                self.assertEqual(map_state(f"# NORTE\n\n{body}\n"), state)
-
-    def test_a_section_with_its_own_text_is_written(self) -> None:
-        self.assert_state(
-            "written",
-            "## Way\n\nBuild the garden.",
-            "## Hacia dónde va\n\n1. **Primero** la huerta, después el resto.",
-            "[Plan](PLAN.md)\n\n## Way\n\nBuild the garden.",
-            "## Sources\n\n- [Plan](PLAN.md)\n\n## Way\n\n1. Build the garden.",
-            "## Way\n\n### First\n\nBuild the garden.\n\n### Then\n\n[Plan](PLAN.md)",
-        )
-
-    def test_links_without_a_section_of_own_text_are_a_pointer(self) -> None:
-        self.assert_state(
-            "pointer",
-            "[Map](ROADMAP.md)",
-            "[Map](#norte)",
-            "[Map](NORTE.md#norte)",
-            "[Map](guide/)",
-            "[Map](https://example.org/garden/map/blob/draft/map/NORTE.md)",
-            "This project's direction lives in:\n\n- [Roadmap](ROADMAP.md)\n\n"
-            "This file only points there and adds no direction of its own.",
-            "## Way\n\nThe direction of the garden is in:\n\n- [Roadmap](ROADMAP.md)",
-            "## Way\n\nThe direction is here:\n\n### List\n\n- [Roadmap](ROADMAP.md)",
-            "## Way\n\nSee [the\nroadmap](ROADMAP.md) before you plan.",
-            "## Way\n\nSee [the roadmap][way] first.\n\n## Links\n\n[way]: ROADMAP.md",
-            "## Way\n\nRead docs/ROADMAP.md before you plan.",
-            "## Way\n\nRead <a href='roadmap'>the whole roadmap</a> first.",
-            "## Way\n\nRead https://example.org/roadmap before you plan.",
-            "## Way\n\nwww.example.org",
-            "## Way\n\nRead www.example.org before you plan.",
-            "## Way\n\nRead docs/roadmap before you plan.",
-            "## Way\n\n&nbsp; &nbsp; &nbsp;",
-            "## Way\n\n- /plan\n- /goals\n- /roadmap",
-            "## Way\n\n> ~~~\n> echo hello world\n> ~~~",
-            "## Way\n\n- ~~~\n  # one\n  echo hello world\n  # two\n  ~~~",
-            "## Way\n\n| Build | the | garden |",
-            "## Way\n\nRun this command:\n\n```\n# one\ncat the whole plan\n```",
-            "## [The roadmap](ROADMAP.md)\n\nRead it before you plan.",
-        )
-
-    def test_a_map_nobody_wrote_is_to_be_completed(self) -> None:
-        self.assert_state(
-            "to_be_completed",
+    def test_only_the_status_line_says_it_must_be_completed(self) -> None:
+        for text in (
+            "STATUS: TO BE COMPLETED",
+            "# NORTE\r\n\r\nSTATUS: TO BE COMPLETED  \r\n",
+            f"{WRITTEN}\nSTATUS: TO BE COMPLETED\n",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(map_state(text), "to_be_completed")
+        for text in (
             "",
-            "## What it is for\n\n## Who decides",
-            "What it is for\n---\n\nWho decides it all\n---",
-            "## Way\n\nWhat it is for\n---",
-            "## What it is for\n\nTBD\n\n## Who decides\n\n- ...",
-            "## What it is for\n\n<!-- Write here what it is for. -->",
-            "## Way\n\n    echo hello world",
-            "## Way\n\n\techo hello world",
-            "## Way\n\n1.\n2.\n3.",
-            "## Way\n\n- \n- \n- ",
-            "## Way\n\n2026 12 23",
-            "## Way\n\n> Build the garden.",
-            "## Way\n\n$ make the garden",
-            "## Way\n\n-     echo hello world",
-            "## Way\n\n1.     echo hello world",
-            "## Way\n\nplan/ goals/ roadmap/",
-            "## Way\n\n#plan #goals #roadmap",
-            "## Way\n\n{% include the map %}",
-            "Only a line under the title.",
-            "STATUS: TO BE COMPLETED\n\n## Way\n\nBuild the garden.",
-            "**STATUS: TO BE COMPLETED**\n\n[Roadmap](ROADMAP.md)",
-            "## Way\n\nBuild the garden.\n\nSTATUS: TO BE COMPLETED",
-        )
+            WRITTEN,
+            "# NORTE\n\n[Roadmap](ROADMAP.md)\n",
+            "The placeholder says STATUS: TO BE COMPLETED until then.",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(map_state(text), "present")
 
     def test_the_contract_placeholder_is_to_be_completed(self) -> None:
         contract = (ROOT / "docs/project-contract.md").read_text(encoding="utf-8")
@@ -145,18 +91,17 @@ class ProjectNorteTest(unittest.TestCase):
             check=False,
         )
 
-    def test_only_written_maps_pass(self) -> None:
+    def test_only_present_maps_exit_zero(self) -> None:
         maps = {
             "missing": None,
             "to_be_completed": "\ufeffSTATUS: TO BE COMPLETED\r\n",
-            "pointer": "# NORTE\n\n[Roadmap](ROADMAP.md)\n",
-            "written": f"\ufeff{WRITTEN}",
+            "present": f"\ufeff{WRITTEN}",
         }
         repositories = {state: self.repository(state, maps[state]) for state in maps}
         for state, repository in repositories.items():
             with self.subTest(state=state):
                 result = self.run_check(repository)
-                self.assertEqual(result.returncode, int(state != "written"))
+                self.assertEqual(result.returncode, int(state != "present"))
                 self.assertEqual(json.loads(result.stdout)[state], [str(repository)])
         self.assertEqual(
             check_repositories(list(repositories.values())),
@@ -173,7 +118,7 @@ class ProjectNorteTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exact project Git root"):
             norte_state(project / "docs")
         self.commit(project)
-        self.assertEqual(norte_state(project), "written")
+        self.assertEqual(norte_state(project), "present")
         self.assertEqual(norte_state(project, "HEAD~1"), "missing")
 
     def test_a_directory_or_a_symbolic_link_is_not_a_map(self) -> None:

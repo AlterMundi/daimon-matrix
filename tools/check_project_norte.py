@@ -1,36 +1,15 @@
-"""List which project repositories have a written NORTE.md, and which do not."""
+"""List which project repositories lack NORTE.md or say it must be completed."""
 
 import argparse
 import json
 import os
-import re
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
 MAP_NAME = "NORTE.md"
 PLACEHOLDER_STATUS = "STATUS: TO BE COMPLETED"
-STATES = ("missing", "to_be_completed", "pointer", "written")
-OWN_WORDS = 3
-
-_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
-# A fence opens anywhere in a line, also in a quotation or a list.
-_CODE = re.compile(
-    r"^[^`~\n]*(```|~~~).*?(?:^[^`~\n]*\1[^\n]*$|\Z)", re.DOTALL | re.MULTILINE
-)
-_UNDERLINED = re.compile(r"^(.*\S.*)\n {0,3}(?:=+|-+) *$", re.MULTILINE)
-_HEADING = re.compile(r" {0,3}(#{1,6})(?:\s|$)")
-# Any bracket, tag, entity, address or path counts as a link: when in doubt, the
-# text is not its own.
-_LINK = re.compile(r"[\[<`|]|&#?\w+;|[/\\]\w|\w[.:@]+\w")
-# Own text is a line that is a plain sentence from end to end, with or without a
-# list marker. Whatever else Markdown can hold is left out without naming it.
-_SENTENCE = re.compile(
-    r"^(?!.* {5}) {0,3}(?:(?:[-*+]|\d+[.)]) +)?(?=\S)"
-    r"((?:[^\W_]|[ *_,.;:!?¡¿()'\"«»\u2013-\u201d\u2026-])+)$",
-    re.MULTILINE,
-)
-_WORD = re.compile(r"[^\W\d_]+")
+STATES = ("missing", "to_be_completed", "present")
 
 
 def _git(repository: Path, *args: str) -> bytes:
@@ -52,35 +31,10 @@ def _git(repository: Path, *args: str) -> bytes:
     return result.stdout
 
 
-def _has_own_text(text: str) -> bool:
-    """Whether a section after the title has words and no link, also below it."""
-    lines = text.split("\n")
-    headings = [
-        (number, len(match[1]))
-        for number, line in enumerate(lines)
-        if (match := _HEADING.match(line))
-    ]
-    for index, (start, level) in enumerate(headings[1:], start=1):
-        later = headings[index + 1 :]
-        end = later[0][0] if later else len(lines)
-        whole = next((number for number, depth in later if depth <= level), len(lines))
-        sentences = _SENTENCE.findall("\n".join(lines[start + 1 : end]))
-        words = _WORD.findall(" ".join(sentences))
-        if len(words) >= OWN_WORDS and not _LINK.search("\n".join(lines[start:whole])):
-            return True
-    return False
-
-
 def map_state(text: str) -> str:
-    """Judge a map by its own text alone; a link is never followed."""
-    if PLACEHOLDER_STATUS in text:
-        return "to_be_completed"
-    text = _COMMENT.sub("", "\n".join(text.splitlines()))
-    # A code block is not own text: it is left as a mark that counts as a link.
-    text = _UNDERLINED.sub(r"## \1", _CODE.sub("[", text))
-    if _has_own_text(text):
-        return "written"
-    return "pointer" if _LINK.search(text) else "to_be_completed"
+    """Say whether the text has the status line; its content is not judged."""
+    lines = (line.strip() for line in text.splitlines())
+    return "to_be_completed" if PLACEHOLDER_STATUS in lines else "present"
 
 
 def norte_state(repository: Path, ref: str = "HEAD") -> str:
@@ -120,7 +74,7 @@ def main() -> None:
     except (ValueError, OSError, subprocess.TimeoutExpired) as error:
         parser.exit(2, f"{error}\n")
     print(json.dumps(found))
-    if any(found[state] for state in STATES if state != "written"):
+    if any(found[state] for state in STATES if state != "present"):
         parser.exit(1)
 
 

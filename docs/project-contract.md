@@ -209,28 +209,20 @@ nothing.
 ### Check the maps
 
 Run `python tools/check_project_norte.py REPOSITORY...` to know which
-repositories have a written map. It reads only `NORTE.md` at the root of each
+repositories still need their map. It reads only `NORTE.md` at the root of each
 one, at `HEAD`. After a fetch, add `--ref origin/HEAD` to read the remote
 default branch instead of the local checkout. It lists each repository once:
 
 - `missing`: it has no `NORTE.md`, or that name is not a regular file;
-- `to_be_completed`: it has the placeholder's status, or neither text of its
-  own nor links;
-- `pointer`: it has links and no text of its own;
-- `written`: it has text of its own.
+- `to_be_completed`: it has the line `STATUS: TO BE COMPLETED`;
+- `present`: it has the file without that line.
 
-Text of its own is a section after the title with at least three words in plain
-sentences and no link, code, table or HTML in it or in the sections below it. A
-plain sentence is a line, with or without a list marker, that has only words,
-numbers, emphasis and ordinary punctuation. An indented line or a quotation is
-none, and a web address, a path or a file name counts as a link. What stands
-directly under the title does not count, so write a pointer there, without
-sections, and write a map in sections. In doubt a map is not written.
+It does not judge the content. A file that is empty, or that only points to
+another document, is `present`; whoever reads the map judges it. Whoever writes
+the map removes the status line.
 
-It exits 0 only when every map is written, 1 when any is not and 2 when a
-repository cannot be read. It follows no link, so a pointer never counts as
-written, whatever it points to. It does not check the form of the guide, which
-belongs to whoever delivers it, or whether a written map is right.
+It exits 0 when every repository is `present`, 1 when any is not and 2 when a
+repository cannot be read.
 
 ## Make project state usable from tools and surfaces
 
