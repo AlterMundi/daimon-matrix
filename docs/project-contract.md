@@ -220,10 +220,12 @@ default branch instead of the local checkout. It lists each repository once:
 - `written`: it has text of its own.
 
 Text of its own is a section after the title with at least three words and no
-link, code block or HTML in it or in the sections below it. A web address, the
-name of a Markdown file and any square bracket count as a link. What stands
-directly under the title does not count, so write a pointer there, without
-sections, and write a map in sections. In doubt the answer is `pointer`.
+link, code block or HTML in it or in the sections below it. A word is letters
+alone between spaces, outside an indented line: a number, a list marker or a
+command is none. A web address, a path, a file name and any square bracket
+count as a link. What stands directly under the title does not count, so write
+a pointer there, without sections, and write a map in sections. In doubt the
+answer is `pointer`.
 
 It exits 0 only when every map is written, 1 when any is not and 2 when a
 repository cannot be read. It follows no link, so a pointer never counts as
