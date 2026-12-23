@@ -170,8 +170,9 @@ Remove the status line when the map is complete.
 
 A project's guide is `AGENTS.md`, `NORTE.md` and the relative Markdown links of
 `NORTE.md`'s governing content. The relative links of a `NORTE.md` are the list
-of the project's guide: a file that is not linked there does not belong to it.
-The governing content is `NORTE.md` itself and each section it names.
+of the project's guide: besides those two files, only what `NORTE.md` or a
+section it names links belongs to it. The governing content is `NORTE.md`
+itself and each section it names.
 
 - `[text](path)` names a file, or a directory, which means every file under it.
   The path is relative to the document that has the link, with a space written
@@ -183,10 +184,10 @@ The governing content is `NORTE.md` itself and each section it names.
   the rest of the document that has the governing section, in a file named
   without a section or in `AGENTS.md` do not.
 
-All of it is read as data, at one commit of its repository. Each file is a regular UTF-8 text
-file inside the repository; a symbolic link is not followed. The size is
-bounded: at most 512 KiB a file, 200 files a directory and 40 relative links a
-document. The files of a directory follow the same rules. A reader with less
+All of it is read as data, at one commit of its repository. Each file is a
+regular UTF-8 text file inside the repository; a symbolic link is not followed.
+The size is bounded: at most 512 KiB a file, 200 files a directory and 40
+relative links a document. The files of a directory follow the same rules. A reader with less
 room gives the governing content first and says what it left out.
 
 A link only makes a file part of what is read. It grants no permission, runs
