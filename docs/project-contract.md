@@ -219,13 +219,13 @@ default branch instead of the local checkout. It lists each repository once:
 - `pointer`: it has links and no text of its own;
 - `written`: it has text of its own.
 
-Text of its own is a section after the title with at least three words and no
-link, code block or HTML in it or in the sections below it. A word is letters
-alone between spaces, outside an indented line: a number, a list marker or a
-command is none. A web address, a path, a file name and any square bracket
-count as a link. What stands directly under the title does not count, so write
-a pointer there, without sections, and write a map in sections. In doubt the
-answer is `pointer`.
+Text of its own is a section after the title with at least three words in plain
+sentences and no link, code, table or HTML in it or in the sections below it. A
+plain sentence is a line, with or without a list marker, that has only words,
+numbers, emphasis and ordinary punctuation. An indented line or a quotation is
+none, and a web address, a path or a file name counts as a link. What stands
+directly under the title does not count, so write a pointer there, without
+sections, and write a map in sections. In doubt a map is not written.
 
 It exits 0 only when every map is written, 1 when any is not and 2 when a
 repository cannot be read. It follows no link, so a pointer never counts as

@@ -14,16 +14,23 @@ STATES = ("missing", "to_be_completed", "pointer", "written")
 OWN_WORDS = 3
 
 _COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
-_CODE = re.compile(r"^ *(```|~~~).*?(?:^ *\1[^\n]*$|\Z)", re.DOTALL | re.MULTILINE)
+# A fence opens anywhere in a line, also in a quotation or a list.
+_CODE = re.compile(
+    r"^[^`~\n]*(```|~~~).*?(?:^[^`~\n]*\1[^\n]*$|\Z)", re.DOTALL | re.MULTILINE
+)
 _UNDERLINED = re.compile(r"^(.*\S.*)\n {0,3}(?:=+|-+) *$", re.MULTILINE)
 _HEADING = re.compile(r" {0,3}(#{1,6})(?:\s|$)")
 # Any bracket, tag, entity, address or path counts as a link: when in doubt, the
 # text is not its own.
-_LINK = re.compile(r"[\[<]|&#?\w+;|\w[./:\\@]+\w")
-# A word is letters alone between spaces, so a number, a list marker, an address
-# or a command is none. A line indented like code has none.
-_INDENTED = re.compile(r"^(?: {4}| {0,3}\t).*$", re.MULTILINE)
-_WORD = re.compile(r"(?<!\S)[^\w\s]*[^\W\d_]+[^\w\s]*(?!\S)")
+_LINK = re.compile(r"[\[<`|]|&#?\w+;|[/\\]\w|\w[.:@]+\w")
+# Own text is a line that is a plain sentence from end to end, with or without a
+# list marker. Whatever else Markdown can hold is left out without naming it.
+_SENTENCE = re.compile(
+    r"^(?!.* {5}) {0,3}(?:(?:[-*+]|\d+[.)]) +)?(?=\S)"
+    r"((?:[^\W_]|[ *_,.;:!?¡¿()'\"«»\u2013-\u201d\u2026-])+)$",
+    re.MULTILINE,
+)
+_WORD = re.compile(r"[^\W\d_]+")
 
 
 def _git(repository: Path, *args: str) -> bytes:
@@ -57,7 +64,8 @@ def _has_own_text(text: str) -> bool:
         later = headings[index + 1 :]
         end = later[0][0] if later else len(lines)
         whole = next((number for number, depth in later if depth <= level), len(lines))
-        words = _WORD.findall(_INDENTED.sub("", "\n".join(lines[start + 1 : end])))
+        sentences = _SENTENCE.findall("\n".join(lines[start + 1 : end]))
+        words = _WORD.findall(" ".join(sentences))
         if len(words) >= OWN_WORDS and not _LINK.search("\n".join(lines[start:whole])):
             return True
     return False
