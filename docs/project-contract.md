@@ -127,6 +127,53 @@ matches. This read dispatches no work and does not replay a card action.
 It checks the recovered project state; native startup and prior dispatch
 accounting are still verified through Gateway's receipts.
 
+## Give every project its map
+
+A project is created with a `NORTE.md` at the root of its repository, in the
+first commit. It is the project's map: what the project is for, where it goes
+and in what order, what closes each step, what it is not and who decides. When
+a project has several repositories, one holds the map and the others point to
+it. A project that already keeps its direction in a roadmap or vision document
+makes `NORTE.md` a short pointer to it, without copying its content.
+
+The map belongs to the project. Keep it out of a being's identity folder and
+out of another project's files. The project's `AGENTS.md`, when it has one,
+asks readers to read `NORTE.md` before planning, reviewing or ruling.
+
+When the direction has not been stated yet, create the file as a placeholder.
+Its first line after the title is exactly `STATUS: TO BE COMPLETED`, whatever
+language the rest uses, followed by the empty headings:
+
+```markdown
+# NORTE
+
+STATUS: TO BE COMPLETED
+
+Until this map is completed, an arbiter must declare the gap and must not
+assume that a change is aligned. Only the project's people complete it.
+
+## What it is for
+
+## Where it goes, in order
+
+## What closes each step
+
+## What it is not
+
+## Who decides
+```
+
+Only the project's people complete it. A daimon can write down what they
+decide, and never infers a direction, a priority or a decision from the code.
+Remove the status line when the map is complete.
+
+Run `python tools/check_project_norte.py REPOSITORY...` to list the
+repositories with no `NORTE.md` and those still to be completed. It reads the
+committed file at `HEAD`. After a fetch, add `--ref origin/HEAD` to read the
+remote default branch instead of the local checkout. It exits 1 when it lists
+any repository and 2 when one cannot be read. It does not judge whether a
+completed map is right, and it changes nothing.
+
 ## Make project state usable from tools and surfaces
 
 Represent project data with stable IDs and enough structure for a daimon to

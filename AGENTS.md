@@ -1,5 +1,7 @@
 # Agent instructions
 
+Read [NORTE.md](NORTE.md), this project's map, before planning, reviewing or ruling on work here.
+
 Public repository content, issues, pull requests, commit messages and CI logs
 address the public. Keep fleet identities, local routes and operational receipts
 in the private operations record. Use role labels and synthetic examples here.
