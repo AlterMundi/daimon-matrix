@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 
 from tools.check_project_norte import check_repositories, check_repository
 
@@ -44,7 +45,7 @@ class ProjectNorteTest(unittest.TestCase):
     ) -> Path:
         directory = self.root / name
         directory.mkdir()
-        _git(directory, "init", "-q")
+        _git(directory, "init", "-q", "-b", "main")
         (directory / "README.md").write_text("# Project\n")
         if norte is not None:
             (directory / "NORTE.md").write_text(norte, encoding="utf-8")
@@ -88,7 +89,7 @@ class ProjectNorteTest(unittest.TestCase):
         pointer = self.repository(
             "pointer",
             "# NORTE\n\nSee [the roadmap](ROADMAP.md).\n",
-            {"ROADMAP.md": "# Roadmap\n"},
+            {"ROADMAP.md": "# Roadmap\n\nBuild the garden.\n"},
         )
         mention = self.repository(
             "mention",
@@ -128,7 +129,7 @@ class ProjectNorteTest(unittest.TestCase):
 
     def test_a_pointer_fails_at_a_commit_older_than_its_target(self) -> None:
         project = self.repository("project", "# NORTE\n\n[Roadmap](ROADMAP.md)\n")
-        (project / "ROADMAP.md").write_text("# Roadmap\n")
+        (project / "ROADMAP.md").write_text("# Roadmap\n\nBuild the garden.\n")
         self.commit(project)
         self.assertEqual(self.run_check(project).returncode, 0)
         self.assertEqual(self.run_check("--ref", "HEAD~1", project).returncode, 1)
@@ -143,7 +144,7 @@ class ProjectNorteTest(unittest.TestCase):
 
     def test_a_directory_named_norte_fails(self) -> None:
         project = self.repository("project", None, {"NORTE.md/README.md": "Text.\n"})
-        self.assert_fails_naming(project, "NORTE.md is not a regular file")
+        self.assert_fails_naming(project, "NORTE.md, which is not a regular file")
 
     def test_symbolic_links_fail_as_the_map_and_as_a_target(self) -> None:
         outside = self.root / "outside.md"
@@ -151,7 +152,7 @@ class ProjectNorteTest(unittest.TestCase):
         project = self.repository("project", None)
         os.symlink(outside, project / "NORTE.md")
         self.commit(project)
-        self.assert_fails_naming(project, "NORTE.md is a symbolic link")
+        self.assert_fails_naming(project, "NORTE.md, which is a symbolic link")
         target = self.repository("target", "# NORTE\n\n[Roadmap](ROADMAP.md)\n")
         os.symlink(outside, target / "ROADMAP.md")
         self.commit(target)
@@ -179,7 +180,7 @@ class ProjectNorteTest(unittest.TestCase):
             {"docs/plan.md": plan, "notes/one.md": "One.\n"},
         )
         self.assert_fails_naming(project, "docs/criteria.md")
-        (project / "docs/criteria.md").write_text("# Criteria\n")
+        (project / "docs/criteria.md").write_text("# Criteria\n\nIt grows.\n")
         self.commit(project)
         self.assertEqual(self.run_check(project).returncode, 0)
         (project / "docs/plan.md").write_text(plan.replace("The way", "Another"))
@@ -195,7 +196,7 @@ class ProjectNorteTest(unittest.TestCase):
         self.assertEqual(unchecked.returncode, 1)
         self.assertEqual(
             json.loads(unchecked.stdout)["not_checked_here"],
-            {str(project): ["example.org/garden/map NORTE.md"]},
+            {str(project): ["example.org/garden/map main/NORTE.md"]},
         )
         owner = self.repository("owner", "# NORTE\n\nSTATUS: TO BE COMPLETED\n")
         _git(owner, "remote", "add", "origin", "git@example.org:garden/other.git")
@@ -217,6 +218,124 @@ class ProjectNorteTest(unittest.TestCase):
             "project", "# NORTE\n\nSee [it](https://example.org/garden/map).\n"
         )
         self.assert_fails_naming(project, "without naming the owning")
+
+    def owner(self, norte: str, files: dict[str, str] | None = None) -> Path:
+        owner = self.repository("owner", norte, files)
+        _git(owner, "remote", "add", "origin", "https://example.org/garden/map.git")
+        return owner
+
+    def pointer(self, name: str, target: str) -> Path:
+        url = f"https://example.org/garden/map/blob/{target}"
+        return self.repository(name, f"# NORTE\n\n[The map]({url})\n")
+
+    def report(self, *args: object) -> dict[str, Any]:
+        result = self.run_check(*args)
+        report: dict[str, Any] = json.loads(result.stdout)
+        self.assertEqual(result.returncode, int(any(report.values())))
+        return report
+
+    def test_a_pointer_is_read_at_the_ref_it_names_and_not_at_the_checkout(
+        self,
+    ) -> None:
+        owner = self.owner("# NORTE\n\nSTATUS: TO BE COMPLETED\n")
+        _git(owner, "tag", "first")
+        _git(owner, "checkout", "-q", "-b", "draft/map")
+        (owner / "NORTE.md").write_text("# NORTE\n\nBuild the garden.\n")
+        self.commit(owner)
+        for ref, group in (
+            ("main", "to_be_completed"),
+            ("first", "to_be_completed"),
+            ("draft/map", None),
+            ("absent", "not_checked_here"),
+            ("draft/map~1", "not_checked_here"),
+            ("0" * 40, "not_checked_here"),
+        ):
+            with self.subTest(ref=ref):
+                name = ref.replace("/", "-")
+                project = self.pointer(name, f"{ref}/NORTE.md")
+                report = self.report("--clone", owner, project)
+                self.assertEqual(
+                    [key for key in report if report[key]], [group] if group else []
+                )
+                if group == "not_checked_here":
+                    self.assertIn("unverified", report[group][str(project)][0])
+
+    def test_a_pointer_prefers_the_branch_fetched_from_the_origin(self) -> None:
+        owner = self.owner("# NORTE\n\nSTATUS: TO BE COMPLETED\n")
+        _git(owner, "update-ref", "refs/remotes/origin/main", "HEAD")
+        (owner / "NORTE.md").write_text("# NORTE\n\nBuild the garden.\n")
+        self.commit(owner)
+        project = self.pointer("project", "main/NORTE.md")
+        report = self.report("--clone", owner, project)
+        self.assertEqual(report["to_be_completed"], [str(project)])
+
+    def test_an_anchor_does_not_hide_the_status_of_the_map(self) -> None:
+        for number, mark in enumerate(("", "\ufeff")):
+            with self.subTest(mark=mark):
+                owner = self.owner(f"{mark}# NORTE\n\nSTATUS: TO BE COMPLETED\n")
+                named = self.pointer(f"named{number}", "main/NORTE.md#norte")
+                absent = self.pointer(f"absent{number}", "main/NORTE.md#gone")
+                report = self.report("--clone", owner, named, absent)
+                self.assertEqual(report["to_be_completed"], [str(named), str(absent)])
+                self.assertEqual(list(report["failed"]), [str(absent)])
+                self.assertIn("NORTE.md#gone", report["failed"][str(absent)][0])
+                owner.rename(self.root / f"used{number}")
+
+    def test_the_status_of_a_local_document_is_checked(self) -> None:
+        project = self.repository(
+            "project",
+            "# NORTE\n\n[Roadmap](ROADMAP.md#roadmap)\n",
+            {"ROADMAP.md": "# Roadmap\n\nSTATUS: TO BE COMPLETED\n"},
+        )
+        self.assertEqual(self.report(project)["to_be_completed"], [str(project)])
+
+    def test_the_files_of_a_directory_follow_the_rules_of_a_file(self) -> None:
+        files = {"guide/plan.md": "x" * (512 * 1024 + 1)}
+        project = self.repository("project", "# NORTE\n\n[Map](guide/)\n", files)
+        self.assert_fails_naming(project, "guide/plan.md")
+        (project / "guide/plan.md").write_text("Build the garden.\n")
+        self.commit(project)
+        self.assertEqual(self.run_check(project).returncode, 0)
+        os.symlink("plan.md", project / "guide/link.md")
+        self.commit(project)
+        self.assert_fails_naming(project, "guide/link.md")
+        owner = self.owner("# NORTE\n\nBuild the garden.\n", files)
+        other = self.repository(
+            "other",
+            "# NORTE\n\n[Map](https://example.org/garden/map/tree/main/guide)\n",
+        )
+        failed = self.report("--clone", owner, other)["failed"][str(other)]
+        self.assertIn("guide/plan.md", failed[0])
+
+    def test_a_map_that_only_points_back_to_itself_fails(self) -> None:
+        for number, body in enumerate(
+            ("[Map](NORTE.md)", "[Map](./NORTE.md#norte)", "## Way\n\n[Map](NORTE.md)")
+        ):
+            with self.subTest(body=body):
+                project = self.repository(f"self{number}", f"# NORTE\n\n{body}\n")
+                self.assert_fails_naming(project, "only points back to itself")
+        written = self.repository(
+            "written", "# NORTE\n\n[Way](NORTE.md#way)\n\n## Way\n\nBuild it.\n"
+        )
+        self.assertEqual(self.run_check(written).returncode, 0)
+        project = self.pointer("project", "main/NORTE.md")
+        _git(project, "remote", "add", "origin", "https://example.org/garden/door.git")
+        owner = self.owner(
+            "# NORTE\n\n[Map](https://example.org/garden/door/blob/main/NORTE.md)\n"
+        )
+        failed = self.report("--clone", owner, project)["failed"][str(project)]
+        self.assertIn("only points back to itself", failed[0])
+
+    def test_an_anchor_of_an_inner_link_selects_nothing(self) -> None:
+        project = self.repository(
+            "project",
+            "# NORTE\n\n[Plan](plan.md#way)\n",
+            {
+                "plan.md": "## Way\n\n[criteria](criteria.md#gone)\n",
+                "criteria.md": "# Criteria\n\n[not followed](absent.md)\n",
+            },
+        )
+        self.assertEqual(self.run_check(project).returncode, 0)
 
     def test_command_exit_status_separates_pending_maps_from_unreadable_ones(
         self,

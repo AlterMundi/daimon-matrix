@@ -20,7 +20,7 @@ LINKS = 40
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:|//")
 _REFERENCE = re.compile(r"^ {0,3}\[[^\]^][^\]]*\]:[ \t]*(\S+)", re.MULTILINE)
 _FORGE_FILE = re.compile(
-    r"https?://(?P<repository>[^/]+/[^/]+/[^/]+)(?:/-)?/blob/(?P<ref>[^/]+)/(?P<path>.+)"
+    r"https?://(?P<repository>[^/]+/[^/]+/[^/]+)(?:/-)?/(?:blob|tree)/(?P<rest>[^/]+/.+)"
 )
 
 
@@ -72,10 +72,11 @@ def _git(repository: Path, *args: str) -> bytes:
 class Revision:
     """One commit of a repository, read from Git objects only."""
 
-    def __init__(self, repository: Path, ref: str) -> None:
+    def __init__(self, repository: Path, ref: str, label: str = "") -> None:
         if _git(repository, "rev-parse", "--show-prefix").strip():
             raise ValueError(f"Select the exact project Git root, not {repository}.")
         self.repository = repository
+        self.label = label
         self.commit = (
             _git(
                 repository,
@@ -176,43 +177,8 @@ def _section(text: str, anchor: str) -> str | None:
     return "\n".join(lines[start:end])
 
 
-def _check_target(
-    revision: Revision, document: str, link: Link, failed: list[str]
-) -> str | None:
-    """Check one relative target; return the governing section it names."""
-    path = _joined(document, link.path)
-    if path is None:
-        failed.append(f"{document} names {link.path}, which is outside the repository")
-        return None
-    entry = revision.entry(path)
-    if entry is None:
-        failed.append(f"{document} names {path}, which is not at this commit")
-        return None
-    if entry.mode == "040000":
-        files = [e for e in revision.entries(f"{path}/", "-r") if e.mode[:3] == "100"]
-        if not files or len(files) > DIRECTORY_FILES:
-            failed.append(
-                f"{document} names the directory {path}, which has {len(files)} files"
-                f" and not 1 to {DIRECTORY_FILES}"
-            )
-        return None
-    try:
-        text = revision.text(entry)
-    except LookupError as why:
-        failed.append(f"{document} names {path}, which {why}")
-        return None
-    if not link.section:
-        return None
-    section = _section(text, link.section)
-    if section is None:
-        failed.append(
-            f"{document} names {path}#{link.section}, which is not exactly one section"
-        )
-    return section
-
-
 def _relative(text: str, document: str, failed: list[str]) -> list[Link]:
-    """The links that belong to the guide, once each."""
+    """The relative links of a document, once each."""
     for target in _REFERENCE.findall(text):
         if not _SCHEME.match(target) and not target.startswith("#"):
             failed.append(
@@ -240,6 +206,54 @@ def _repository_name(url: str) -> str:
     return url.rstrip("/").removesuffix(".git")
 
 
+def _named_revision(
+    repository: Path, rest: str, label: str
+) -> tuple[Revision, str] | None:
+    """Split REF/PATH at a ref the clone has: a full commit, a branch or a tag."""
+    parts = rest.split("/")
+    for size in range(1, len(parts)):
+        name, path = "/".join(parts[:size]), "/".join(parts[size:])
+        refs = [
+            f"refs/remotes/origin/{name}",
+            f"refs/heads/{name}",
+            f"refs/tags/{name}",
+        ]
+        if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", name):
+            refs = [name]
+        for ref in refs:
+            try:
+                if ref != name:
+                    _git(repository, "show-ref", "--verify", "--quiet", ref)
+                return Revision(repository, ref, label), path
+            except ValueError:
+                continue
+    return None
+
+
+def _says_nothing(text: str) -> bool:
+    return all(not line or line.startswith("#") for line in _lines(text))
+
+
+def _is_placeholder(text: str) -> bool:
+    first = (line for line in _lines(text) if line and not line.startswith("#"))
+    return next(first, "").startswith(PLACEHOLDER_STATUS)
+
+
+def _states_direction(text: str) -> bool:
+    """Whether a section of the map has a line of its own, and not only links."""
+    section = False
+    for line in _lines(text):
+        if line.startswith("#"):
+            section = section or line.startswith("## ")
+        elif section and line and "](" not in line:
+            return True
+    return False
+
+
+def _lines(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines()]
+
+
 def _owner_names(repositories: Sequence[Path]) -> dict[str, Path]:
     names: dict[str, Path] = {}
     for repository in repositories:
@@ -251,99 +265,156 @@ def _owner_names(repositories: Sequence[Path]) -> dict[str, Path]:
     return names
 
 
+class _Guide:
+    """Follow every kind of pointer the same way: resolve, read, judge."""
+
+    def __init__(self, owners: dict[str, Path]) -> None:
+        self.owners = owners
+        self.found = Findings()
+
+    def resolve(
+        self, revision: Revision, document: str, link: Link
+    ) -> tuple[Revision, str] | None:
+        """Return the commit and path a link names, or record why it has none."""
+        forge = _FORGE_FILE.match(link.path)
+        if forge is None:
+            path = _joined(document, link.path)
+            if path is not None:
+                return revision, path
+        else:
+            repository, rest = forge["repository"], forge["rest"]
+            owner = self.owners.get(_repository_name(repository))
+            if owner is None:
+                self.found.not_checked.append(f"{repository} {rest}")
+                return None
+            named = _named_revision(owner, rest, f"{repository}: ")
+            if named is None:
+                self.found.not_checked.append(
+                    f"{repository} {rest}: unverified, its ref is not in the clone"
+                )
+                return None
+            revision, path = named[0], _joined("", named[1])
+            if path is not None:
+                return revision, path
+        self.found.failed.append(
+            f"{revision.label}{document} names {link.path},"
+            " which is outside the repository"
+        )
+        return None
+
+    def read(self, revision: Revision, path: str, named_by: str) -> dict[str, str]:
+        """Return the text of a file, or of every file of a directory."""
+        entry = revision.entry(path)
+        if entry is None:
+            self.found.failed.append(
+                f"{named_by} names {path}, which is not at this commit"
+            )
+            return {}
+        entries = [entry]
+        if entry.mode == "040000" and path not in (MAP_NAME, RULES_NAME):
+            entries = revision.entries(f"{path}/", "-r")
+            if len(entries) > DIRECTORY_FILES:
+                self.found.failed.append(
+                    f"{named_by} names the directory {path}, which has"
+                    f" {len(entries)} files and not at most {DIRECTORY_FILES}"
+                )
+                return {}
+        texts = {}
+        for one in entries:
+            try:
+                texts[one.path] = revision.text(one)
+            except LookupError as why:
+                self.found.failed.append(f"{named_by} names {one.path}, which {why}")
+        return texts
+
+    def judge(
+        self,
+        revision: Revision,
+        path: str,
+        section: str,
+        named_by: str,
+        active: tuple[tuple[str, str], ...] = (),
+    ) -> None:
+        """Judge what a pointer names: its status, its section and its own links."""
+        texts = self.read(revision, path, named_by)
+        if not texts:
+            return
+        if any(map(_is_placeholder, texts.values())) or all(
+            map(_says_nothing, texts.values())
+        ):
+            self.found.to_be_completed = True
+        document = revision.label + path
+        if section:
+            block = _section(texts[path], section) if path in texts else None
+            if block is None:
+                self.found.failed.append(
+                    f"{named_by} names {path}#{section},"
+                    " which is not exactly one section"
+                )
+            else:
+                for link in _relative(block, document, self.found.failed):
+                    target = self.resolve(revision, path, link)
+                    if target is not None:
+                        # The anchor of an inner link selects nothing: the link
+                        # names the whole file, and is not followed further.
+                        self.judge(*target, "", document, (*active, _key(target)))
+        if path == MAP_NAME and (revision.commit, path) not in active:
+            self.follow_map(revision, texts[path], (*active, (revision.commit, path)))
+
+    def follow_map(
+        self, revision: Revision, text: str, active: tuple[tuple[str, str], ...]
+    ) -> None:
+        """Judge everything a map names, in its own repository or in another."""
+        document = revision.label + MAP_NAME
+        relative = _relative(text, document, self.found.failed)
+        external = [
+            link for link in dict.fromkeys(_links(text)) if _SCHEME.match(link.path)
+        ]
+        external += [
+            Link(*target.partition("#")[::2])
+            for target in _REFERENCE.findall(text)
+            if _SCHEME.match(target)
+        ]
+        pointers = relative + [
+            link for link in external if _FORGE_FILE.match(link.path)
+        ]
+        only_back = bool(pointers)
+        for link in pointers:
+            target = self.resolve(revision, MAP_NAME, link)
+            if target is None:
+                only_back = False
+                continue
+            only_back = only_back and _key(target) in active
+            self.judge(*target, link.section, document, active)
+        if _states_direction(text):
+            return
+        if only_back:
+            self.found.failed.append(f"{document} only points back to itself")
+        elif external and not pointers:
+            self.found.failed.append(
+                f"{document} points outside this repository without naming the owning"
+                " repository and the path of a file"
+            )
+
+
+def _key(target: tuple[Revision, str]) -> tuple[str, str]:
+    """Identify a place by its commit and path."""
+    return target[0].commit, target[1]
+
+
 def check_repository(
-    repository: Path,
-    ref: str = "HEAD",
-    owners: dict[str, Path] | None = None,
-    visited: tuple[str, ...] = (),
+    repository: Path, ref: str = "HEAD", owners: dict[str, Path] | None = None
 ) -> Findings:
     """Check the map, and everything it makes part of the guide, at one commit."""
     revision = Revision(repository, ref)
-    found = Findings()
-    rules = revision.entry(RULES_NAME)
-    if rules is not None:
-        try:
-            revision.text(rules)
-        except LookupError as why:
-            found.failed.append(f"{RULES_NAME} {why}")
-    entry = revision.entry(MAP_NAME)
-    if entry is None:
-        found.missing = True
-        return found
-    try:
-        text = revision.text(entry)
-    except LookupError as why:
-        found.failed.append(f"{MAP_NAME} {why}")
-        return found
-
-    lines = [line.strip() for line in text.splitlines()]
-    first = next((line for line in lines if line and not line.startswith("#")), "")
-    found.to_be_completed = not first or first.startswith(PLACEHOLDER_STATUS)
-
-    relative = _relative(text, MAP_NAME, found.failed)
-    for link in relative:
-        section = _check_target(revision, MAP_NAME, link, found.failed)
-        if section is None:
-            continue
-        document = _joined(MAP_NAME, link.path) or link.path
-        for inner in _relative(section, document, found.failed):
-            _check_target(revision, document, inner._replace(section=""), found.failed)
-
-    external = [
-        link for link in dict.fromkeys(_links(text)) if _SCHEME.match(link.path)
-    ]
-    external += [
-        Link(*target.partition("#")[::2])
-        for target in _REFERENCE.findall(text)
-        if _SCHEME.match(target)
-    ]
-    pointers = [
-        (link, match) for link in external if (match := _FORGE_FILE.match(link.path))
-    ]
-    own_map = relative or any(line.startswith("## ") for line in lines)
-    if external and not pointers and not own_map:
-        found.failed.append(
-            f"{MAP_NAME} points outside this repository without naming the owning"
-            " repository and the path of a file"
-        )
-    for link, match in pointers:
-        _check_pointer(link, match, ref, owners or {}, visited, found)
-    return found
-
-
-def _check_pointer(
-    link: Link,
-    match: re.Match[str],
-    ref: str,
-    owners: dict[str, Path],
-    visited: tuple[str, ...],
-    found: Findings,
-) -> None:
-    """Follow a pointer only into a local clone of the repository that owns it."""
-    name = _repository_name(match["repository"])
-    named = f"{match['repository']} {match['path']}"
-    if name not in owners:
-        found.not_checked.append(named)
-        return
-    if name in visited:
-        found.failed.append(f"{MAP_NAME} points to {named}, which points back")
-        return
-    # A link pinned to a commit is checked there; a branch, at the selected revision.
-    if re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", match["ref"]):
-        ref = match["ref"]
-    if match["path"] == MAP_NAME and not link.section:
-        owner = check_repository(owners[name], ref, owners, (*visited, name))
-        if owner.missing:
-            found.failed.append(f"{MAP_NAME} points to {named}, which is missing")
-        found.to_be_completed |= owner.to_be_completed
-        found.failed += [f"{match['repository']}: {why}" for why in owner.failed]
-        found.not_checked += owner.not_checked
-        return
-    failed: list[str] = []
-    _check_target(
-        Revision(owners[name], ref), MAP_NAME, Link(match["path"], link.section), failed
-    )
-    found.failed += [f"{match['repository']}: {why}" for why in failed]
+    guide = _Guide(owners or {})
+    if revision.entry(RULES_NAME) is not None:
+        guide.read(revision, RULES_NAME, "The guide")
+    if revision.entry(MAP_NAME) is None:
+        guide.found.missing = True
+    else:
+        guide.judge(revision, MAP_NAME, "", "The guide")
+    return guide.found
 
 
 def check_repositories(
@@ -363,9 +434,9 @@ def check_repositories(
         if found.to_be_completed:
             to_be_completed.append(name)
         if found.failed:
-            failed[name] = found.failed
+            failed[name] = list(dict.fromkeys(found.failed))
         if found.not_checked:
-            not_checked[name] = found.not_checked
+            not_checked[name] = list(dict.fromkeys(found.not_checked))
     return {
         "missing": missing,
         "to_be_completed": to_be_completed,
@@ -378,7 +449,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repositories", type=Path, nargs="+")
     parser.add_argument(
-        "--ref", default="HEAD", help="revision to read, such as origin/HEAD"
+        "--ref",
+        default="HEAD",
+        help="revision to read of each listed repository, such as origin/HEAD",
     )
     parser.add_argument(
         "--clone",

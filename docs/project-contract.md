@@ -173,18 +173,20 @@ A project's guide is `AGENTS.md`, `NORTE.md` and the relative Markdown links of
 to the guide. The governing content is `NORTE.md` itself and each section it
 names.
 
-- `[text](path)` names a file, or a directory, which means the text files under
-  it. The path is relative to the document that has the link, with a space
+- `[text](path)` names a file, or a directory, which means every file under it. The path is relative to the document that has the link, with a space
   written as `%20`.
 - `[text](path#section)` names the governing section of a larger document, by
   the anchor of a heading that appears once in it. The relative links inside
-  that section belong to the guide too. Links in the rest of that document, in
+  that section belong to the guide too. Each names a whole file or directory:
+  an anchor in it selects nothing and its own links are not followed. Links in
+  the rest of the document that has the governing section, in
   a file named without a section or in `AGENTS.md` do not.
 
 All of it is read as data, at one commit. Each file is a regular UTF-8 text
 file inside the repository; a symbolic link is not followed. The size is
 bounded: at most 512 KiB a file, 200 files a directory and 40 relative links a
-document. A reader with less room gives the governing content first and says
+document. The files of a directory follow the same rules. A reader with less
+room gives the governing content first and says
 what it left out.
 
 A link only makes a file part of what is read. It grants no permission, runs
@@ -195,21 +197,26 @@ each of the others names the owning repository and the path with the full link
 to the file, such as
 `[the map](https://github.com/OWNER/REPOSITORY/blob/main/NORTE.md)`. That
 pointer tells a person or a daimon where the map is; the guide of the pointing
-repository does not include the file.
+repository does not include the file. A map that only points back to itself,
+directly or through another repository, states nothing.
 
 ### Check the maps
 
-Run `python tools/check_project_norte.py REPOSITORY...`. It reads each
+Run `python tools/check_project_norte.py REPOSITORY...`. It reads each listed
 repository at `HEAD`. After a fetch, add `--ref origin/HEAD` to read the remote
 default branch instead of the local checkout. It lists:
 
 - `missing`: no `NORTE.md`;
-- `to_be_completed`: a placeholder, or headings with nothing under them;
+- `to_be_completed`: a placeholder, or headings with nothing under them, in
+  `NORTE.md` or in a document it points to, with or without an anchor;
 - `failed`: a guide that does not have the form above, with the target that is
   absent or cannot be read at that commit;
 - `not_checked_here`: a pointer to a file of another repository. It is never
   counted as passed. Add `--clone DIRECTORY` with a local clone of the owner,
-  recognized by its `origin`, to check it there.
+  recognized by its `origin`, to check it there. The link is read at the
+  commit, branch or tag it names, never at what the clone has checked out. A
+  branch is the one last fetched from `origin`, or else the local one. When
+  the clone has no such ref the pointer stays here as unverified.
 
 It exits 0 only when it lists nothing, 1 when it lists any repository and 2
 when one cannot be read. It does not judge whether a completed map is right,
