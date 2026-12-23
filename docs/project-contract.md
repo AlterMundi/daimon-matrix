@@ -127,6 +127,103 @@ matches. This read dispatches no work and does not replay a card action.
 It checks the recovered project state; native startup and prior dispatch
 accounting are still verified through Gateway's receipts.
 
+## Give every project its map
+
+A project is created with a `NORTE.md` at the root of its repository, in the
+first commit. It is the project's map: what the project is for, where it goes
+and in what order, what closes each step, what it is not and who decides. A
+project that already keeps its direction in a roadmap or vision document makes
+`NORTE.md` a short pointer to it, without copying its content.
+
+The map belongs to the project. Keep it out of a being's identity folder and
+out of another project's files. The project's `AGENTS.md`, when it has one,
+asks readers to read `NORTE.md` before planning, reviewing or ruling.
+
+When the direction has not been stated yet, create the file as a placeholder.
+Its first line after the title is exactly `STATUS: TO BE COMPLETED`, whatever
+language the rest uses, followed by the empty headings:
+
+```markdown
+# NORTE
+
+STATUS: TO BE COMPLETED
+
+Until this map is completed, an arbiter must declare the gap and must not
+assume that a change is aligned. Only the project's people complete it.
+
+## What it is for
+
+## Where it goes, in order
+
+## What closes each step
+
+## What it is not
+
+## Who decides
+```
+
+Only the project's people complete it. A daimon can write down what they
+decide, and never infers a direction, a priority or a decision from the code.
+Remove the status line when the map is complete.
+
+### The project's guide
+
+A project's guide is `AGENTS.md`, `NORTE.md` and the relative Markdown links of
+`NORTE.md`'s governing content. The relative links of a `NORTE.md` are the list
+of the project's guide: besides those two files, only what `NORTE.md` or a
+section it names links belongs to it. The governing content is `NORTE.md`
+itself and each section it names.
+
+- `[text](path)` names a file, or a directory, which means every file under it.
+  The path is relative to the document that has the link, with a space written
+  as `%20`.
+- `[text](path#section)` names the governing section of a larger document, by
+  the anchor of a heading that appears once in it. The relative links inside
+  that section belong to the guide too. Each names a whole file or directory:
+  an anchor in it selects nothing and its own links are not followed. Links in
+  the rest of the document that has the governing section, in a file named
+  without a section or in `AGENTS.md` do not.
+
+All of it is read as data, at one commit of its repository. Each file is a
+regular UTF-8 text file inside the repository; a symbolic link is not followed.
+The size is bounded: at most 512 KiB a file, 200 files a directory and 40
+relative links a document. The files of a directory follow the same rules. A
+reader with less room gives the governing content first and says what it left
+out.
+
+A link only makes a file part of what is read. It grants no permission, runs
+nothing and does not reach other repositories.
+
+When a project has several repositories, one holds the map. The `NORTE.md` of
+each of the others names the owning repository and the path with the full link
+to the file, such as
+`[the map](https://github.com/OWNER/REPOSITORY/blob/main/NORTE.md)`. That
+pointer tells a person or a daimon where the map is, and a reader does not
+follow it. For a reader, a map kept in another repository is named in the
+owner's list of projects, the one the owner of a host keeps: the entry of the
+project names the listed project that has the map. The guide is then the
+project's own files and that project's guide, each at its own commit. A map
+that only points back to itself, directly or through another repository, states
+nothing.
+
+### Check the maps
+
+Run `python tools/check_project_norte.py REPOSITORY...` to know which
+repositories still need their map. It reads only `NORTE.md` at the root of each
+one, at `HEAD`. After a fetch, add `--ref origin/HEAD` to read the remote
+default branch instead of the local checkout. It lists each repository once:
+
+- `missing`: it has no `NORTE.md`, or that name is not a regular file;
+- `to_be_completed`: it has the line `STATUS: TO BE COMPLETED`;
+- `present`: it has the file without that line.
+
+It does not judge the content. A file that is empty, or that only points to
+another document, is `present`; whoever reads the map judges it. Whoever writes
+the map removes the status line.
+
+It exits 0 when every repository is `present`, 1 when any is not and 2 when a
+repository cannot be read.
+
 ## Make project state usable from tools and surfaces
 
 Represent project data with stable IDs and enough structure for a daimon to
