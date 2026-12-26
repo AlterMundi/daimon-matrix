@@ -38,7 +38,7 @@ BINDING_SCHEMA: Final = "dm.neutral-binding/v1"
 MANIFEST_SCHEMA: Final = "dm.neutral-binding-manifest/v1"
 PLATFORMS: Final = ("env-file", "linux-systemd", "macos-launchagent")
 HARNESSES: Final = ("codex", "hermes")
-MEMORY_VARS: Final = ("HMK_AGENT_MEMORY_BASE", "HERMES_AGENT_MEMORY_BASE")
+MEMORY_VARS: Final = ("DMK_AGENT_MEMORY_BASE", "HERMES_AGENT_MEMORY_BASE")
 ARTIFACT_FILENAMES: Final = {
     "env_fragment": "env_fragment.env",
     "service_env": "service_env.txt",
@@ -50,7 +50,7 @@ ARTIFACT_FILENAMES: Final = {
     "chat_skill_body": "skills/daimon-chat/SKILL.md",
     "chat_skill_openai": "skills/daimon-chat/agents/openai.yaml",
     "chat_skill_hermes": "skills/daimon-chat/agents/hermes.yaml",
-    "hmk_wrapper": "hmk",
+    "dmk_wrapper": "dmk",
 }
 
 SKILL_DISCOVERY_SCHEMA: Final = "dm.skill-discovery/v1"
@@ -75,7 +75,7 @@ _BASE_FIELDS: Final = frozenset(
     }
 )
 _SYSTEMD_FIELDS: Final = _BASE_FIELDS | {"service_unit"}
-_OPTIONAL_FIELDS: Final = frozenset({"hermes_home", "hmk"})
+_OPTIONAL_FIELDS: Final = frozenset({"hermes_home", "dmk"})
 
 
 class NeutralBindingError(ValueError):
@@ -83,7 +83,7 @@ class NeutralBindingError(ValueError):
 
 
 @dataclass(frozen=True)
-class HMKCommandPlan:
+class DMKCommandPlan:
     """Explicit existing native tooling, independent of either harness."""
 
     python: str
@@ -104,7 +104,7 @@ class NeutralBindingPlan:
     wrapper_path: str
     service_unit: str | None
     hermes_home: str | None = None
-    hmk: HMKCommandPlan | None = None
+    dmk: DMKCommandPlan | None = None
 
     @property
     def agents_root(self) -> str:
@@ -176,22 +176,22 @@ def plan_from_mapping(value: Any) -> NeutralBindingPlan:
         if "hermes" not in harnesses_raw:
             raise NeutralBindingError("hermes_not_in_binding")
         hermes_home = _command_path(value["hermes_home"], "invalid_hermes_home", home)
-    hmk = None
-    if "hmk" in value:
-        command = value["hmk"]
+    dmk = None
+    if "dmk" in value:
+        command = value["dmk"]
         if not isinstance(command, Mapping) or set(command) != {
             "python",
             "scripts_root",
             "workspace_root",
         }:
-            raise NeutralBindingError("invalid_hmk_command")
-        hmk = HMKCommandPlan(
-            python=_command_path(command["python"], "invalid_hmk_python"),
+            raise NeutralBindingError("invalid_dmk_command")
+        dmk = DMKCommandPlan(
+            python=_command_path(command["python"], "invalid_dmk_python"),
             scripts_root=_command_path(
-                command["scripts_root"], "invalid_hmk_scripts_root", home
+                command["scripts_root"], "invalid_dmk_scripts_root", home
             ),
             workspace_root=_command_path(
-                command["workspace_root"], "invalid_hmk_workspace_root", home
+                command["workspace_root"], "invalid_dmk_workspace_root", home
             ),
         )
     service_unit: str | None = None
@@ -209,7 +209,7 @@ def plan_from_mapping(value: Any) -> NeutralBindingPlan:
         wrapper_path=_under_home(value["wrapper_path"], home, "invalid_wrapper_path"),
         service_unit=service_unit,
         hermes_home=hermes_home,
-        hmk=hmk,
+        dmk=dmk,
     )
 
 
@@ -240,38 +240,44 @@ def render_hermes_skills_fragment(plan: NeutralBindingPlan) -> bytes:
     return f"skills:\n  external_dirs:\n    - {plan.skills_root}\n".encode()
 
 
-def render_hmk_wrapper(plan: NeutralBindingPlan) -> bytes:
+def render_dmk_wrapper(plan: NeutralBindingPlan) -> bytes:
     """Explicit native script invocation; never source an env file as shell code."""
-    if plan.hmk is None:
-        raise NeutralBindingError("hmk_command_not_in_binding")
+    if plan.dmk is None:
+        raise NeutralBindingError("dmk_command_not_in_binding")
     # Paths use the closed absolute-path alphabet, so single-quoted literals
-    # cannot introduce expansions. Native HMK reads its configured env file for
+    # cannot introduce expansions. Native DMK reads its configured env file for
     # provider settings; shared-pool selection is explicit before module import.
+    # Only the DMK names are exported. A kit before v4 may not read them and
+    # would open another library, so the wrapper refuses it by its schemas.
     script = f"""#!/bin/sh
-# Rendered dm.neutral-binding/v1; one explicit human-requested HMK invocation.
+# Rendered dm.neutral-binding/v1; one explicit human-requested DMK invocation.
 set -eu
 if [ "$#" -lt 1 ]; then
-    echo 'hmk: script name required' >&2
+    echo 'dmk: script name required' >&2
     exit 2
 fi
 case "$1" in
-    *[!A-Za-z0-9_.-]*|.*|*..*|'') echo 'hmk: invalid script name' >&2; exit 2 ;;
+    *[!A-Za-z0-9_.-]*|.*|*..*|'') echo 'dmk: invalid script name' >&2; exit 2 ;;
     *.py) ;;
-    *) echo 'hmk: Python script name required' >&2; exit 2 ;;
+    *) echo 'dmk: Python script name required' >&2; exit 2 ;;
 esac
-target='{plan.hmk.scripts_root}/'"$1"
-shift
-if [ ! -f "$target" ] || [ -L "$target" ]; then
-    echo 'hmk: native script unavailable' >&2
+if [ ! -d '{plan.dmk.scripts_root}/../schemas/daimon-projection/v2' ]; then
+    echo 'dmk: DMK v4 or later required' >&2
     exit 2
 fi
-export HMK_DB_PATH='{plan.memory_base}/library.db'
-export HMK_AGENT_MEMORY_BASE='{plan.memory_base}'
+target='{plan.dmk.scripts_root}/'"$1"
+shift
+if [ ! -f "$target" ] || [ -L "$target" ]; then
+    echo 'dmk: native script unavailable' >&2
+    exit 2
+fi
+export DMK_DB_PATH='{plan.memory_base}/library.db'
+export DMK_AGENT_MEMORY_BASE='{plan.memory_base}'
 export HERMES_AGENT_MEMORY_BASE='{plan.memory_base}'
-export HMK_ENV_FILE='{plan.env_file}'
-export HMK_WORKSPACE_ROOT='{plan.hmk.workspace_root}'
-cd '{plan.hmk.workspace_root}'
-exec '{plan.hmk.python}' "$target" "$@"
+export DMK_ENV_FILE='{plan.env_file}'
+export DMK_WORKSPACE_ROOT='{plan.dmk.workspace_root}'
+cd '{plan.dmk.workspace_root}'
+exec '{plan.dmk.python}' "$target" "$@"
 """
     return script.encode()
 
@@ -568,8 +574,8 @@ def binding_artifacts(plan: NeutralBindingPlan) -> dict[str, bytes]:
     }
     if "hermes" in plan.harnesses:
         artifacts["hermes_skills_fragment"] = render_hermes_skills_fragment(plan)
-    if plan.hmk is not None:
-        artifacts["hmk_wrapper"] = render_hmk_wrapper(plan)
+    if plan.dmk is not None:
+        artifacts["dmk_wrapper"] = render_dmk_wrapper(plan)
     return artifacts
 
 
@@ -623,11 +629,11 @@ def render_binding_manifest(
     }
     if skill_discovery is not None:
         body["skill_discovery"] = skill_discovery_from_mapping(skill_discovery)
-    if plan.hmk is not None:
-        body["hmk_command"] = {
-            "python": plan.hmk.python,
-            "scripts_root": plan.hmk.scripts_root,
-            "workspace_root": plan.hmk.workspace_root,
+    if plan.dmk is not None:
+        body["dmk_command"] = {
+            "python": plan.dmk.python,
+            "scripts_root": plan.dmk.scripts_root,
+            "workspace_root": plan.dmk.workspace_root,
         }
     if codex_baseline is not None:
         body["codex_baseline_sha256"] = _sha256(codex_baseline)
@@ -1480,7 +1486,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 mode = 0o700
             else:
                 target = args.out / ARTIFACT_FILENAMES[name]
-                mode = 0o700 if name == "hmk_wrapper" else 0o600
+                mode = 0o700 if name == "dmk_wrapper" else 0o600
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             target.write_bytes(data)
             os.chmod(target, mode)

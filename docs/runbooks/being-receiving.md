@@ -64,8 +64,8 @@ Memory selections copy the entire selected directory, including its auxiliary
 files and provenance. Distinct stores stay separate. The selected database must
 have verified SQLite evidence in the archive. There is no row filtering or
 implicit pool merge. Ordinary Codex/session SQLite files are not automatically
-treated as HMK. An agent can name another database explicitly when the actual
-supported native HMK distribution uses it.
+treated as DMK. An agent can name another database explicitly when the actual
+supported native DMK distribution uses it.
 
 ## Prepare originals, working copies and context
 
@@ -74,13 +74,13 @@ python3 tools/receive_being.py prepare \
   --archive /owner/handoff/being.tgz --sha256 <verified-sha256> \
   --selection /owner/handoff/receiving-selection.json \
   --output /owner/state/being-receiving \
-  --hmk-python /owner/installed-hmk-venv/bin/python \
-  --hmk-scripts /owner/installed-hmk/scripts \
+  --dmk-python /owner/installed-dmk-venv/bin/python \
+  --dmk-scripts /owner/installed-dmk/scripts \
   --receiving-soul /owner/selected/reconciled-SOUL.md \
   --foundation /owner/selected/FOUNDATION.md
 ```
 
-The output must not exist. The two HMK arguments are optional together; they
+The output must not exist. The two DMK arguments are optional together; they
 select an already installed, owner-approved receiving interpreter/distribution.
 The command does not download, execute or verify compatibility of that
 distribution. Its credentials/provider configuration must be receiving-local.
@@ -97,7 +97,7 @@ The private output contains:
   table/count evidence and initial content hashes.
 - `skills/<name>/`: selected historical packages with their executable bits,
   preserved without execution, shared promotion or automatic global activation.
-- `commands/hmk-<name>.py`: manual native wrappers when HMK was selected. They
+- `commands/dmk-<name>.py`: manual native wrappers when DMK was selected. They
   override database/base selection to the corresponding working copy, preserve
   literal arguments and refuse script-path traversal. They never source the
   exported dotenv or run during preparation.
@@ -148,6 +148,6 @@ separately. Source `AGENTS.md`, shell settings, machine paths and contribution
 procedures stay scoped evidence until reviewed, not automatic global identity.
 
 The same being's local and VPS writers need explicit ownership/reconciliation;
-independent working copies do not provide automatic HMK synchronization. Full
+independent working copies do not provide automatic DMK synchronization. Full
 session import/resume adapters, Git-history restoration, native schema migration,
 live VPS interfaces and real Oliva/Eko behavior acceptance remain #263 follow-ups.

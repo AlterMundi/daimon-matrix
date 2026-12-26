@@ -133,7 +133,7 @@ class BeingReceivingTests(unittest.TestCase):
                 (codex_home / name).read_bytes(), b"existing private native state"
             )
 
-    def test_manual_hmk_runs_only_on_request_and_uses_working_copy(self) -> None:
+    def test_manual_dmk_runs_only_on_request_and_uses_working_copy(self) -> None:
         scripts = self.root / "trusted native scripts"
         scripts.mkdir()
         marker = self.root / "manual-call.json"
@@ -142,21 +142,25 @@ class BeingReceivingTests(unittest.TestCase):
             "from pathlib import Path\n"
             "from contextlib import closing\n"
             f"marker = Path({str(marker)!r})\n"
-            "with closing(sqlite3.connect(os.environ['HMK_DB_PATH'])) as connection:\n"
+            "with closing(sqlite3.connect(os.environ['DMK_DB_PATH'])) as connection:\n"
             "    query = 'SELECT id, text FROM chapters ORDER BY id'\n"
             "    rows = connection.execute(query).fetchall()\n"
             "marker.write_text(json.dumps({'args':sys.argv[1:], 'rows':rows, "
-            "'base':os.environ['HMK_AGENT_MEMORY_BASE']}))\n"
+            "'base':os.environ['DMK_AGENT_MEMORY_BASE']}))\n"
         )
+        with self.assertRaisesRegex(Exception, "native_dmk_v4_required"):
+            self.prepare(dmk_python=Path(sys.executable), dmk_scripts=scripts)
+        self.archive.unlink()
+        (self.root / "schemas/daimon-projection/v2").mkdir(parents=True)
         with patch(
             "subprocess.run", side_effect=AssertionError("implicit native call")
         ):
-            result = self.prepare(hmk_python=Path(sys.executable), hmk_scripts=scripts)
-        self.assertTrue(result["native_hmk_bound"])
+            result = self.prepare(dmk_python=Path(sys.executable), dmk_scripts=scripts)
+        self.assertTrue(result["native_dmk_bound"])
         self.assertFalse(marker.exists())
-        wrapper = self.output / "commands/hmk-store-001.py"
+        wrapper = self.output / "commands/dmk-store-001.py"
         literal = "old relation; $(do-not-execute) `do-not-execute`"
-        environment = dict(os.environ, HMK_DB_PATH=str(self.root / "wrong.db"))
+        environment = dict(os.environ, DMK_DB_PATH=str(self.root / "wrong.db"))
         subprocess.run(
             [
                 sys.executable,
