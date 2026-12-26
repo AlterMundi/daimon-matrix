@@ -31,9 +31,9 @@ from daimon_matrix.neutral_binding import (
     plan_from_mapping,
     render_binding_manifest,
     render_codex_skills_fragment,
+    render_dmk_wrapper,
     render_env_fragment,
     render_hermes_skills_fragment,
-    render_hmk_wrapper,
     render_owner_client,
     render_service_env,
     render_surface_check,
@@ -54,7 +54,7 @@ def plan_value(**overrides: Any) -> dict[str, Any]:
         "platform": "linux-systemd",
         "harnesses": ["hermes", "codex"],
         "env_file": HOME + "/.hermes/.env",
-        "wrapper_path": HOME + "/.local/bin/hmk",
+        "wrapper_path": HOME + "/.local/bin/dmk",
         "service_unit": "hermes-gateway.service",
     }
     value.update(overrides)
@@ -111,7 +111,7 @@ class PlanValidationTests(unittest.TestCase):
         assert_code(self, plan_value(service_unit="gateway"), "invalid_service_unit")
         assert_code(self, plan_value(env_file="/etc/hermes.env"), "invalid_env_file")
         assert_code(
-            self, plan_value(wrapper_path="/usr/bin/hmk"), "invalid_wrapper_path"
+            self, plan_value(wrapper_path="/usr/bin/dmk"), "invalid_wrapper_path"
         )
 
     def test_harnesses_fail_closed(self) -> None:
@@ -135,7 +135,7 @@ class RenderTests(unittest.TestCase):
 
     def test_env_fragment_is_exact(self) -> None:
         expected = (
-            f"HMK_AGENT_MEMORY_BASE={MEMORY_BASE}\n"
+            f"DMK_AGENT_MEMORY_BASE={MEMORY_BASE}\n"
             f"HERMES_AGENT_MEMORY_BASE={MEMORY_BASE}\n"
         ).encode()
         self.assertEqual(render_env_fragment(self.plan), expected)
@@ -144,7 +144,7 @@ class RenderTests(unittest.TestCase):
         linux = render_service_env(self.plan)
         self.assertIn(b"[Service]", linux)
         self.assertIn(
-            f'Environment="HMK_AGENT_MEMORY_BASE={MEMORY_BASE}"'.encode(), linux
+            f'Environment="DMK_AGENT_MEMORY_BASE={MEMORY_BASE}"'.encode(), linux
         )
         macos = plan_from_mapping(plan_value_no_unit(platform="macos-launchagent"))
         plist = render_service_env(macos)
@@ -199,27 +199,28 @@ def build_territory(home: Path) -> None:
     (home / ".hermes").mkdir(parents=True)
     (home / ".hermes/.env").write_text(
         "SOME_OTHER=1\n"
-        f"HMK_AGENT_MEMORY_BASE={memory}\n"
+        f"DMK_AGENT_MEMORY_BASE={memory}\n"
         f"HERMES_AGENT_MEMORY_BASE={memory}\n"
     )
     (home / ".hermes/config.yaml").write_text(
         f"skills:\n  external_dirs:\n    - {home}/.agents/skills\n"
     )
     (home / ".local/bin").mkdir(parents=True)
-    wrapper = home / ".local/bin/hmk"
+    wrapper = home / ".local/bin/dmk"
     wrapper.write_text("#!/bin/sh\nexit 0\n")
     wrapper.chmod(0o755)
 
 
 class HostSpecificBindingTests(unittest.TestCase):
     def test_native_embedding_verifier_uses_bound_pool(self) -> None:
-        contract = os.environ.get("HMK_CONTRACT_ROOT")
+        contract = os.environ.get("DMK_CONTRACT_ROOT")
         if contract is None:
-            self.skipTest("pinned native HMK contract not configured")
+            self.skipTest("pinned native DMK contract not configured")
         with tempfile.TemporaryDirectory() as name:
             home = Path(name)
             scripts = home / "scripts"
             scripts.mkdir()
+            (home / "schemas/daimon-projection/v2").mkdir(parents=True)
             shutil.copyfile(
                 Path(contract) / "scripts/embed_verify.py", scripts / "embed_verify.py"
             )
@@ -229,8 +230,8 @@ class HostSpecificBindingTests(unittest.TestCase):
                 plan_value(
                     home=str(home),
                     env_file=str(home / "memory.env"),
-                    wrapper_path=str(home / "hmk"),
-                    hmk={
+                    wrapper_path=str(home / "dmk"),
+                    dmk={
                         "python": sys.executable,
                         "scripts_root": str(scripts),
                         "workspace_root": str(workspace),
@@ -255,13 +256,13 @@ class HostSpecificBindingTests(unittest.TestCase):
                     )
                     connection.commit()
             original_wrong = wrong.read_bytes()
-            wrapper = home / "hmk"
-            wrapper.write_bytes(render_hmk_wrapper(plan))
+            wrapper = home / "dmk"
+            wrapper.write_bytes(render_dmk_wrapper(plan))
             wrapper.chmod(0o700)
             for overrides in (
-                {"HMK_DB_PATH": str(wrong)},
+                {"DMK_DB_PATH": str(wrong)},
                 {"HERMES_DB_PATH": str(wrong)},
-                {"HMK_BASE_DIR": str(home / "unrelated-base")},
+                {"DMK_BASE_DIR": str(home / "unrelated-base")},
             ):
                 with self.subTest(overrides=overrides):
                     result = subprocess.run(
@@ -287,7 +288,7 @@ class HostSpecificBindingTests(unittest.TestCase):
             value = plan_value(
                 home=str(home),
                 env_file=str(home / ".hermes/.env"),
-                wrapper_path=str(home / ".local/bin/hmk"),
+                wrapper_path=str(home / ".local/bin/dmk"),
             )
             script = home / "surface_check.py"
             script.write_bytes(render_surface_check(plan_from_mapping(value)))
@@ -314,13 +315,13 @@ class HostSpecificBindingTests(unittest.TestCase):
     def test_optional_command_fields_are_closed_and_canonical(self) -> None:
         command = {
             "python": "/usr/bin/python3",
-            "scripts_root": HOME + "/vendor/hmk/scripts",
+            "scripts_root": HOME + "/vendor/dmk/scripts",
             "workspace_root": HOME + "/agents/compaii",
         }
-        self.assertIsNotNone(plan_from_mapping(plan_value(hmk=command)).hmk)
-        assert_code(self, plan_value(hmk=None), "invalid_hmk_command")
+        self.assertIsNotNone(plan_from_mapping(plan_value(dmk=command)).dmk)
+        assert_code(self, plan_value(dmk=None), "invalid_dmk_command")
         assert_code(
-            self, plan_value(hmk={**command, "extra": True}), "invalid_hmk_command"
+            self, plan_value(dmk={**command, "extra": True}), "invalid_dmk_command"
         )
         assert_code(self, plan_value(hermes_home=None), "invalid_hermes_home")
         assert_code(
@@ -332,25 +333,27 @@ class HostSpecificBindingTests(unittest.TestCase):
             "hermes_not_in_binding",
         )
         for name, code in (
-            ("python", "invalid_hmk_python"),
-            ("scripts_root", "invalid_hmk_scripts_root"),
-            ("workspace_root", "invalid_hmk_workspace_root"),
+            ("python", "invalid_dmk_python"),
+            ("scripts_root", "invalid_dmk_scripts_root"),
+            ("workspace_root", "invalid_dmk_workspace_root"),
         ):
             assert_code(
-                self, plan_value(hmk={**command, name: HOME + "/../other"}), code
+                self, plan_value(dmk={**command, name: HOME + "/../other"}), code
             )
         assert_code(
             self,
-            plan_value(hmk={**command, "scripts_root": "/etc/scripts"}),
-            "invalid_hmk_scripts_root",
+            plan_value(dmk={**command, "scripts_root": "/etc/scripts"}),
+            "invalid_dmk_scripts_root",
         )
 
     def test_rendered_wrapper_invokes_native_script_with_neutral_pool(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
             home.mkdir()
-            scripts = home / "vendor/hmk/scripts"
+            scripts = home / "vendor/dmk/scripts"
             scripts.mkdir(parents=True)
+            contracts = scripts.parent / "schemas/daimon-projection/v2"
+            contracts.mkdir(parents=True)
             workspace = home / "agents/compaii"
             workspace.mkdir(parents=True)
             env_file = home / "memory.env"
@@ -360,34 +363,34 @@ class HostSpecificBindingTests(unittest.TestCase):
             target.write_text(
                 "import os,json,sys\n"
                 "print(json.dumps({'argv':sys.argv[1:],'cwd':os.getcwd(),"
-                "'base':os.environ['HMK_AGENT_MEMORY_BASE'],"
+                "'base':os.environ['DMK_AGENT_MEMORY_BASE'],"
                 "'hermes_base':os.environ['HERMES_AGENT_MEMORY_BASE'],"
-                "'env_file':os.environ['HMK_ENV_FILE'],"
-                "'workspace':os.environ['HMK_WORKSPACE_ROOT'],"
-                "'db_override':os.environ.get('HMK_DB_PATH'),"
-                "'provider':os.environ.get('HMK_EMBED_PROVIDER')}))\n"
+                "'env_file':os.environ['DMK_ENV_FILE'],"
+                "'workspace':os.environ['DMK_WORKSPACE_ROOT'],"
+                "'db_override':os.environ.get('DMK_DB_PATH'),"
+                "'provider':os.environ.get('DMK_EMBED_PROVIDER')}))\n"
             )
             value = plan_value(
                 home=str(home),
                 env_file=str(env_file),
-                wrapper_path=str(home / "hmk"),
-                hmk={
+                wrapper_path=str(home / "dmk"),
+                dmk={
                     "python": sys.executable,
                     "scripts_root": str(scripts),
                     "workspace_root": str(workspace),
                 },
             )
             plan = plan_from_mapping(value)
-            wrapper = home / "hmk"
-            wrapper.write_bytes(render_hmk_wrapper(plan))
+            wrapper = home / "dmk"
+            wrapper.write_bytes(render_dmk_wrapper(plan))
             wrapper.chmod(0o700)
             environment = {
                 **os.environ,
-                "HMK_DB_PATH": str(home / "wrong.db"),
+                "DMK_DB_PATH": str(home / "wrong.db"),
                 "HERMES_DB_PATH": str(home / "wrong-legacy.db"),
-                "HMK_BASE_DIR": str(home / "wrong-base"),
-                "HMK_EMBED_PROVIDER": "existing-provider",
-                "HMK_AGENT_MEMORY_BASE": str(home / "wrong-pool"),
+                "DMK_BASE_DIR": str(home / "wrong-base"),
+                "DMK_EMBED_PROVIDER": "existing-provider",
+                "DMK_AGENT_MEMORY_BASE": str(home / "wrong-pool"),
             }
             result = subprocess.run(
                 [str(wrapper), "memoryctl.py", "stats", "literal argument"],
@@ -408,15 +411,22 @@ class HostSpecificBindingTests(unittest.TestCase):
             self.assertFalse(marker.exists())
             manifest = json.loads(render_binding_manifest(plan))
             self.assertEqual(
-                manifest["artifacts"]["hmk_wrapper"],
+                manifest["artifacts"]["dmk_wrapper"],
                 hashlib.sha256(wrapper.read_bytes()).hexdigest(),
             )
-            self.assertEqual(manifest["hmk_command"], value["hmk"])
+            self.assertEqual(manifest["dmk_command"], value["dmk"])
             for argument in ("../memoryctl.py", str(target), "--help", "missing.py"):
                 refused = subprocess.run(
                     [str(wrapper), argument], capture_output=True, check=False
                 )
                 self.assertEqual(refused.returncode, 2, argument)
+            contracts.rmdir()
+            older = subprocess.run(
+                [str(wrapper), "memoryctl.py"], capture_output=True, check=False
+            )
+            self.assertEqual((older.returncode, older.stdout), (2, b""))
+            self.assertIn(b"DMK v4 or later required", older.stderr)
+            contracts.mkdir()
             target.unlink()
             (scripts / "elsewhere.py").write_text("print('must not execute')\n")
             target.symlink_to(scripts / "elsewhere.py")
@@ -428,8 +438,8 @@ class HostSpecificBindingTests(unittest.TestCase):
             plan_file = home / "binding-plan.json"
             plan_file.write_text(json.dumps(value))
             self.assertEqual(main(["--plan", str(plan_file), "--out", str(out)]), 0)
-            self.assertEqual((out / "hmk").read_bytes(), wrapper.read_bytes())
-            self.assertEqual(stat.S_IMODE((out / "hmk").stat().st_mode), 0o700)
+            self.assertEqual((out / "dmk").read_bytes(), wrapper.read_bytes())
+            self.assertEqual(stat.S_IMODE((out / "dmk").stat().st_mode), 0o700)
 
 
 class SurfaceCheckTests(unittest.TestCase):
@@ -438,7 +448,7 @@ class SurfaceCheckTests(unittest.TestCase):
             plan_value(
                 home=str(home),
                 env_file=str(home / ".hermes/.env"),
-                wrapper_path=str(home / ".local/bin/hmk"),
+                wrapper_path=str(home / ".local/bin/dmk"),
             )
         )
         script = home / "surface_check.py"
@@ -482,16 +492,16 @@ class SurfaceCheckTests(unittest.TestCase):
             "skill-directory-without-skill:empty-dir": lambda home: (
                 home / ".agents/skills/empty-dir"
             ).mkdir(),
-            "env-line:HMK_AGENT_MEMORY_BASE": lambda home: (
+            "env-line:DMK_AGENT_MEMORY_BASE": lambda home: (
                 home / ".hermes/.env"
-            ).write_text("HMK_AGENT_MEMORY_BASE=/somewhere/else\n"),
+            ).write_text("DMK_AGENT_MEMORY_BASE=/somewhere/else\n"),
             "memory-library-db-present": lambda home: (
                 home / ".agents/memory/compaii/agent-memory/library.db"
             ).unlink(),
             "hermes-external-skills-root-configured": lambda home: (
                 home / ".hermes/config.yaml"
             ).write_text("skills:\n  external_dirs: []\n"),
-            "wrapper-executable": lambda home: (home / ".local/bin/hmk").chmod(0o644),
+            "wrapper-executable": lambda home: (home / ".local/bin/dmk").chmod(0o644),
         }
         for expected, mutate in cases.items():
             with self.subTest(failure=expected), tempfile.TemporaryDirectory() as tmp:

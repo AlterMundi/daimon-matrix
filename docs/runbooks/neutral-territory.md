@@ -15,16 +15,16 @@ human+daimon pair.
 ```text
 <home>/.agents/
   skills/                        shared skill surface (single source of truth)
-  memory/<being>/agent-memory/   being-level memory pool (hmk library)
+  memory/<being>/agent-memory/   being-level memory pool (dmk library)
 ```
 
-- Memory is pooled at being level. Per-embodiment authorship is not an hmk
+- Memory is pooled at being level. Per-embodiment authorship is not an dmk
   concept: it comes from the signed event origin and the Matrix projection
   `source_instance` (`matrix:embodiment:<uuid>`, see `docs/dm034-memory-projection.md`).
 - Skills on the neutral surface are harness-neutral content. Harness
   integration mechanisms stay harness-local and are preserved as explicit
   differences (comparison data, not defects): Hermes may auto-prefetch memory
-  via the `hmk-memory` plugin; other harnesses are human-request-only and must
+  via the `dmk-memory` plugin; other harnesses are human-request-only and must
   not auto-load memory or poll inboxes (autonomy gate #148).
 - Per-body runtime bindings (e.g. `daimon-chat` `connection.json`) are NOT
   neutral content. They live in each body's state
@@ -44,7 +44,7 @@ Write a plan JSON (closed field set; everything else is derived):
   "platform": "linux-systemd",
   "harnesses": ["hermes", "codex"],
   "env_file": "/home/example/.hermes/.env",
-  "wrapper_path": "/home/example/.local/bin/hmk",
+  "wrapper_path": "/home/example/.local/bin/dmk",
   "service_unit": "hermes-gateway.service"
 }
 ```
@@ -59,12 +59,12 @@ the same owner `home`. The surface checker then reads
 from the owner `home`. Do not copy a harness configuration into the owner's
 default `.hermes` directory just to make the check pass.
 
-To render the shared `hmk` wrapper, add an explicit native command:
+To render the shared `dmk` wrapper, add an explicit native command:
 
 ```json
 {
   "hermes_home": "/home/example/agents/compaii/hermes-home",
-  "hmk": {
+  "dmk": {
     "python": "/usr/bin/python3",
     "scripts_root": "/home/example/vendor/daimon-memory-kit/scripts",
     "workspace_root": "/home/example/agents/compaii"
@@ -77,9 +77,10 @@ standalone plan. The command field set is closed; script/workspace paths must
 remain under the owner HOME, without `.` or `..` segments. Pin and verify the
 actual native DMK distribution and interpreter before activation. The renderer
 does not install dependencies or change providers. It emits an executable
-owner-only `hmk`, bound into the manifest, to install at `wrapper_path`.
+owner-only `dmk`, bound into the manifest, to install at `wrapper_path`.
 The wrapper accepts a native Python script basename and preserves literal
-arguments. It selects the shared pool and binds `HMK_DB_PATH` to its absolute
+arguments. It refuses a DMK before v4, which may not read these variable names.
+It selects the shared pool and binds `DMK_DB_PATH` to its absolute
 `library.db` path, overriding inherited database selection,
 and supplies the declared env file and workspace to native DMK. It never
 sources that env file as shell code. Existing plans without these fields
@@ -100,13 +101,13 @@ record it in the issue/deployment notes.
 
 1. Create the territory: `mkdir -p <home>/.agents/skills
    <home>/.agents/memory/<being>/agent-memory`.
-2. Memory base: for a NEW being, run `hmk memoryctl.py init` against the
+2. Memory base: for a NEW being, run `dmk memoryctl.py init` against the
    neutral base (via the wrapper env below). To MIGRATE an existing Hermes
    base, follow "Migration" underneath.
 3. Env: install `env_fragment.env` lines into `env_file` (replace any previous
-   `HMK_AGENT_MEMORY_BASE` / `HERMES_AGENT_MEMORY_BASE` lines). Hermes loads
+   `DMK_AGENT_MEMORY_BASE` / `HERMES_AGENT_MEMORY_BASE` lines). Hermes loads
    this file at gateway start (`hermes_cli.env_loader`, override=True) and the
-   `hmk` wrapper loads it per invocation, so one flip covers both harnesses.
+   `dmk` wrapper loads it per invocation, so one flip covers both harnesses.
 4. Service env: on `linux-systemd`, also install `service_env.txt` as
    `~/.config/systemd/user/<service_unit>.d/neutral-binding.conf` and
    `systemctl --user daemon-reload` (belt-and-braces: the env file already
@@ -126,7 +127,7 @@ record it in the issue/deployment notes.
 Only with the human owner present or explicitly authorized.
 
 For a complete Hermes-to-Codex migration across hosts, use the
-[cohort procedure](hermes-to-codex-cohort.md#preserve-the-complete-hmk-corpus).
+[cohort procedure](hermes-to-codex-cohort.md#preserve-the-complete-dmk-corpus).
 Preserve the full authorized legacy DMK corpus and historical provenance in
 that being's private pool, with coherent snapshots before any supported
 schema upgrade. Existing DMK data is not a new Matrix-signed experience of the
@@ -141,7 +142,7 @@ separate surfaces.
 4. Re-verify integrity and row counts on `<dst>`; they must match exactly.
 5. Flip the env (step 3 above), restart the service, confirm `active` and no
    new errors in the journal.
-6. Functionally verify: `hmk memoryctl.py stats` and a `hybrid-pack` query
+6. Functionally verify: `dmk memoryctl.py stats` and a `hybrid-pack` query
    resolve `<dst>/library.db`; a test write lands in `<dst>` and NOT in
    `<src>`; delete the test entry afterwards.
 7. Keep `<src>` untouched as rollback until the full verification passes;
@@ -182,7 +183,7 @@ itself never changes per harness:
 1. a skills-root mechanism (Hermes: `skills.external_dirs`; Codex: native
    `~/.agents/skills`; others: their equivalent scan root);
 2. a memory-base env mechanism (any way to publish
-   `HMK_AGENT_MEMORY_BASE` to the harness process);
+   `DMK_AGENT_MEMORY_BASE` to the harness process);
 3. an identity declaration (its AGENTS.md/SOUL equivalent naming
    `<being>.<harness>@<host>`);
 4. a rendered owner-local client / MCP surface from its body adapter.
@@ -326,4 +327,4 @@ package inventories and rollback in the deployment packet. Native discovery alon
 does not prove body admission, invocation fitness or operational adoption.
 
 
-Current memory project: [DaimonMemoryKit (DMK)](https://github.com/AlterMundi/daimon-memory-kit). Use its [continuation](https://github.com/AlterMundi/daimon-memory-kit/issues/1) for new work. Historical HMK issue/PR links remain at their original URLs. The unused Obsidian exporter is retired; historical projection ideas remain in Git history.
+Current memory project: [DaimonMemoryKit (DMK)](https://github.com/AlterMundi/daimon-memory-kit). Use its [continuation](https://github.com/AlterMundi/daimon-memory-kit/issues/1) for new work. Historical DMK issue/PR links remain at their original URLs. The unused Obsidian exporter is retired; historical projection ideas remain in Git history.

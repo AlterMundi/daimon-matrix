@@ -3,7 +3,7 @@
 
 Run from the maintained checkout with Python 3.11+. Source instructions,
 sessions and configuration stay evidence. Only explicitly selected context is
-prepared for the ordinary Codex installer. Native HMK runs only when requested.
+prepared for the ordinary Codex installer. Native DMK runs only when requested.
 """
 
 from __future__ import annotations
@@ -275,7 +275,7 @@ def copy_selected(
 
 def wrapper_bytes(python: Path, scripts: Path, memory: Path, database: str) -> bytes:
     # No shell evaluation, source dotenv, credential copying or provider call.
-    return f'''"""Human-requested native HMK, bound to one working memory copy."""
+    return f'''"""Human-requested native DMK, bound to one working memory copy."""
 import os
 import sys
 from pathlib import Path
@@ -283,12 +283,15 @@ from pathlib import Path
 if (len(sys.argv) < 2 or Path(sys.argv[1]).name != sys.argv[1]
         or not sys.argv[1].endswith(".py")):
     raise SystemExit("native_script_basename_required")
+scripts = Path({str(scripts)!r})
+if not (scripts.parent / "schemas/daimon-projection/v2").is_dir():
+    raise SystemExit("native_dmk_v4_required")
 memory = {str(memory)!r}
-os.environ["HMK_AGENT_MEMORY_BASE"] = memory
+os.environ["DMK_AGENT_MEMORY_BASE"] = memory
 os.environ["HERMES_AGENT_MEMORY_BASE"] = memory
-os.environ["HMK_DB_PATH"] = str(Path(memory) / {database!r})
+os.environ["DMK_DB_PATH"] = str(Path(memory) / {database!r})
 python = {str(python)!r}
-os.execv(python, [python, str(Path({str(scripts)!r}) / sys.argv[1]), *sys.argv[2:]])
+os.execv(python, [python, str(scripts / sys.argv[1]), *sys.argv[2:]])
 '''.encode()
 
 
@@ -298,8 +301,8 @@ def prepare(
     selection: dict[str, Any],
     output: Path,
     *,
-    hmk_python: Path | None = None,
-    hmk_scripts: Path | None = None,
+    dmk_python: Path | None = None,
+    dmk_scripts: Path | None = None,
     receiving_soul: Path | None = None,
     foundation: Path | None = None,
     recipient: dict | None = None,
@@ -312,8 +315,8 @@ def prepare(
             digest,
             selection,
             output,
-            hmk_python=hmk_python,
-            hmk_scripts=hmk_scripts,
+            dmk_python=dmk_python,
+            dmk_scripts=dmk_scripts,
             receiving_soul=receiving_soul,
             foundation=foundation,
             transport_archive=archive if proof else None,
@@ -327,8 +330,8 @@ def _prepare(
     selection: dict[str, Any],
     output: Path,
     *,
-    hmk_python: Path | None = None,
-    hmk_scripts: Path | None = None,
+    dmk_python: Path | None = None,
+    dmk_scripts: Path | None = None,
     receiving_soul: Path | None = None,
     foundation: Path | None = None,
     transport_archive: Path | None = None,
@@ -338,13 +341,15 @@ def _prepare(
     archive = archive_path(archive)
     if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
         raise ReceivingError("expected_archive_sha256_required")
-    if (hmk_python is None) != (hmk_scripts is None):
-        raise ReceivingError("native_hmk_interpreter_and_scripts_required_together")
-    if hmk_python is not None:
-        hmk_python = hmk_python.expanduser().absolute()
-        hmk_scripts = archive_tool.safe_path(hmk_scripts)
-        if not hmk_python.is_file() or not (hmk_scripts / "memoryctl.py").is_file():
-            raise ReceivingError("selected_native_hmk_not_installed")
+    if (dmk_python is None) != (dmk_scripts is None):
+        raise ReceivingError("native_dmk_interpreter_and_scripts_required_together")
+    if dmk_python is not None:
+        dmk_python = dmk_python.expanduser().absolute()
+        dmk_scripts = archive_tool.safe_path(dmk_scripts)
+        if not dmk_python.is_file() or not (dmk_scripts / "memoryctl.py").is_file():
+            raise ReceivingError("selected_native_dmk_not_installed")
+        if not (dmk_scripts.parent / "schemas/daimon-projection/v2").is_dir():
+            raise ReceivingError("native_dmk_v4_required")
     # Preserve incomplete private preparations on error; never reinitialize them.
     output.mkdir(mode=0o700, parents=False, exist_ok=False)
     received_sha256 = (
@@ -444,16 +449,16 @@ def _prepare(
         if archive_tool.json_bytes(evidence) != archive_tool.json_bytes(expected):
             raise ReceivingError("restored_memory_evidence_mismatch")
         restored.append({**row, "sqlite": evidence, "working_copy": str(target)})
-        if hmk_python is not None:
-            command = commands / f"hmk-{row['name']}.py"
+        if dmk_python is not None:
+            command = commands / f"dmk-{row['name']}.py"
             archive_tool.new_file(
-                command, wrapper_bytes(hmk_python, hmk_scripts, target, row["database"])
+                command, wrapper_bytes(dmk_python, dmk_scripts, target, row["database"])
             )
             manual.append(
-                f"Store {row['name']}, human-requested native HMK command:\n"
+                f"Store {row['name']}, human-requested native DMK command:\n"
                 + shlex.join(
                     [
-                        str(hmk_python),
+                        str(dmk_python),
                         str(command),
                         "memoryctl.py",
                         "hybrid-pack",
@@ -493,7 +498,7 @@ def _prepare(
         "Working memory stores are separate writable copies; do not merge them "
         "implicitly or confuse cross-host writes with SQLite mirroring.\n"
         + "\n".join(manual)
-        + ("\nNative HMK binding is not configured yet.\n" if not manual else "")
+        + ("\nNative DMK binding is not configured yet.\n" if not manual else "")
         + f"\nSelected skills are preserved under {skill_root}; enable compatible "
         "packages through the existing neutral-skill surface after review. "
         "No source scripts were executed or promoted to shared commons.\n"
@@ -527,7 +532,7 @@ def _prepare(
         "context": {
             file.name: archive_tool.digest(file) for file in sorted(context.iterdir())
         },
-        "native_hmk_bound": hmk_python is not None and bool(restored),
+        "native_dmk_bound": dmk_python is not None and bool(restored),
         "memory_runtime_acceptance": "not_performed",
         "source_agency_rules": "preserved; not globally installed",
         "native_sessions": "indexed; not imported or converted",
@@ -563,7 +568,7 @@ def _prepare(
         "prepared": True,
         "memory_stores": len(restored),
         "skills": len(selection["skills"]),
-        "native_hmk_bound": report["native_hmk_bound"],
+        "native_dmk_bound": report["native_dmk_bound"],
         "codex_installed": False,
         "matrix_enrolled": False,
     }
@@ -582,8 +587,8 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("--recipient-sha256")
         if command == "prepare":
             sub.add_argument("--selection", type=Path, required=True)
-            sub.add_argument("--hmk-python", type=Path)
-            sub.add_argument("--hmk-scripts", type=Path)
+            sub.add_argument("--dmk-python", type=Path)
+            sub.add_argument("--dmk-scripts", type=Path)
             sub.add_argument("--receiving-soul", type=Path)
             sub.add_argument("--foundation", type=Path)
     args = parser.parse_args(argv)
@@ -616,8 +621,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.sha256,
                 json.loads(read_owned(args.selection)),
                 args.output,
-                hmk_python=args.hmk_python,
-                hmk_scripts=args.hmk_scripts,
+                dmk_python=args.dmk_python,
+                dmk_scripts=args.dmk_scripts,
                 receiving_soul=args.receiving_soul,
                 foundation=args.foundation,
                 recipient=recipient,

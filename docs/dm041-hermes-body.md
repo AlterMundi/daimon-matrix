@@ -243,10 +243,10 @@ memory or treat a restored database as continuity.
 
 A Hermes body attaches to the host-common territory (`~/.agents/skills` via
 the upstream `skills.external_dirs` mechanism, `~/.agents/memory/<being>/`
-via `HMK_AGENT_MEMORY_BASE` published through the Hermes env file and, where
+via `DMK_AGENT_MEMORY_BASE` published through the Hermes env file and, where
 applicable, a systemd drop-in or LaunchAgent entry). The artifacts are
 rendered by `daimon_matrix.neutral_binding` (`dm.neutral-binding/v1`) from a
-closed plan; the Hermes-only integration mechanisms (the `hmk-memory`
+closed plan; the Hermes-only integration mechanisms (the `dmk-memory`
 prefetch plugin, `wiki-protocol-gate`) remain harness-local differences and
 are preserved explicitly, never normalized into other harnesses. Promoted
 skills move (single source), and local copies must not shadow the neutral
