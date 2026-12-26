@@ -32,7 +32,7 @@ from daimon_matrix.memory_policy import (
 )
 from daimon_matrix.memory_projection import (
     CAPABILITIES,
-    HMK_COMMIT,
+    DMK_COMMIT,
     MemoryProjectionAdapter,
     MemoryProjectionError,
     ProjectionJournal,
@@ -50,13 +50,13 @@ from daimon_matrix.sync import SyncEngine
 from tests.test_dm022_ledger import NOW, RootLedgerFixture
 
 ROOT = Path(__file__).resolve().parents[1]
-VECTOR_ROOT = ROOT / "vectors" / "memory-projection" / "v1"
-DEFAULT_HMK_ROOT = ROOT.parent / "hermes-memory-kit"
+VECTOR_ROOT = ROOT / "vectors" / "memory-projection" / "v2"
+DEFAULT_DMK_ROOT = ROOT.parent / "daimon-memory-kit"
 MEMORY_ID = "34000000-0000-4000-8000-000000000001"
 
 
-class HMKCLITransport:
-    """Test transport for the pinned supported HMK CLI boundary."""
+class DMKCLITransport:
+    """Test transport for the pinned supported DMK CLI boundary."""
 
     def __init__(self, root: Path, base: Path, *, instance: str) -> None:
         self.root = root
@@ -75,9 +75,9 @@ class HMKCLITransport:
         self, operation: str, document: Mapping[str, Any]
     ) -> Mapping[str, Any]:
         environment = os.environ.copy()
-        environment["HMK_AGENT_MEMORY_BASE"] = str(self.base)
-        environment["HMK_INSTANCE_ID"] = self.instance
-        environment.pop("HMK_DB_PATH", None)
+        environment["DMK_AGENT_MEMORY_BASE"] = str(self.base)
+        environment["DMK_INSTANCE_ID"] = self.instance
+        environment.pop("DMK_DB_PATH", None)
         completed = subprocess.run(
             [
                 sys.executable,
@@ -99,7 +99,7 @@ class HMKCLITransport:
                 diagnostic = json.loads(completed.stderr)
             except json.JSONDecodeError as exception:
                 raise RuntimeError(
-                    f"HMK CLI failed rc={completed.returncode} "
+                    f"DMK CLI failed rc={completed.returncode} "
                     f"stderr={completed.stderr!r} stdout={completed.stdout!r}"
                 ) from exception
             raise MemoryProjectionError(cast(str, diagnostic["code"]))
@@ -120,8 +120,8 @@ class HMKCLITransport:
 
     def memoryctl(self, *arguments: str) -> dict[str, Any] | None:
         environment = os.environ.copy()
-        environment["HMK_AGENT_MEMORY_BASE"] = str(self.base)
-        environment.pop("HMK_DB_PATH", None)
+        environment["DMK_AGENT_MEMORY_BASE"] = str(self.base)
+        environment.pop("DMK_DB_PATH", None)
         completed = subprocess.run(
             [sys.executable, str(self.root / "scripts/memoryctl.py"), *arguments],
             capture_output=True,
@@ -135,33 +135,33 @@ class HMKCLITransport:
 class DM034ProjectionTests(RootLedgerFixture):
     def setUp(self) -> None:
         super().setUp()
-        configured = os.environ.get("HMK_CONTRACT_ROOT")
-        self.hmk_root = Path(configured) if configured else DEFAULT_HMK_ROOT
-        if not (self.hmk_root / "scripts/daimon_projection.py").is_file():
+        configured = os.environ.get("DMK_CONTRACT_ROOT")
+        self.dmk_root = Path(configured) if configured else DEFAULT_DMK_ROOT
+        if not (self.dmk_root / "scripts/daimon_projection.py").is_file():
             if configured:
-                self.fail("configured pinned HMK contract checkout unavailable")
-            self.skipTest("pinned HMK contract checkout unavailable")
+                self.fail("configured pinned DMK contract checkout unavailable")
+            self.skipTest("pinned DMK contract checkout unavailable")
         head = subprocess.run(
             ["git", "rev-parse", "HEAD"],
-            cwd=self.hmk_root,
+            cwd=self.dmk_root,
             check=True,
             capture_output=True,
             text=True,
         )
-        if head.stdout.strip() != HMK_COMMIT:
+        if head.stdout.strip() != DMK_COMMIT:
             if configured:
-                self.fail(f"configured HMK checkout is not exact pin {HMK_COMMIT}")
-            self.skipTest(f"HMK checkout is not exact pin {HMK_COMMIT}")
+                self.fail(f"configured DMK checkout is not exact pin {DMK_COMMIT}")
+            self.skipTest(f"DMK checkout is not exact pin {DMK_COMMIT}")
         self.initialize_projection()
 
     def initialize_projection(self) -> None:
-        self.hmk_base = self.root_path / "hmk"
-        self.hmk_base.mkdir(mode=0o700)
-        self.transport = HMKCLITransport(
-            self.hmk_root, self.hmk_base, instance="hmk:synthetic"
+        self.dmk_base = self.root_path / "dmk"
+        self.dmk_base.mkdir(mode=0o700)
+        self.transport = DMKCLITransport(
+            self.dmk_root, self.dmk_base, instance="dmk:synthetic"
         )
         self.profile = create_projection_profile(
-            source_instance="matrix:synthetic", target_instance="hmk:synthetic"
+            source_instance="matrix:synthetic", target_instance="dmk:synthetic"
         )
         self.contents: dict[str, bytes] = {}
         self.policy = create_memory_policy(
@@ -273,7 +273,7 @@ class DM034ProjectionTests(RootLedgerFixture):
             ledger=self.ledger_b if on_receiver else self.ledger_a,
             profile=create_projection_profile(
                 source_instance="matrix:" + self.origins[label]["embodiment_id"],
-                target_instance="hmk:synthetic",
+                target_instance="dmk:synthetic",
             ),
             transport=self.transport,
             content_resolver=self.resolve,
@@ -313,7 +313,7 @@ class DM034ProjectionTests(RootLedgerFixture):
             request_id="34000000-0000-4000-8000-000000000003",
             idempotency_key="rebuild-origin-a",
         )
-        self.assertEqual(len(plan["hmk_plan"]["entries"]), 1)
+        self.assertEqual(len(plan["dmk_plan"]["entries"]), 1)
         source.rebuild_apply(plan)
         self.assertEqual(receiver.verify()["logical_hash"], before)
         self.assertEqual(
@@ -328,7 +328,7 @@ class DM034ProjectionTests(RootLedgerFixture):
         with self.assertRaisesRegex(MemoryProjectionError, "matrix_memory_unknown"):
             adapter.project(event_id=event["event_id"], idempotency_key="wrong-origin")
         self.assertIsNone(adapter.journal.lookup("wrong-origin"))
-        self.assertFalse((self.hmk_base / "library.db").exists())
+        self.assertFalse((self.dmk_base / "library.db").exists())
 
     def test_missing_or_substituted_cross_host_content_is_not_projected(self) -> None:
         event, _ = self.record(label="cross-host-content")
@@ -397,7 +397,7 @@ class DM034ProjectionTests(RootLedgerFixture):
             request_id="34000000-0000-4000-8000-000000000005",
             idempotency_key="retracted-origin-rebuild",
         )
-        self.assertEqual(rebuild["hmk_plan"]["entries"], [])
+        self.assertEqual(rebuild["dmk_plan"]["entries"], [])
         receipt = source.rebuild_apply(rebuild)
         self.assertEqual(source.rebuild_apply(rebuild), receipt)
         self.assertEqual(source.verify()["projections"], [])
@@ -437,8 +437,8 @@ class DM034ProjectionTests(RootLedgerFixture):
         self.assertEqual(manifest["capabilities"], list(CAPABILITIES))
         self.assertEqual(manifest["authority"]["matrix_authority"], False)
         self.assertEqual(validate_projection_profile(self.profile), self.profile)
-        negotiated = negotiate_projection_manifest(manifest, accepted_versions=["v1"])
-        self.assertEqual(negotiated["hmk_commit"], HMK_COMMIT)
+        negotiated = negotiate_projection_manifest(manifest, accepted_versions=["v2"])
+        self.assertEqual(negotiated["dmk_commit"], DMK_COMMIT)
         with self.assertRaisesRegex(
             MemoryProjectionError, "memory_projection_contract_unsupported"
         ):
@@ -446,11 +446,11 @@ class DM034ProjectionTests(RootLedgerFixture):
         with self.assertRaisesRegex(
             MemoryProjectionError, "unsupported_memory_projection_profile"
         ):
-            validate_projection_profile({**self.profile, "hmk_commit": "0" * 40})
+            validate_projection_profile({**self.profile, "dmk_commit": "0" * 40})
 
     def test_public_schemas_cover_every_matrix_artifact_and_are_closed(self) -> None:
         contracts = json.loads(
-            (ROOT / "schemas/memory-projection/v1/contracts.schema.json").read_bytes()
+            (ROOT / "schemas/memory-projection/v2/contracts.schema.json").read_bytes()
         )
         adapter_contracts = json.loads(
             (ROOT / "schemas/adapters/v0/contracts.schema.json").read_bytes()
@@ -480,7 +480,7 @@ class DM034ProjectionTests(RootLedgerFixture):
         artifacts = [
             self.profile,
             negotiate_projection_manifest(
-                create_projection_manifest(), accepted_versions=["v1"]
+                create_projection_manifest(), accepted_versions=["v2"]
             ),
             journal.intent,
             receipt,
@@ -496,11 +496,11 @@ class DM034ProjectionTests(RootLedgerFixture):
                 validator.is_valid({**artifact, "ambient_authority": True})
             )
 
-    def test_vectors_bind_hmk_pin_validate_and_regenerate_byte_identically(
+    def test_vectors_bind_dmk_pin_validate_and_regenerate_byte_identically(
         self,
     ) -> None:
         index = json.loads((VECTOR_ROOT / "index.json").read_bytes())
-        self.assertEqual(index["hmk_commit"], HMK_COMMIT)
+        self.assertEqual(index["dmk_commit"], DMK_COMMIT)
         artifacts = {
             name: json.loads((VECTOR_ROOT / relative).read_bytes())
             for name, relative in index["artifacts"].items()
@@ -705,7 +705,7 @@ class DM034ProjectionTests(RootLedgerFixture):
             )
         self.assertEqual(self.adapter.journal.integrity()["pending"], 1)
 
-    def test_rebuild_rebinds_embedded_hmk_plan_and_refuses_checkpoint_drift(
+    def test_rebuild_rebinds_embedded_dmk_plan_and_refuses_checkpoint_drift(
         self,
     ) -> None:
         first, _first_plan = self.record(label="rebuild-binding")
@@ -717,18 +717,18 @@ class DM034ProjectionTests(RootLedgerFixture):
             idempotency_key="matrix:rebuild-binding-plan",
         )
         substituted = copy.deepcopy(plan)
-        substituted["hmk_plan"]["namespace_id"] = (
-            "hmk:daimon-namespace:v1:"
+        substituted["dmk_plan"]["namespace_id"] = (
+            "dmk:daimon-namespace:v2:"
             + base64.urlsafe_b64encode(b"\x00" * 32).rstrip(b"=").decode()
         )
-        substituted["hmk_plan_hash"] = hashlib.sha256(
-            canonical_bytes(substituted["hmk_plan"])
+        substituted["dmk_plan_hash"] = hashlib.sha256(
+            canonical_bytes(substituted["dmk_plan"])
         ).hexdigest()
         body = {key: substituted[key] for key in substituted if key != "plan_id"}
         substituted["plan_id"] = "dm:memory-projection-rebuild-plan:v1:" + (
             base64.urlsafe_b64encode(
                 hashlib.sha256(
-                    b"daimon/memory-projection/rebuild-plan/v1\x00"
+                    b"daimon/memory-projection/rebuild-plan/v2\x00"
                     + canonical_bytes(body)
                 ).digest()
             )
@@ -736,7 +736,7 @@ class DM034ProjectionTests(RootLedgerFixture):
             .decode()
         )
         with self.assertRaisesRegex(
-            MemoryProjectionError, "hmk_rebuild_plan_binding_mismatch"
+            MemoryProjectionError, "dmk_rebuild_plan_binding_mismatch"
         ):
             self.adapter.rebuild_apply(substituted)
 
@@ -840,7 +840,7 @@ class DM034ProjectionTests(RootLedgerFixture):
         )
         connection.close()
 
-    def test_read_only_dry_run_backup_cutover_and_restore_mixed_hmk_state(
+    def test_read_only_dry_run_backup_cutover_and_restore_mixed_dmk_state(
         self,
     ) -> None:
         self.transport.memoryctl(
@@ -902,7 +902,7 @@ class DM034ProjectionTests(RootLedgerFixture):
             request_id="34000000-0000-4000-8000-000000000040",
             idempotency_key="matrix:migration-cutover",
         )
-        self.assertIsNone(plan["hmk_plan"]["prior"])
+        self.assertIsNone(plan["dmk_plan"]["prior"])
         self.assertEqual(
             hashlib.sha256(self.transport.database.read_bytes()).hexdigest(),
             database_before,
@@ -931,7 +931,7 @@ class DM034ProjectionTests(RootLedgerFixture):
         stats_after = cast(dict[str, Any], self.transport.memoryctl("stats"))
         self.assertEqual(stats_after["chapters"], stats_before["chapters"] + 1)
 
-        restored_base = self.root_path / "restored-hmk"
+        restored_base = self.root_path / "restored-dmk"
         restored_base.mkdir(mode=0o700)
         restored_database = restored_base / "library.db"
         backup_source = sqlite3.connect(f"file:{backup}?mode=ro", uri=True)
@@ -939,8 +939,8 @@ class DM034ProjectionTests(RootLedgerFixture):
         backup_source.backup(restored_connection)
         backup_source.close()
         restored_connection.close()
-        restored_transport = HMKCLITransport(
-            self.hmk_root, restored_base, instance="hmk:synthetic"
+        restored_transport = DMKCLITransport(
+            self.dmk_root, restored_base, instance="dmk:synthetic"
         )
         restored_stats = cast(dict[str, Any], restored_transport.memoryctl("stats"))
         for field in (
@@ -1027,7 +1027,7 @@ class DM034ProjectionTests(RootLedgerFixture):
         ):
             projection_checkpoint(self.ledger_a)
 
-    def test_generic_hmk_mutations_cannot_modify_projection_managed_rows(self) -> None:
+    def test_generic_dmk_mutations_cannot_modify_projection_managed_rows(self) -> None:
         event, _plan = self.record(label="generic-mutation")
         self.adapter.project(
             event_id=event["event_id"], idempotency_key="matrix:generic-mutation"
@@ -1063,50 +1063,15 @@ class DM034ProjectionTests(RootLedgerFixture):
             "synthetic orchard memory",
         )
 
+    def test_portable_history_content_and_clean_reconstruction(self) -> None:
+        # Offline archive tools are qualified in the job that has them, and stay
+        # outside the installed SDK's own run.
+        if os.environ.get("DMK_PRESERVATION") != "1":
+            self.skipTest("archive tools are qualified in their own job")
+        from importlib import import_module
+
+        import_module("tests.test_memory_preservation").qualify_current_dmk(self)
+
 
 if __name__ == "__main__":
     unittest.main()
-
-
-CURRENT_HMK_COMMIT = "0f9a3b22c7a765514d36c9aa64d4649d7318a863"
-
-
-class CurrentHMKCompatibilityTests(DM034ProjectionTests):
-    """Qualify a distinct implementation against the frozen v1 wire contract.
-
-    This does not change the v1 profile pin or register a new supported release.
-    Explicit configuration fails closed; absent configuration leaves this
-    separate opt-in qualification outside the frozen-contract test run.
-    """
-
-    def setUp(self) -> None:
-        RootLedgerFixture.setUp(self)
-        configured = os.environ.get("HMK_CURRENT_ROOT")
-        if not configured:
-            self.skipTest("current HMK implementation qualification not configured")
-        self.hmk_root = Path(configured)
-        head = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=self.hmk_root,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        self.assertEqual(head, CURRENT_HMK_COMMIT)
-        dirty = subprocess.run(
-            ["git", "diff", "HEAD", "--", "scripts"],
-            cwd=self.hmk_root,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-        self.assertEqual(dirty, "", "qualified implementation scripts have drifted")
-        self.initialize_projection()
-
-    def test_portable_history_content_and_clean_reconstruction(self) -> None:
-        # Offline archive tools are qualified by their owning tool tests; keep
-        # them outside the typed SDK dependency graph and frozen-contract setup.
-        from importlib import import_module
-
-        fixture = import_module("tests.test_memory_preservation")
-        fixture.qualify_current_hmk(self)

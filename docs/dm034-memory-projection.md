@@ -1,6 +1,7 @@
 # DM-034 personal-memory projection
 
-Status: normative for `dm.memory-projection.* /v1`.
+Status: normative for contract `memory-projection/v2`. The recall, checkpoint and
+journal-status documents did not change and stay `/v1`.
 
 “Matrix” in this document means the `daimon-matrix` component. Matrix.org is
 unrelated and is not a dependency.
@@ -8,9 +9,9 @@ unrelated and is not a dependency.
 ## Outcome and authority
 
 DM-034 projects the current accepted heads of `/me` personal-memory lanes into
-Hermes Memory Kit (HMK) for retrieval. The Matrix ledger remains the sole
+DaimonMemoryKit (DMK) for retrieval. The Matrix ledger remains the sole
 authority for the being, author, memory ID, category, event order, corrections,
-retractions, classification and policy decision. HMK is an untrusted,
+retractions, classification and policy decision. DMK is an untrusted,
 disposable view plus effect evidence.
 
 The projection accepts only these Matrix categories:
@@ -21,17 +22,17 @@ The projection accepts only these Matrix categories:
 
 The event subject and `author_me_id` must both equal the hosted being. Peer,
 external, tribal, species and incarnation records never enter this namespace.
-An HMK row, title, tag, search rank, model output or matching text cannot create
+A DMK row, title, tag, search rank, model output or matching text cannot create
 or alter Matrix memory.
 
-The exact supported HMK dependency is merge commit
-`f10fd5c3089c0962920314c97e14bc024feffa7a`, API `1.0.0`, schema `1`, projector
+The exact supported DMK dependency is commit
+`e0d95fa50b6db69fffcb2079fae1faed5af40857`, API `2.0.0`, schema `1`, projector
 `matrix:personal-memory-projector@1.0.0`. A different commit, API, schema,
 projector or unknown field is unsupported rather than compatible by guess.
 
 ## Closed boundary
 
-The DM-018 manifest advertises contract `memory-projection/v1` and these
+The DM-018 manifest advertises contract `memory-projection/v2` and these
 capabilities:
 
 ```text
@@ -39,7 +40,7 @@ advance, inspect, project, rebuild-apply, rebuild-plan, retract, verify
 ```
 
 The public adapter operation `project` maps an accepted Matrix assertion to the
-HMK CLI's closed `apply` command. It is not a generic process runner. The
+DMK CLI's closed `apply` command. It is not a generic process runner. The
 injected transport receives only one operation name and one canonical document;
 it receives no path, SQL, database handle, endpoint, credential, private key,
 session, prompt or unrelated evidence body.
@@ -48,7 +49,7 @@ Statement bytes cross the artifact boundary only after exact content-reference
 validation. They must be NFC UTF-8 `text/plain` or `text/markdown`, between one
 byte and 16 MiB, with the declared length and SHA-256. They remain inert data.
 
-The stable HMK namespace identity is exactly:
+The stable DMK namespace identity is exactly:
 
 ```text
 (source_instance, subject_me_id, projector_id, projector_version)
@@ -68,7 +69,7 @@ The receiver MUST NOT substitute its own embodiment, host, label or pathname.
 For these profiles the adapter selects only memory lanes whose first accepted
 `assert` event has that exact origin. Project, inspect, recall, verification and
 rebuild use the same selection. A received memory cannot be projected into the
-receiver's namespace; refusal precedes journal reservation and HMK effects.
+receiver's namespace; refusal precedes journal reservation and DMK effects.
 A correction or retraction signed by another embodiment of the same being
 retains the assertion's namespace and memory identity. The signed event chain
 still records the origin of each correction; the namespace is not a claim that
@@ -78,7 +79,7 @@ to select whichever copy arrived last.
 Existing generic DM-034 source-instance aliases retain their original namespace
 semantics for compatibility with frozen profiles. They are not evidence of
 per-embodiment attribution and MUST NOT be used for cross-host attributed
-adoption. This change does not relabel or rewrite an existing HMK namespace.
+adoption. This change does not relabel or rewrite an existing DMK namespace.
 The checkpoint remains the complete same-being personal-memory checkpoint;
 receiving another lane can therefore require refreshing a namespace's checkpoint
 even when its own selected statements did not change.
@@ -91,7 +92,7 @@ substituted bytes are a mismatch. Neither condition creates a retrieval row.
 
 ## Mapping and effect proof
 
-An accepted Matrix `assert` maps to HMK `project`; `correct` maps to `advance`;
+An accepted Matrix `assert` maps to DMK `project`; `correct` maps to `advance`;
 `retract` maps to `retract`. Every request binds:
 
 - adapter and exact target versions;
@@ -108,12 +109,12 @@ IDs/hashes for this being. Unrelated ledger events do not change it. A fork,
 gap, regression, invariant change or incorrect predecessor makes the complete
 personal lane unusable; the adapter never chooses a winner.
 
-HMK returns a content-derived receipt. Matrix validates the complete request
+DMK returns a content-derived receipt. Matrix validates the complete request
 hash, idempotency key, operation, target, namespace, projection, predecessor,
-head, statement, checkpoint and HMK receipt ID. It then performs a fresh
+head, statement, checkpoint and DMK receipt ID. It then performs a fresh
 `inspect` and compares current effect truth before persisting local success.
 
-The resulting `dm.memory-projection.receipt/v1` repeats the source instance and
+The resulting `dm.memory-projection.receipt/v2` repeats the source instance and
 subject so its namespace and projection IDs can be recomputed without ambient
 profile state. Its own ID content-addresses every field. Shape-valid substituted
 IDs, heads or statement references fail before receipt-ID comparison.
@@ -133,12 +134,12 @@ durable state transitions.
 | Failure point | Durable state | Recovery |
 | --- | --- | --- |
 | before journal reservation | no request | rebuild exact request from current head |
-| after reservation, before HMK | `pending` | replay the byte-identical request |
-| after HMK commit, before response | `pending` | HMK idempotency/effect truth, then fresh Matrix observation |
-| after HMK response, before journal completion | `pending` | replay and re-observe; never trust cached response |
-| after journal completion | `completed` | re-observe HMK and Matrix before returning cached receipt |
-| HMK contradiction | either | return discrepancy; do not claim success |
-| HMK unavailable | either | return retryable unverifiable state; do not claim success |
+| after reservation, before DMK | `pending` | replay the byte-identical request |
+| after DMK commit, before response | `pending` | DMK idempotency/effect truth, then fresh Matrix observation |
+| after DMK response, before journal completion | `pending` | replay and re-observe; never trust cached response |
+| after journal completion | `completed` | re-observe DMK and Matrix before returning cached receipt |
+| DMK contradiction | either | return discrepancy; do not claim success |
+| DMK unavailable | either | return retryable unverifiable state; do not claim success |
 
 The same idempotency key with different event/intent/request bytes is a durable
 conflict. An exact duplicate returns the same receipt only while current effect
@@ -154,9 +155,9 @@ category, event head, classification and projector.
 
 Missing active, stale, deleted active, extra, content-drifted, checkpoint-ahead or
 manifest-mismatched rows fail closed. Retrieval scores and embeddings do not
-participate in verification. HMK keeps projection rows embedding-disabled and
-generic HMK mutation/publication paths refuse them at the pinned boundary.
-A retracted lane may have no HMK row after an active-head rebuild. If an inactive
+participate in verification. DMK keeps projection rows embedding-disabled and
+generic DMK mutation/publication paths refuse them at the pinned boundary.
+A retracted lane may have no DMK row after an active-head rebuild. If an inactive
 row remains, its current retraction head, statement reference and namespace MUST
 still match the signed lane. Active rows remain mandatory; duplicated, extra or
 resurrected rows remain discrepancies.
@@ -164,51 +165,51 @@ resurrected rows remain discrepancies.
 ## Deterministic rebuild
 
 `rebuild-plan` is non-mutating. It resolves current Matrix content, sorts active
-heads by memory ID and asks HMK to produce a closed plan for one exact
+heads by memory ID and asks DMK to produce a closed plan for one exact
 namespace. The Matrix wrapper binds its checkpoint, expected manifest hash,
-the canonical HMK plan hash and a content-derived Matrix plan ID.
+the canonical DMK plan hash and a content-derived Matrix plan ID.
 
 Immediately before `rebuild-apply`, Matrix:
 
-1. revalidates the wrapper and embedded HMK plan;
-2. reconstructs the expected HMK request from the current ledger and content;
+1. revalidates the wrapper and embedded DMK plan;
+2. reconstructs the expected DMK request from the current ledger and content;
 3. requires the same Matrix checkpoint and manifest;
-4. recomputes target, namespace, entries and HMK plan identity;
-5. applies through HMK's atomic namespace transaction; and
+4. recomputes target, namespace, entries and DMK plan identity;
+5. applies through DMK's atomic namespace transaction; and
 6. verifies the resulting complete namespace again.
 
 An identical checkpoint/projector produces the same logical manifest even when
-HMK's local generation advances. Rebuild replaces only the exact Daimon
+DMK's local generation advances. Rebuild replaces only the exact Daimon
 namespace. It does not select a shelf, author, database or filesystem root and
-does not touch HMK-native, Wiki-index, collective-memory or other projector
+does not touch DMK-native, Wiki-index, collective-memory or other projector
 records.
 
-## Existing-HMK dry run and cutover
+## Existing-DMK dry run and cutover
 
 DM-034 performs no live migration. Before a later canary, an operator uses an
 isolated copy or synthetic workspace and follows this order:
 
-1. Verify that the HMK checkout contains the pinned commit and that the logical
+1. Verify that the DMK checkout contains the pinned commit and that the logical
    target instance is the configured instance.
-2. Initialize/upgrade HMK through its supported command, then capture
+2. Initialize/upgrade DMK through its supported command, then capture
    `memoryctl.py stats`. Do not publish its `db_path`.
 3. Take a SQLite backup through the backup API. On the backup, require
    `integrity_check=ok`, no foreign-key violations, record count-only origin
    classes and compute only backup byte length/SHA-256 for evidence.
-4. Confirm the HMK projection `verify` query returns either the expected exact
+4. Confirm the DMK projection `verify` query returns either the expected exact
    namespace or `projection_namespace_unknown`. On a fully initialized pinned
    database, both `stats` and an unknown-namespace `verify` leave database bytes
    unchanged; the integration test asserts this property.
-5. Keep the LLM Wiki authoritative paths and the generated HMK projection-vault
+5. Keep the LLM Wiki authoritative paths and the generated DMK projection-vault
    path disjoint. Refuse unresolved origin, title/namespace or path overlap.
-6. Build the Matrix/HMK rebuild plan. `prior=null` is the expected first
+6. Build the Matrix/DMK rebuild plan. `prior=null` is the expected first
    cutover. Planning must leave the source database digest unchanged.
 7. Apply only into the dedicated derived namespace, verify the full manifest,
    and query a synthetic projected item through verified recall.
 8. Re-run native/Wiki retrieval and count/integrity checks. No pre-existing row
    may disappear, change authority class or become a Daimon projection.
 
-Existing HMK-native and Wiki-index rows are deliberately not imported into
+Existing DMK-native and Wiki-index rows are deliberately not imported into
 personal lanes: they lack canonical `/me` authorship. A future import must use
 the separate quarantine/source-decision protocol; it cannot be hidden in this
 cutover.
@@ -221,32 +222,49 @@ configuration. The checked-in vectors use synthetic text and identities.
 
 Before any projection, rollback disables the adapter and retains/restores the
 verified pre-cutover SQLite backup. After a projection has existed, do not drop
-or reinterpret its HMK provenance/history tables. Disable the writer, preserve
+or reinterpret its DMK provenance/history tables. Disable the writer, preserve
 the database as audit evidence and use a forward migration. If retrieval must
 be cleared, apply a verified empty rebuild to the exact namespace or explicit
 Matrix retractions; never delete by shelf/path/title.
 
-Restoring the pre-cutover backup affects only HMK's disposable view. Matrix
+Restoring the pre-cutover backup affects only DMK's disposable view. Matrix
 events and decisions remain unchanged and can rebuild later. A failed or
-partial rollback never makes HMK authoritative.
+partial rollback never makes DMK authoritative.
+
+## From v1
+
+Contract v1 was the same projection under the kit's former name. The kit from v4 on
+does not speak it and this library no longer writes, reads or verifies it:
+
+- The rows are in the kit. Its own converter gives them the v2 identifiers in place,
+  after checking each namespace against its manifest, and keeps a pre-image. Records,
+  text and chapters stay.
+- A v1 recovery journal is refused (`projection_journal_schema_unsupported`). Finish
+  or discard what it has pending with the release that wrote it, keep it as it is, and
+  start a new journal. The next projection of a memory verifies and advances the
+  converted row.
+- Replaying a request that v1 already applied is refused
+  (`projection_idempotency_conflict`): its effect is there, and `verify` shows it.
+- No signed or ledger document contains a v1 projection identifier, so none is
+  rewritten.
 
 ## Public artifacts and verification
 
 Closed Draft 2020-12 contracts are in
-`schemas/memory-projection/v1/contracts.schema.json`. Deterministic Matrix/HMK
-interop vectors are in `vectors/memory-projection/v1/` and bind the HMK commit
+`schemas/memory-projection/v2/contracts.schema.json`. Deterministic Matrix/DMK
+interop vectors are in `vectors/memory-projection/v2/` and bind the DMK commit
 in their index. Regenerate with:
 
 ```bash
 python tools/generate_dm034_vectors.py
 ```
 
-The real integration test invokes the pinned HMK CLI against temporary SQLite;
+The real integration test invokes the pinned DMK CLI against temporary SQLite;
 there is no mock or direct-SQL success path. Fault injection uses deliberate
 SQLite corruption/deletion only to prove detection and repair. It covers
 assert/correct/retract/recall, response loss, concurrent duplicates, conflicts,
 effect-truth drift, rebuild deletion, pre-cutover backup/restore, native-row
 survival, closed schemas and environment-independent vectors.
 
-This card's deployment status is `N/A`: synthetic isolated HMK integration
+This card's deployment status is `N/A`: synthetic isolated DMK integration
 only. Live CompAII state/cutover remains gated by later canary cards.

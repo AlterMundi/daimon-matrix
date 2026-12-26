@@ -128,9 +128,9 @@ receipt against current observed postcondition before every cached replay.
 
 ### Personal-memory projection
 
-DM-034 specializes the projection boundary for HMK without granting HMK
-authority. Its exact DM-018 manifest is `memory-projection/v1`; the target is
-HMK merge `f10fd5c3089c0962920314c97e14bc024feffa7a`, API `1.0.0`, schema `1`,
+DM-034 specializes the projection boundary for DMK without granting DMK
+authority. Its exact DM-018 manifest is `memory-projection/v2`; the target is
+DMK commit `e0d95fa50b6db69fffcb2079fae1faed5af40857`, API `2.0.0`, schema `1`,
 and projector `matrix:personal-memory-projector@1.0.0`.
 
 Only current, linear, locally accepted `/me` heads in the three personal
@@ -141,8 +141,8 @@ observed before initial or cached success. The owner-local recovery lock and
 journal serialize exact requests but confer no authority.
 
 Recall verifies the complete current namespace against Matrix before returning
-content. Rebuild re-derives and revalidates the embedded HMK plan immediately
-before its atomic namespace-only apply. HMK-native, Wiki and collective records
+content. Rebuild re-derives and revalidates the embedded DMK plan immediately
+before its atomic namespace-only apply. DMK-native, Wiki and collective records
 are outside the selector. The closed contract, crash table, dry-run cutover and
 rollback procedure are normative in `docs/dm034-memory-projection.md`.
 

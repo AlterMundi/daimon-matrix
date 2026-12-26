@@ -1,7 +1,7 @@
 # Attributed memory: lighting up the DM-034 projection
 
 Status: operational runbook. Normative contract stays in
-[`docs/dm034-memory-projection.md`](../dm034-memory-projection.md) and in the HMK
+[`docs/dm034-memory-projection.md`](../dm034-memory-projection.md) and in the DMK
 side's `docs/daimon-projection.md`.
 
 This is the procedure that turns the projection layer from built-and-empty into
@@ -11,8 +11,8 @@ embodiments of one being on one host; the identifiers below are placeholders.
 ## Authority boundary
 
 Matrix is authoritative for the memory: identity, event order, category,
-corrections, retractions, classification and policy. HMK holds a **disposable
-retrieval view** plus local receipts. A projected chapter is never HMK-native
+corrections, retractions, classification and policy. DMK holds a **disposable
+retrieval view** plus local receipts. A projected chapter is never DMK-native
 authority and cannot become collective memory by implication. Nothing in this
 runbook widens what anyone may do.
 
@@ -22,11 +22,11 @@ over `daimon_projection_namespaces` keyed by `source_instance`, which is exactly
 
 ## Prerequisites
 
-- HMK at the commit DM-034 pins, with `scripts/daimon_projection.py` present. A
+- DMK at the commit DM-034 pins, with `scripts/daimon_projection.py` present. A
   different commit, API version, schema version or projector is unsupported rather
   than compatible by guess.
 - The neutral pool's environment, so the adapter resolves the same `library.db` the
-  being's bodies share (`HMK_AGENT_MEMORY_BASE=<pool-path>`).
+  being's bodies share (`DMK_AGENT_MEMORY_BASE=<pool-path>`).
 - Two distinct local clients per body, because the authority is split:
   - the runtime/observe client, whose capability carries `memory.evaluate`;
   - the memory operator client at `runtime/operator-clients/memory/`, whose
@@ -104,11 +104,11 @@ keys, floats or oversized documents fail before a transaction begins, and
 diagnostics carry only a stable code.
 
 ```bash
-HMK_AGENT_MEMORY_BASE=<pool-path> python3 scripts/daimon_projection.py \
-  --instance-id <hmk-instance-id> apply < apply.json
+DMK_AGENT_MEMORY_BASE=<pool-path> python3 scripts/daimon_projection.py \
+  --instance-id <dmk-instance-id> apply < apply.json
 ```
 
-Required request fields: `schema` (`hmk.daimon-projection.request/v1`), `adapter`,
+Required request fields: `schema` (`dmk.daimon-projection.request/v2`), `adapter`,
 `request_id`, `idempotency_key`, `operation` (`project` for a first view, `advance`
 for the next contiguous sequence, `retract` to remove from retrieval while keeping
 provenance), `target` (`instance_id`, `api_version`, `schema_version`),
@@ -173,12 +173,12 @@ being's bodies on that host. Perform each invocation only for a human request.
    adapter validates NFC UTF-8, media type, length and SHA-256 before any effect.
    The event exchange does not itself transfer these bytes.
 4. Create the projection profile with `source_instance="matrix:" +
-   assertion_event["origin"]["embodiment_id"]` and the actual target HMK instance.
+   assertion_event["origin"]["embodiment_id"]` and the actual target DMK instance.
    Use one local projection journal per namespace. Do not replace the source with
    the receiver. On a mixed-origin ledger, only that assertion-origin namespace
    is selected, including during rebuild and verified recall.
 5. Project the current head with the supported adapter and verify its receipt and
-   current HMK effect. If the first received head is already a later correction,
+   current DMK effect. If the first received head is already a later correction,
    use `rebuild-plan` then `rebuild-apply` for the exact origin namespace rather
    than fabricating prior apply receipts. Keep the signed lane available for
    verification. Correction authors remain distinguishable in that lane.
@@ -187,16 +187,16 @@ being's bodies on that host. Perform each invocation only for a human request.
    database layout need not equal between hosts. Replaying an identical event
    page or applying the same verified intent must not duplicate memory.
 
-Unsigned HMK-native legacy memories remain a distinct artifact class. Preserve
+Unsigned DMK-native legacy memories remain a distinct artifact class. Preserve
 both source inventories and divergent variants. They cannot be signed now as if
 an embodiment had historically authored them; a later import witness must state
-its actual current provenance and retain their HMK-native authority. This
+its actual current provenance and retain their DMK-native authority. This
 procedure does not silently move that legacy content, private traces, skills,
 authentication material, custody or capabilities. Skill package reconciliation
 and binding are separately reviewable changes, preserving harness differences.
 
 The deterministic regression uses two independently signed ledgers, DM-023
-exchange/replay and the real pinned HMK CLI/SQLite effects. It checks separate
+exchange/replay and the real pinned DMK CLI/SQLite effects. It checks separate
 origin namespaces, rebuild isolation, sibling corrections and rejection of
 missing/substituted content. It proves this boundary, not a live two-host
 operational acceptance or a completed reconciliation of legacy pools.

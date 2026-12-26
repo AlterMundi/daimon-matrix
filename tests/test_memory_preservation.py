@@ -291,7 +291,7 @@ class PreservationTests(unittest.TestCase):
         self.assertFalse(marker.exists())
 
 
-def qualify_current_hmk(self):
+def qualify_current_dmk(self):
     """Offline end-to-end tool fixture called by the opt-in SDK qualifier."""
     import os
     import time
@@ -300,7 +300,7 @@ def qualify_current_hmk(self):
     from daimon_matrix.identity import verify_genesis
     from daimon_matrix.ledger import Ledger
     from daimon_matrix.memory_projection import (
-        HMK_COMMIT,
+        DMK_COMMIT,
         MemoryProjectionAdapter,
         MemoryProjectionError,
         ProjectionJournal,
@@ -308,15 +308,14 @@ def qualify_current_hmk(self):
     )
     from daimon_matrix.weave import BeingManifest, RootAuthority, verify_event
     from tests.test_dm034_memory_projection import (
-        CURRENT_HMK_COMMIT,
         MEMORY_ID,
         NOW,
-        HMKCLITransport,
+        DMKCLITransport,
     )
     from tools import preserve_memory as preservation
 
     started = time.monotonic()
-    corpus = os.environ.get("HMK_PRESERVATION_CORPUS")
+    corpus = os.environ.get("DMK_PRESERVATION_CORPUS")
     if corpus:
         archive.copy_source(Path(corpus), self.transport.database)
     else:
@@ -405,7 +404,7 @@ def qualify_current_hmk(self):
             text,
         )
     old_commit = preservation.git_command(learning, "rev-parse", "HEAD~1")
-    roots = [("memory", self.hmk_base), ("context", source), ("context", learning)]
+    roots = [("memory", self.dmk_base), ("context", source), ("context", learning)]
     selection = {
         "schema": preservation.SELECTION,
         "hmk": [{"source_id": "memory-001", "path": "library.db"}],
@@ -421,8 +420,7 @@ def qualify_current_hmk(self):
         "git_sources": ["context-003"],
         "world_references": ["https://example.invalid/project/issues/47"],
         "implementation_qualification": {
-            "wire_contract_hmk_commit": HMK_COMMIT,
-            "tested_hmk_commit": CURRENT_HMK_COMMIT,
+            "dmk_commit": DMK_COMMIT,
         },
         "unknown_future_field": {"preserve": [1, "original"]},
     }
@@ -506,15 +504,15 @@ def qualify_current_hmk(self):
             active["event_id"],
         ],
     )
-    target = self.root_path / "clean-hmk"
+    target = self.root_path / "clean-dmk"
     target.mkdir(mode=0o700)
     archive.copy_source(received_db, target / "library.db")
-    transport = HMKCLITransport(self.hmk_root, target, instance="hmk:synthetic")
+    transport = DMKCLITransport(self.dmk_root, target, instance="dmk:synthetic")
     adapter = MemoryProjectionAdapter(
         ledger=ledger,
         profile=create_projection_profile(
             source_instance="matrix:embodiment:legion",
-            target_instance="hmk:synthetic",
+            target_instance="dmk:synthetic",
         ),
         transport=transport,
         content_resolver=lambda ref: (
@@ -573,9 +571,8 @@ def qualify_current_hmk(self):
             lookup_cases.append({"query": query, "title": title, "supported": True})
     report = {
         "bounded_native_lookup": lookup_cases,
-        "schema": "hmk.stage-three-qualification/v1",
-        "hmk_commit": CURRENT_HMK_COMMIT,
-        "wire_contract_hmk_commit": HMK_COMMIT,
+        "schema": "dmk.stage-three-qualification/v2",
+        "dmk_commit": DMK_COMMIT,
         "archive_sha256": checksum,
         "archive_bytes": transported.stat().st_size,
         "staged_bytes": sum(p.stat().st_size for p in stage.rglob("*") if p.is_file()),
@@ -592,7 +589,7 @@ def qualify_current_hmk(self):
         "sqlite_rollback_verified": True,
         "implementation_script_hashes": {
             name: hashlib.sha256(
-                (self.hmk_root / "scripts" / name).read_bytes()
+                (self.dmk_root / "scripts" / name).read_bytes()
             ).hexdigest()
             for name in ("daimon_projection.py", "memoryctl.py")
         },
@@ -606,7 +603,7 @@ def qualify_current_hmk(self):
     self.assertEqual(
         preservation.database_state(rollback / "library.db"), original_state
     )
-    evidence = os.environ.get("HMK_PRESERVATION_EVIDENCE")
+    evidence = os.environ.get("DMK_PRESERVATION_EVIDENCE")
     if evidence:
         evidence_dir = Path(evidence)
         evidence_dir.mkdir(mode=0o700)
@@ -614,6 +611,6 @@ def qualify_current_hmk(self):
         shutil.copyfile(
             stage / profile_member, evidence_dir / "memory-preservation.json"
         )
-    output = os.environ.get("HMK_PRESERVATION_REPORT")
+    output = os.environ.get("DMK_PRESERVATION_REPORT")
     if output:
         Path(output).write_bytes(canonical_bytes(report))

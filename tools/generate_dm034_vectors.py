@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate deterministic DM-034 Matrix-to-HMK interoperability vectors."""
+"""Generate deterministic DM-034 Matrix-to-DMK interoperability vectors."""
 
 from __future__ import annotations
 
@@ -18,11 +18,11 @@ from daimon_matrix.memory_policy import create_content_ref  # noqa: E402
 from daimon_matrix.memory_projection import (  # noqa: E402
     CHECKPOINT_DOMAIN,
     CHECKPOINT_SCHEMA,
-    HMK_COMMIT,
-    HMK_PROJECTION_DOMAIN,
-    HMK_REBUILD_PLAN_DOMAIN,
-    HMK_REBUILD_RECEIPT_DOMAIN,
-    HMK_RECEIPT_DOMAIN,
+    DMK_COMMIT,
+    DMK_PROJECTION_DOMAIN,
+    DMK_REBUILD_PLAN_DOMAIN,
+    DMK_REBUILD_RECEIPT_DOMAIN,
+    DMK_RECEIPT_DOMAIN,
     INTENT_SCHEMA,
     PROJECTOR_ID,
     PROJECTOR_VERSION,
@@ -36,9 +36,9 @@ from daimon_matrix.memory_projection import (  # noqa: E402
     _matrix_receipt,
     _namespace_id,
     _projection_id,
-    _validate_hmk_rebuild_plan,
-    _validate_hmk_rebuild_receipt,
-    _validate_hmk_receipt,
+    _validate_dmk_rebuild_plan,
+    _validate_dmk_rebuild_receipt,
+    _validate_dmk_receipt,
     create_projection_manifest,
     create_projection_profile,
     negotiate_projection_manifest,
@@ -47,10 +47,10 @@ from daimon_matrix.memory_projection import (  # noqa: E402
     validate_rebuild_receipt,
 )
 
-DEFAULT_OUTPUT = ROOT / "vectors" / "memory-projection" / "v1"
+DEFAULT_OUTPUT = ROOT / "vectors" / "memory-projection" / "v2"
 SUBJECT = "dm:being:v1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 SOURCE = "matrix:vector-instance"
-TARGET = "hmk:vector-instance"
+TARGET = "dmk:vector-instance"
 EVENT_ID = "a9f98b1d-115b-5979-b98d-88b8501667b6"
 MEMORY_ID = "6ed1c3bd-24d9-513e-9430-41ff147a11c8"
 REQUEST_ID = "07a93487-ee36-5c92-887a-b0af1457026c"
@@ -74,7 +74,7 @@ def generate(output: Path) -> None:
         target_instance=TARGET,
     )
     manifest = create_projection_manifest()
-    negotiation = negotiate_projection_manifest(manifest, accepted_versions=["v1"])
+    negotiation = negotiate_projection_manifest(manifest, accepted_versions=["v2"])
     event_hash = hashlib.sha256(b"dm034-vector:event").hexdigest()
     root_manifest_hash = hashlib.sha256(b"dm034-vector:manifest").hexdigest()
     checkpoint_core = {
@@ -107,9 +107,9 @@ def generate(output: Path) -> None:
         "classification": content_ref["classification"],
         "text": TEXT,
     }
-    hmk_request = {
-        "schema": "hmk.daimon-projection.request/v1",
-        "adapter": {"id": "hmk-daimon-projection", "version": "1.0.0"},
+    dmk_request = {
+        "schema": "dmk.daimon-projection.request/v2",
+        "adapter": {"id": "dmk-daimon-projection", "version": "2.0.0"},
         "request_id": REQUEST_ID,
         "idempotency_key": "vector:project",
         "operation": "project",
@@ -159,35 +159,35 @@ def generate(output: Path) -> None:
             "active",
         )
     }
-    hmk_manifest_hash = _hash([manifest_entry])
-    hmk_receipt_body = {
-        "schema": "hmk.daimon-projection.receipt/v1",
+    dmk_manifest_hash = _hash([manifest_entry])
+    dmk_receipt_body = {
+        "schema": "dmk.daimon-projection.receipt/v2",
         "request_id": REQUEST_ID,
         "idempotency_key": "vector:project",
-        "request_hash": _hash(hmk_request),
+        "request_hash": _hash(dmk_request),
         "operation": "project",
         "outcome": "applied",
         "target": copy.deepcopy(profile["target"]),
         "namespace": {
             "namespace_id": namespace_id,
             "generation": 1,
-            "manifest_hash": hmk_manifest_hash,
+            "manifest_hash": dmk_manifest_hash,
             "source_checkpoint": short_checkpoint,
         },
         "previous": None,
         "current": state,
     }
-    hmk_receipt = {
-        **hmk_receipt_body,
+    dmk_receipt = {
+        **dmk_receipt_body,
         "receipt_id": _derived(
-            "hmk:daimon-receipt:v1:", HMK_RECEIPT_DOMAIN, hmk_receipt_body
+            "dmk:daimon-receipt:v2:", DMK_RECEIPT_DOMAIN, dmk_receipt_body
         ),
     }
-    _validate_hmk_receipt(hmk_receipt, request=hmk_request, profile=profile)
+    _validate_dmk_receipt(dmk_receipt, request=dmk_request, profile=profile)
     intent = {
         "schema": INTENT_SCHEMA,
         "adapter_id": profile["adapter_id"],
-        "hmk_commit": HMK_COMMIT,
+        "dmk_commit": DMK_COMMIT,
         "operation": "project",
         "source_event": {
             "event_id": EVENT_ID,
@@ -202,13 +202,13 @@ def generate(output: Path) -> None:
         "source_checkpoint": short_checkpoint,
         "target": copy.deepcopy(profile["target"]),
         "projector": copy.deepcopy(profile["projector"]),
-        "hmk_request_hash": _hash(hmk_request),
+        "dmk_request_hash": _hash(dmk_request),
     }
     receipt = _matrix_receipt(
         profile=profile,
         intent=intent,
-        hmk_request=hmk_request,
-        hmk_receipt=hmk_receipt,
+        dmk_request=dmk_request,
+        dmk_receipt=dmk_receipt,
     )
     validate_projection_receipt(receipt)
     reconciliation = {
@@ -233,7 +233,7 @@ def generate(output: Path) -> None:
         "statement": statement,
         "verified_against": {
             "checkpoint": short_checkpoint,
-            "manifest_hash": hmk_manifest_hash,
+            "manifest_hash": dmk_manifest_hash,
         },
     }
     rebuild_entry = {
@@ -249,8 +249,8 @@ def generate(output: Path) -> None:
         "projector_id": PROJECTOR_ID,
         "projector_version": PROJECTOR_VERSION,
     }
-    hmk_plan_body = {
-        "schema": "hmk.daimon-projection.rebuild-plan/v1",
+    dmk_plan_body = {
+        "schema": "dmk.daimon-projection.rebuild-plan/v2",
         "request_id": REBUILD_REQUEST_ID,
         "idempotency_key": "vector:rebuild",
         "target": copy.deepcopy(profile["target"]),
@@ -258,23 +258,23 @@ def generate(output: Path) -> None:
         "namespace_id": namespace_id,
         "source_checkpoint": short_checkpoint,
         "entries": [rebuild_entry],
-        "manifest_hash": hmk_manifest_hash,
+        "manifest_hash": dmk_manifest_hash,
         "prior": {
             "generation": 1,
-            "manifest_hash": hmk_manifest_hash,
+            "manifest_hash": dmk_manifest_hash,
             "source_checkpoint": short_checkpoint,
         },
     }
-    hmk_plan = {
-        **hmk_plan_body,
+    dmk_plan = {
+        **dmk_plan_body,
         "plan_id": _derived(
-            "hmk:daimon-rebuild-plan:v1:",
-            HMK_REBUILD_PLAN_DOMAIN,
-            hmk_plan_body,
+            "dmk:daimon-rebuild-plan:v2:",
+            DMK_REBUILD_PLAN_DOMAIN,
+            dmk_plan_body,
         ),
     }
     rebuild_request = {
-        "schema": "hmk.daimon-projection.rebuild-request/v1",
+        "schema": "dmk.daimon-projection.rebuild-request/v2",
         "request_id": REBUILD_REQUEST_ID,
         "idempotency_key": "vector:rebuild",
         "target": copy.deepcopy(profile["target"]),
@@ -284,15 +284,15 @@ def generate(output: Path) -> None:
         "source_checkpoint": short_checkpoint,
         "entries": [rebuild_entry],
     }
-    _validate_hmk_rebuild_plan(hmk_plan, request=rebuild_request, profile=profile)
+    _validate_dmk_rebuild_plan(dmk_plan, request=rebuild_request, profile=profile)
     matrix_plan_body = {
         "schema": REBUILD_PLAN_SCHEMA,
         "adapter_id": profile["adapter_id"],
-        "hmk_commit": HMK_COMMIT,
+        "dmk_commit": DMK_COMMIT,
         "matrix_checkpoint": short_checkpoint,
-        "matrix_manifest_hash": hmk_manifest_hash,
-        "hmk_plan_hash": _hash(hmk_plan),
-        "hmk_plan": hmk_plan,
+        "matrix_manifest_hash": dmk_manifest_hash,
+        "dmk_plan_hash": _hash(dmk_plan),
+        "dmk_plan": dmk_plan,
     }
     matrix_plan = {
         **matrix_plan_body,
@@ -303,40 +303,40 @@ def generate(output: Path) -> None:
         ),
     }
     validate_rebuild_plan(matrix_plan)
-    hmk_rebuild_receipt_body = {
-        "schema": "hmk.daimon-projection.rebuild-receipt/v1",
-        "plan_id": hmk_plan["plan_id"],
-        "plan_hash": _hash(hmk_plan),
+    dmk_rebuild_receipt_body = {
+        "schema": "dmk.daimon-projection.rebuild-receipt/v2",
+        "plan_id": dmk_plan["plan_id"],
+        "plan_hash": _hash(dmk_plan),
         "target": copy.deepcopy(profile["target"]),
         "namespace_id": namespace_id,
         "generation": 2,
         "source_checkpoint": short_checkpoint,
-        "manifest_hash": hmk_manifest_hash,
+        "manifest_hash": dmk_manifest_hash,
         "projection_ids": [projection_id],
         "outcome": "rebuilt",
     }
-    hmk_rebuild_receipt = {
-        **hmk_rebuild_receipt_body,
+    dmk_rebuild_receipt = {
+        **dmk_rebuild_receipt_body,
         "receipt_id": _derived(
-            "hmk:daimon-rebuild-receipt:v1:",
-            HMK_REBUILD_RECEIPT_DOMAIN,
-            hmk_rebuild_receipt_body,
+            "dmk:daimon-rebuild-receipt:v2:",
+            DMK_REBUILD_RECEIPT_DOMAIN,
+            dmk_rebuild_receipt_body,
         ),
     }
-    _validate_hmk_rebuild_receipt(
-        hmk_rebuild_receipt,
-        hmk_plan=hmk_plan,
+    _validate_dmk_rebuild_receipt(
+        dmk_rebuild_receipt,
+        dmk_plan=dmk_plan,
         profile=profile,
     )
     matrix_rebuild_receipt_body = {
         "schema": REBUILD_RECEIPT_SCHEMA,
         "plan_id": matrix_plan["plan_id"],
         "adapter_id": profile["adapter_id"],
-        "hmk_commit": HMK_COMMIT,
+        "dmk_commit": DMK_COMMIT,
         "matrix_checkpoint": short_checkpoint,
-        "matrix_manifest_hash": hmk_manifest_hash,
-        "hmk_receipt_id": hmk_rebuild_receipt["receipt_id"],
-        "hmk_receipt_hash": _hash(hmk_rebuild_receipt),
+        "matrix_manifest_hash": dmk_manifest_hash,
+        "dmk_receipt_id": dmk_rebuild_receipt["receipt_id"],
+        "dmk_receipt_hash": _hash(dmk_rebuild_receipt),
         "namespace_id": namespace_id,
         "generation": 2,
         "outcome": "rebuilt",
@@ -352,8 +352,8 @@ def generate(output: Path) -> None:
     validate_rebuild_receipt(matrix_rebuild_receipt)
     negative = copy.deepcopy(receipt)
     negative["effect"]["namespace_id"] = _derived(
-        "hmk:daimon-namespace:v1:",
-        HMK_PROJECTION_DOMAIN,
+        "dmk:daimon-namespace:v2:",
+        DMK_PROJECTION_DOMAIN,
         {"substitution": True},
     )
     artifacts = {
@@ -362,14 +362,14 @@ def generate(output: Path) -> None:
         "negotiation": negotiation,
         "checkpoint": checkpoint,
         "intent": intent,
-        "hmk_request": hmk_request,
-        "hmk_receipt": hmk_receipt,
+        "dmk_request": dmk_request,
+        "dmk_receipt": dmk_receipt,
         "receipt": receipt,
         "reconciliation": reconciliation,
         "recall": recall,
-        "hmk_rebuild_plan": hmk_plan,
+        "dmk_rebuild_plan": dmk_plan,
         "rebuild_plan": matrix_plan,
-        "hmk_rebuild_receipt": hmk_rebuild_receipt,
+        "dmk_rebuild_receipt": dmk_rebuild_receipt,
         "rebuild_receipt": matrix_rebuild_receipt,
         "negative_receipt": negative,
     }
@@ -379,14 +379,14 @@ def generate(output: Path) -> None:
         "negotiation": "negotiation.json",
         "checkpoint": "checkpoint.json",
         "intent": "intent.json",
-        "hmk_request": "interop/hmk-project.request.json",
-        "hmk_receipt": "interop/hmk-project.receipt.json",
+        "dmk_request": "interop/dmk-project.request.json",
+        "dmk_receipt": "interop/dmk-project.receipt.json",
         "receipt": "project.receipt.json",
         "reconciliation": "project.reconciliation.json",
         "recall": "recall.json",
-        "hmk_rebuild_plan": "interop/hmk-rebuild.plan.json",
+        "dmk_rebuild_plan": "interop/dmk-rebuild.plan.json",
         "rebuild_plan": "rebuild.plan.json",
-        "hmk_rebuild_receipt": "interop/hmk-rebuild.receipt.json",
+        "dmk_rebuild_receipt": "interop/dmk-rebuild.receipt.json",
         "rebuild_receipt": "rebuild.receipt.json",
         "negative_receipt": "negative/receipt-namespace-substitution.json",
     }
@@ -394,7 +394,7 @@ def generate(output: Path) -> None:
         _write(output, relative, artifacts[name])
     index = {
         "schema": "dm.memory-projection.vectors/v1",
-        "hmk_commit": HMK_COMMIT,
+        "dmk_commit": DMK_COMMIT,
         "artifacts": dict(sorted(filenames.items())),
         "sha256": {name: _hash(value) for name, value in sorted(artifacts.items())},
     }

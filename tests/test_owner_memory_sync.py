@@ -186,7 +186,7 @@ class OwnerMemoryComparisonTests(unittest.TestCase):
                             "namespace",
                             "synthetic-origin",
                             "synthetic-being",
-                            "hmk",
+                            "dmk",
                             "1",
                         ),
                     )

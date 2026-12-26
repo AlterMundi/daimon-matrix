@@ -1,4 +1,4 @@
-"""Manual unsigned HMK reconciliation through native APIs; owner-private provenance.
+"""Manual unsigned DMK reconciliation through native APIs; owner-private provenance.
 
 Source labels describe existing pool lineages, never signed Matrix authorship.
 Caller pins the native distribution and establishes approval, backup and writer
