@@ -11,6 +11,11 @@ The unchanged empty-parameter status remains the complete audit. A receiver
 rejecting the new view with authenticated `invalid_params` can use that legacy
 path; a timeout or admission/authority failure cannot become a successful fallback.
 
+Both views carry `dmk_release`: the tag and commit of the DaimonMemoryKit release
+installed for the daemon's account, read at each request, or `null` when there is
+none or it cannot be read. It states what is installed, not what a conversation
+opened earlier still runs. `null` and a missing field both mean unknown.
+
 The group application `dm.messaging.application/v3` contains one `tribe` channel,
 shared verified governance, Root inventories, owned stores, one local intake
 registration and a transport roster. It contains no pair directions, peer policy,

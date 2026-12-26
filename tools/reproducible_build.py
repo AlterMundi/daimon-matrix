@@ -100,6 +100,7 @@ BUILD_INPUTS: Final = (
     Path("src/daimon_matrix/operator_rebirth.py"),
     Path("src/daimon_matrix/memory_policy.py"),
     Path("src/daimon_matrix/memory_projection.py"),
+    Path("src/daimon_matrix/memory_release.py"),
     Path("src/daimon_matrix/multihost.py"),
     Path("src/daimon_matrix/native_egress.py"),
     Path("src/daimon_matrix/neutral_binding.py"),

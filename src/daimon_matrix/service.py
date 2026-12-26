@@ -63,6 +63,7 @@ from .memory_policy import (
     memory_checkpoint,
 )
 from .memory_projection import MemoryProjectionError, current_memory_projection
+from .memory_release import installed_dmk_release
 from .messaging import GroupMessaging, MessagingChannel, MessagingDelivery
 from .native_egress import READER_CONTROL_SCHEMA, NativeEgressError
 from .peer_transport import (
@@ -2941,6 +2942,7 @@ class HostedWeave:
                 "manifest_hash": self.ledger.authority.manifest.digest,
                 "local_origin": self.origin,
                 "ledger_schema_version": SCHEMA_VERSION,
+                "dmk_release": installed_dmk_release(),
                 "authority_epoch": {
                     "schema": "dm.we.authority-epoch-status/v1",
                     "active_manifest_hash": self.ledger.authority.manifest.digest,

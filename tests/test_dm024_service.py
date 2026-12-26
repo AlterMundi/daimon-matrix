@@ -903,6 +903,7 @@ class BoundedReceivingObservationTests(RootLedgerFixture):
             self.service, scopes=replace(self.service.scopes, body_reader=body_reader)
         )
         request = self.request(8001, {"view": "receiving"})
+        release = {"tag": "v4.0.0", "commit": "a" * 40}
         with (
             patch.object(
                 self.ledger_a,
@@ -917,12 +918,14 @@ class BoundedReceivingObservationTests(RootLedgerFixture):
                 "daimon_matrix.scopes.ProjectionEngine.snapshot",
                 side_effect=AssertionError("full projection"),
             ),
+            patch("daimon_matrix.service.installed_dmk_release", return_value=release),
         ):
             first = service.handle(request)
             self.assertTrue(first["ok"], first["error"])
             view = first["result"]
             self.assertEqual(view["schema"], "dm.runtime.receiving-status/v1")
             self.assertEqual(view["identity"]["origin"], first["server"])
+            self.assertEqual(view["dmk_release"], release)
             self.assertEqual(view["identity"]["body"]["state"], "running")
             self.assertFalse(
                 {"integrity", "counts", "visibility", "heads", "effective"}
