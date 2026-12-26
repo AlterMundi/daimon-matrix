@@ -26,8 +26,17 @@ class RetiredNameTests(unittest.TestCase):
         if not (ROOT / ".git").exists():
             self.skipTest("not a Git checkout")
         found = subprocess.run(
-            "git grep -Iil --untracked".split()
-            + [NAME, "--", "src", "tools", "schemas"],
+            [
+                "git",
+                "grep",
+                "-Iil",
+                "--untracked",
+                NAME,
+                "--",
+                "src",
+                "tools",
+                "schemas",
+            ],
             cwd=ROOT,
             capture_output=True,
             text=True,
