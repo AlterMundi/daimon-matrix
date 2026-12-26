@@ -146,6 +146,8 @@ class PackageMetadataTests(unittest.TestCase):
             {
                 "-r requirements-build.txt",
                 "mcp==2.0.0",
+                # 2026.12.2 ships stubs that mypy cannot read for Python 3.11.
+                "rpds-py==2026.9.1",
                 "mypy==2.3.0",
                 "ruff==0.16.1",
             },
