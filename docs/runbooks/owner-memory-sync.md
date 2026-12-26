@@ -10,8 +10,8 @@ operation and is not performed by this command.
 
 Use owner-private directories (0700) and regular private artifacts (0600). Keep
 plans and provenance outside the repository: they contain memory content. Pin
-the installed SDK interpreter and the clean HMK checkout at the SDK's
-`HMK_COMMIT`. Do not use an editable installation for activation.
+the installed SDK interpreter and the clean DMK checkout at the SDK's
+`DMK_COMMIT`. Do not use an editable installation for activation.
 
 ```sh
 daimon-owner-memory-sync drift --left LEFT_LIBRARY --right RIGHT_LIBRARY
@@ -24,7 +24,7 @@ daimon-owner-memory-sync prepare-native \
 Preparation does not adopt memory. Retain the resulting packet and its reported
 SHA256. Native reconciliation preserves receiver rows and imports source edits
 as additional variants. Protected signed projection rows are excluded. Native
-links are added through HMK; conflicting receiver links remain recorded in
+links are added through DMK; conflicting receiver links remain recorded in
 private provenance. Original snapshots and auxiliary histories remain available.
 
 `drift` emits counts and digests without memory text. It compares native table
@@ -40,7 +40,7 @@ Before applying to a live pool, obtain approval for the exact destination,
 source selection, installed release, consumer configuration, cutoff, backups and
 rollback. Stop all writers, including harness consumers and the target Matrix
 daemon. The runtime lock below excludes the Matrix owner; it cannot exclude
-independent HMK writers. HMK's maintenance lock alone is not a writer fence.
+independent DMK writers. DMK's maintenance lock alone is not a writer fence.
 
 Capture consistent pool images, opaque auxiliary files, runtime projection
 journals, private provenance and original consumer configuration while writers
@@ -59,7 +59,7 @@ resolved through supported intake before projection.
 daimon-owner-memory-sync apply-native \
   --packet PRIVATE_PLAN --sha256 PLAN_SHA256 \
   --binding PRIVATE_RUNTIME_BINDING --binding-sha256 BINDING_SHA256 \
-  --state PRIVATE_PROVENANCE --native-root PINNED_HMK_CHECKOUT \
+  --state PRIVATE_PROVENANCE --native-root PINNED_DMK_CHECKOUT \
   --python EXACT_SDK_PYTHON --isolated-home PRIVATE_EMPTY_HOME
 ```
 

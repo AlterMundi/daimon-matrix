@@ -10,14 +10,14 @@ from typing import Any
 from daimon_matrix.canonical import canonical_bytes
 from daimon_matrix.ledger import Ledger
 from daimon_matrix.memory_projection import (
-    HMK_REBUILD_REQUEST_SCHEMA,
+    DMK_REBUILD_REQUEST_SCHEMA,
     MemoryProjectionAdapter,
     MemoryProjectionError,
     ProjectionJournal,
     _expected_manifest_hash,
     _expected_states,
     _rebuild_entries,
-    _validate_hmk_rebuild_plan,
+    _validate_dmk_rebuild_plan,
     projection_checkpoint,
     validate_rebuild_plan,
 )
@@ -106,14 +106,14 @@ def load_saved_rebuilds(
             _expected_states(profile, ledger, resolve)
         ):
             raise MemoryProjectionError("rebuild_matrix_manifest_drift")
-        native = plan["hmk_plan"]
+        native = plan["dmk_plan"]
         if (
             native["request_id"] != entry["request_id"]
             or native["idempotency_key"] != entry["idempotency_key"]
         ):
             raise ValueError("saved_rebuild_intent_mismatch")
         expected = {
-            "schema": HMK_REBUILD_REQUEST_SCHEMA,
+            "schema": DMK_REBUILD_REQUEST_SCHEMA,
             "request_id": entry["request_id"],
             "idempotency_key": entry["idempotency_key"],
             "target": profile["target"],
@@ -123,7 +123,7 @@ def load_saved_rebuilds(
             "source_checkpoint": current,
             "entries": _rebuild_entries(profile, ledger, resolve),
         }
-        _validate_hmk_rebuild_plan(native, request=expected, profile=profile)
+        _validate_dmk_rebuild_plan(native, request=expected, profile=profile)
         bound.append((entry, profile, resolve, plan))
     return [
         (

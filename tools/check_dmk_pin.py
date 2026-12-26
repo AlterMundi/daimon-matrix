@@ -1,4 +1,4 @@
-"""Every commit of DMK that a workflow checks out is one of its releases."""
+"""The commit of DMK that this repository names is one, and is a release."""
 
 import re
 import subprocess
@@ -10,6 +10,15 @@ pins: dict[str, str] = {}
 for path in Path(".github/workflows").glob("*.yml"):
     for ref in re.findall(rf"repository: {REPO}\n\s+ref: (\S+)", path.read_text()):
         pins.setdefault(ref, path.name)
+for name in ("src/daimon_matrix/memory_projection.py", "tools/qualify.py"):
+    text = Path(name).read_text()
+    if not (
+        found := re.search(r'"?DMK_[A-Z_]+"?: (?:Final = )?"([0-9a-f]{40})"', text)
+    ):
+        sys.exit(f"{name} has no commit of DMK")
+    pins.setdefault(found[1], name)
+if len(pins) != 1:
+    sys.exit(f"more than one commit of DMK: {pins}")
 if not pins:
     sys.exit(f"no workflow pins {REPO}")
 tags = {

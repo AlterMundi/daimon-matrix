@@ -52,9 +52,9 @@ def bound_projection_runtime(
         if not isinstance(transport, NativeTransport):
             raise ValueError("prepared_native_transport_required")
         if (
-            transport.environment["HMK_AGENT_MEMORY_BASE"] != str(pool)
-            or transport.environment["HMK_DB_PATH"] != str(database)
-            or transport.environment["HMK_INSTANCE_ID"] != plan["target_instance"]
+            transport.environment["DMK_AGENT_MEMORY_BASE"] != str(pool)
+            or transport.environment["DMK_DB_PATH"] != str(database)
+            or transport.environment["DMK_INSTANCE_ID"] != plan["target_instance"]
             or transport.command[0] != plan["exact_sdk_release"] + "/bin/python"
             or transport.command[-1] != plan["target_instance"]
         ):

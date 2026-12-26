@@ -22,7 +22,7 @@ The terms have these exact meanings:
   respectively. A record does not imply either state.
 
 Transport, synchronization, database copy, restore, model output, prompt state,
-an HMK/Wiki row, semantic similarity, repetition, popularity, a `/we` majority,
+a DMK/Wiki row, semantic similarity, repetition, popularity, a `/we` majority,
 or a Cluster snapshot never creates memory authority.
 
 ## 2. Logical categories
@@ -238,11 +238,11 @@ queues or generic RPC escape hatches.
 ## 9. Projection and external effects
 
 `memory.recorded` is canonical evidence. The generic DM-023 projection may list
-it, but DM-030 performs no HMK/Wiki/database/publication effect. DM-034 now
+it, but DM-030 performs no DMK/Wiki/database/publication effect. DM-034 now
 projects only current, linear, locally authored personal heads through the
-pinned HMK contract. It binds exact event head, content, Matrix checkpoint,
-projector, target and idempotency bytes, then observes current HMK effect truth
-before initial or cached success. Its HMK namespace is disposable and cannot
+pinned DMK contract. It binds exact event head, content, Matrix checkpoint,
+projector, target and idempotency bytes, then observes current DMK effect truth
+before initial or cached success. Its DMK namespace is disposable and cannot
 write back into this policy or ledger.
 
 Public or destructive candidate effects always require review. Adapter ACK,
@@ -277,9 +277,9 @@ delete decision history, rewrite lanes, lower checkpoints, choose a fork winner,
 resurrect retracted/revoked content, or reinterpret an old record under a new
 policy.
 
-The DM-034 recall path verifies the complete HMK namespace against current
+The DM-034 recall path verifies the complete DMK namespace against current
 Matrix truth before presentation. Its rebuild is namespace-only and atomic;
-HMK-native, Wiki-index and collective records remain under their original
+DMK-native, Wiki-index and collective records remain under their original
 authority and are never inferred as `/me` memory. See
 `docs/dm034-memory-projection.md`.
 
@@ -288,12 +288,12 @@ authority and are never inferred as `/me` memory. See
 DM-030 implements the pure evaluator, immutable artifact validators, exact
 checkpoint builder, guarded ledger append, daemon/client/CLI/MCP surfaces,
 schemas, vectors and synthetic tests. It does not implement a model worker,
-human review queue, content store, memory renderer, HMK adapter, public
+human review queue, content store, memory renderer, DMK adapter, public
 projection or live deployment. DM-031 now supplies only resource-scoped
 curator coordination: immutable items, local generation CAS, exact actor origin
 and Cluster-verified effect-truth replay. DM-032 through DM-036 consume both
 boundaries without adding a being-wide lease or broadening memory authority.
-DM-034 supplies the exact HMK projection/rebuild/verified-recall library and
+DM-034 supplies the exact DMK projection/rebuild/verified-recall library and
 synthetic installed integration; it does not perform a live CompAII cutover.
 
 ## 13. Normative conformance scenarios
@@ -308,7 +308,7 @@ automated evidence there.
 | `memory_deterministic_vectors` | schemas/vectors and environment-independent bytes |
 | `memory_installed_surface` | installed CLI outcomes and durable exact retry |
 | `memory_lane_fork` | correction/retraction history and no implicit fork winner |
-| `memory_projection_effect_truth` | pinned HMK apply/replay plus fresh observed postcondition |
+| `memory_projection_effect_truth` | pinned DMK apply/replay plus fresh observed postcondition |
 | `memory_projection_rebuild` | deterministic namespace rebuild and checkpoint-drift refusal |
 | `memory_projection_migration` | read-only plan/backup, native preservation and reversible restore |
 | `memory_policy_succession` | exact non-retroactive successor linkage |
@@ -326,14 +326,14 @@ Hermes body. The owner-local `memory.context` method is capability-scoped to
 that adapter and is intentionally absent from the generic Matrix CLI/MCP tool
 inventory. It returns only current linear personal heads with content
 references, decision/policy IDs, provenance and a Matrix checkpoint; it never
-returns content bytes, paths or HMK rows.
+returns content bytes, paths or DMK rows.
 
 The Hermes provider revalidates `/me`, a current running Cluster body snapshot,
 body/incarnation, manifest and monotonic Weave heads before each read. It
 validates the complete projection and requires the manifest and high-water to
 remain unchanged across a second scope read before injecting a bounded inert
 block through Hermes' current-user API sidecar. The stable system prompt is not
-a memory channel. Native Hermes `MEMORY.md`/`USER.md`, HMK providers, librarian
+a memory channel. Native Hermes `MEMORY.md`/`USER.md`, DMK providers, librarian
 writes and `sync_turn` authorship are disabled.
 
 The only V0 write is an explicit idempotent `experience.observed` proposal via

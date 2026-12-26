@@ -19,6 +19,7 @@ LEGACY_REVISION = "915c56c8899fd53d683bd7c7c81c3465b600bed9"
 PINS = {
     "COLLECTIVE_MEMORY_CONTRACT_ROOT": "3e3b39416917f8e3c2bc5ca69362b20296205938",
     "HMK_CONTRACT_ROOT": "f10fd5c3089c0962920314c97e14bc024feffa7a",
+    "DMK_CONTRACT_ROOT": "e0d95fa50b6db69fffcb2079fae1faed5af40857",
 }
 
 
@@ -60,7 +61,8 @@ def environment(contracts: dict[str, Path], temporary: Path) -> dict[str, str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--collective-memory", type=Path, required=True)
-    parser.add_argument("--hmk", type=Path)
+    parser.add_argument("--hmk", type=Path, help="the kit of publication/v1")
+    parser.add_argument("--dmk", type=Path, help="the kit of memory-projection/v2")
     parser.add_argument("--preflight-only", action="store_true")
     parser.add_argument("--shard-index", type=int, default=0)
     parser.add_argument("--shard-count", type=int, default=1)
@@ -75,6 +77,8 @@ def main(argv: list[str] | None = None) -> int:
     contracts = {"COLLECTIVE_MEMORY_CONTRACT_ROOT": args.collective_memory}
     if args.hmk is not None:
         contracts["HMK_CONTRACT_ROOT"] = args.hmk
+    if args.dmk is not None:
+        contracts["DMK_CONTRACT_ROOT"] = args.dmk
     try:
         for key, path in contracts.items():
             check_checkout(path, PINS[key])
@@ -106,6 +110,11 @@ def main(argv: list[str] | None = None) -> int:
     print(
         "HMK contract: "
         + ("enabled" if args.hmk else "not requested (reported skips remain skips)"),
+        flush=True,
+    )
+    print(
+        "DMK contract: "
+        + ("enabled" if args.dmk else "not requested (reported skips remain skips)"),
         flush=True,
     )
     if args.preflight_only:

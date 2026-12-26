@@ -1,7 +1,7 @@
-"""Ledger-authoritative personal-memory projection into pinned HMK v1.
+"""Ledger-authoritative personal-memory projection into pinned DMK v1.
 
-HMK is an untrusted, disposable retrieval view.  This module maps accepted
-``memory.recorded`` lanes to the closed HMK contract, verifies every returned
+DMK is an untrusted, disposable retrieval view.  This module maps accepted
+``memory.recorded`` lanes to the closed DMK contract, verifies every returned
 effect against current Matrix truth, and journals transport recovery without
 acquiring identity or memory authority.
 """
@@ -35,53 +35,55 @@ from .memory_policy import (
 )
 from .weave import Event
 
-HMK_COMMIT: Final = "f10fd5c3089c0962920314c97e14bc024feffa7a"
-HMK_API_VERSION: Final = "1.0.0"
-HMK_SCHEMA_VERSION: Final = 1
-HMK_ADAPTER_ID: Final = "hmk-daimon-projection"
+DMK_COMMIT: Final = "e0d95fa50b6db69fffcb2079fae1faed5af40857"
+DMK_API_VERSION: Final = "2.0.0"
+DMK_SCHEMA_VERSION: Final = 1
+DMK_ADAPTER_ID: Final = "dmk-daimon-projection"
 PROJECTOR_ID: Final = "matrix:personal-memory-projector"
 PROJECTOR_VERSION: Final = "1.0.0"
-CONTRACT_VERSION: Final = "v1"
+CONTRACT_VERSION: Final = "v2"
 
-PROFILE_SCHEMA: Final = "dm.memory-projection.profile/v1"
+PROFILE_SCHEMA: Final = "dm.memory-projection.profile/v2"
 MANIFEST_SCHEMA: Final = "daimon-adapter-manifest/v0"
-NEGOTIATION_SCHEMA: Final = "dm.memory-projection.negotiation/v1"
-INTENT_SCHEMA: Final = "dm.memory-projection.intent/v1"
-RECEIPT_SCHEMA: Final = "dm.memory-projection.receipt/v1"
-RECONCILIATION_SCHEMA: Final = "dm.memory-projection.reconciliation/v1"
-REBUILD_PLAN_SCHEMA: Final = "dm.memory-projection.rebuild-plan/v1"
-REBUILD_RECEIPT_SCHEMA: Final = "dm.memory-projection.rebuild-receipt/v1"
+NEGOTIATION_SCHEMA: Final = "dm.memory-projection.negotiation/v2"
+INTENT_SCHEMA: Final = "dm.memory-projection.intent/v2"
+RECEIPT_SCHEMA: Final = "dm.memory-projection.receipt/v2"
+RECONCILIATION_SCHEMA: Final = "dm.memory-projection.reconciliation/v2"
+REBUILD_PLAN_SCHEMA: Final = "dm.memory-projection.rebuild-plan/v2"
+REBUILD_RECEIPT_SCHEMA: Final = "dm.memory-projection.rebuild-receipt/v2"
 RECALL_SCHEMA: Final = "dm.memory-projection.recall/v1"
 CHECKPOINT_SCHEMA: Final = "dm.memory-projection.checkpoint/v1"
 CURRENT_PROJECTION_SCHEMA: Final = "dm.memory.current-projection/v1"
 
-HMK_REQUEST_SCHEMA: Final = "hmk.daimon-projection.request/v1"
-HMK_RECEIPT_SCHEMA: Final = "hmk.daimon-projection.receipt/v1"
-HMK_INSPECT_SCHEMA: Final = "hmk.daimon-projection.inspect/v1"
-HMK_INSPECT_RESULT_SCHEMA: Final = "hmk.daimon-projection.inspect-result/v1"
-HMK_VERIFY_SCHEMA: Final = "hmk.daimon-projection.verify/v1"
-HMK_VERIFY_RESULT_SCHEMA: Final = "hmk.daimon-projection.verify-result/v1"
-HMK_REBUILD_REQUEST_SCHEMA: Final = "hmk.daimon-projection.rebuild-request/v1"
-HMK_REBUILD_PLAN_SCHEMA: Final = "hmk.daimon-projection.rebuild-plan/v1"
-HMK_REBUILD_APPLY_SCHEMA: Final = "hmk.daimon-projection.rebuild-apply/v1"
-HMK_REBUILD_RECEIPT_SCHEMA: Final = "hmk.daimon-projection.rebuild-receipt/v1"
+DMK_REQUEST_SCHEMA: Final = "dmk.daimon-projection.request/v2"
+DMK_RECEIPT_SCHEMA: Final = "dmk.daimon-projection.receipt/v2"
+DMK_INSPECT_SCHEMA: Final = "dmk.daimon-projection.inspect/v2"
+DMK_INSPECT_RESULT_SCHEMA: Final = "dmk.daimon-projection.inspect-result/v2"
+DMK_VERIFY_SCHEMA: Final = "dmk.daimon-projection.verify/v2"
+DMK_VERIFY_RESULT_SCHEMA: Final = "dmk.daimon-projection.verify-result/v2"
+DMK_REBUILD_REQUEST_SCHEMA: Final = "dmk.daimon-projection.rebuild-request/v2"
+DMK_REBUILD_PLAN_SCHEMA: Final = "dmk.daimon-projection.rebuild-plan/v2"
+DMK_REBUILD_APPLY_SCHEMA: Final = "dmk.daimon-projection.rebuild-apply/v2"
+DMK_REBUILD_RECEIPT_SCHEMA: Final = "dmk.daimon-projection.rebuild-receipt/v2"
 
 MAX_DOCUMENT_BYTES: Final = 17 * 1024 * 1024
 MAX_REBUILD_ITEMS: Final = 4096
 MAX_UINT: Final = 2**53 - 1
-JOURNAL_SCHEMA_VERSION: Final = 1
+# 2: receipts of the kit's v2 projection domain. A journal of v1 is refused, not read:
+# the kit converts its own rows and the next projection starts a new journal.
+JOURNAL_SCHEMA_VERSION: Final = 2
 
 CHECKPOINT_DOMAIN: Final = b"daimon/memory-projection/checkpoint/v1\x00"
 CURRENT_PROJECTION_DOMAIN: Final = b"daimon/memory/current-projection/v1\x00"
-ADAPTER_DOMAIN: Final = b"daimon/memory-projection/adapter/v1\x00"
-RECEIPT_DOMAIN: Final = b"daimon/memory-projection/receipt/v1\x00"
-REBUILD_PLAN_DOMAIN: Final = b"daimon/memory-projection/rebuild-plan/v1\x00"
-REBUILD_RECEIPT_DOMAIN: Final = b"daimon/memory-projection/rebuild-receipt/v1\x00"
-HMK_NAMESPACE_DOMAIN: Final = b"hmk/daimon-projection/namespace/v1\x00"
-HMK_PROJECTION_DOMAIN: Final = b"hmk/daimon-projection/identity/v1\x00"
-HMK_RECEIPT_DOMAIN: Final = b"hmk/daimon-projection/receipt/v1\x00"
-HMK_REBUILD_PLAN_DOMAIN: Final = b"hmk/daimon-projection/rebuild-plan/v1\x00"
-HMK_REBUILD_RECEIPT_DOMAIN: Final = b"hmk/daimon-projection/rebuild-receipt/v1\x00"
+ADAPTER_DOMAIN: Final = b"daimon/memory-projection/adapter/v2\x00"
+RECEIPT_DOMAIN: Final = b"daimon/memory-projection/receipt/v2\x00"
+REBUILD_PLAN_DOMAIN: Final = b"daimon/memory-projection/rebuild-plan/v2\x00"
+REBUILD_RECEIPT_DOMAIN: Final = b"daimon/memory-projection/rebuild-receipt/v2\x00"
+DMK_NAMESPACE_DOMAIN: Final = b"dmk/daimon-projection/namespace/v2\x00"
+DMK_PROJECTION_DOMAIN: Final = b"dmk/daimon-projection/identity/v2\x00"
+DMK_RECEIPT_DOMAIN: Final = b"dmk/daimon-projection/receipt/v2\x00"
+DMK_REBUILD_PLAN_DOMAIN: Final = b"dmk/daimon-projection/rebuild-plan/v2\x00"
+DMK_REBUILD_RECEIPT_DOMAIN: Final = b"dmk/daimon-projection/rebuild-receipt/v2\x00"
 
 CAPABILITIES: Final = (
     "advance",
@@ -111,7 +113,7 @@ class MemoryProjectionError(RuntimeError):
 
 
 class ProjectionTransport(Protocol):
-    """One injected HMK operation; configuration is outside request bytes."""
+    """One injected DMK operation; configuration is outside request bytes."""
 
     def __call__(
         self, operation: str, document: Mapping[str, Any]
@@ -305,7 +307,7 @@ def negotiate_projection_manifest(
         "provider_kind": "memory-projection",
         "contract": "memory-projection",
         "version": CONTRACT_VERSION,
-        "hmk_commit": HMK_COMMIT,
+        "dmk_commit": DMK_COMMIT,
     }
 
 
@@ -317,12 +319,12 @@ def create_projection_profile(
             "schema": PROFILE_SCHEMA,
             "adapter_id": create_projection_manifest()["adapter_id"],
             "contract_version": CONTRACT_VERSION,
-            "hmk_commit": HMK_COMMIT,
+            "dmk_commit": DMK_COMMIT,
             "source_instance": source_instance,
             "target": {
                 "instance_id": target_instance,
-                "api_version": HMK_API_VERSION,
-                "schema_version": HMK_SCHEMA_VERSION,
+                "api_version": DMK_API_VERSION,
+                "schema_version": DMK_SCHEMA_VERSION,
             },
             "projector": {"id": PROJECTOR_ID, "version": PROJECTOR_VERSION},
         }
@@ -336,7 +338,7 @@ def validate_projection_profile(value: Any) -> dict[str, Any]:
             "schema",
             "adapter_id",
             "contract_version",
-            "hmk_commit",
+            "dmk_commit",
             "source_instance",
             "target",
             "projector",
@@ -347,7 +349,7 @@ def validate_projection_profile(value: Any) -> dict[str, Any]:
         row["schema"] != PROFILE_SCHEMA
         or row["adapter_id"] != create_projection_manifest()["adapter_id"]
         or row["contract_version"] != CONTRACT_VERSION
-        or row["hmk_commit"] != HMK_COMMIT
+        or row["dmk_commit"] != DMK_COMMIT
     ):
         raise MemoryProjectionError("unsupported_memory_projection_profile")
     _scoped(row["source_instance"], "invalid_memory_projection_source")
@@ -359,8 +361,8 @@ def validate_projection_profile(value: Any) -> dict[str, Any]:
     if (
         _scoped(target["instance_id"], "invalid_memory_projection_target")
         != target["instance_id"]
-        or target["api_version"] != HMK_API_VERSION
-        or target["schema_version"] != HMK_SCHEMA_VERSION
+        or target["api_version"] != DMK_API_VERSION
+        or target["schema_version"] != DMK_SCHEMA_VERSION
     ):
         raise MemoryProjectionError("unsupported_memory_projection_target")
     projector = _closed(
@@ -384,16 +386,16 @@ def _namespace_identity(profile: Mapping[str, Any], subject: str) -> dict[str, s
 
 def _namespace_id(profile: Mapping[str, Any], subject: str) -> str:
     return _derived(
-        "hmk:daimon-namespace:v1:",
-        HMK_NAMESPACE_DOMAIN,
+        "dmk:daimon-namespace:v2:",
+        DMK_NAMESPACE_DOMAIN,
         _namespace_identity(profile, subject),
     )
 
 
 def _projection_id(profile: Mapping[str, Any], subject: str, memory_id: str) -> str:
     return _derived(
-        "hmk:daimon-projection:v1:",
-        HMK_PROJECTION_DOMAIN,
+        "dmk:daimon-projection:v2:",
+        DMK_PROJECTION_DOMAIN,
         {"namespace_id": _namespace_id(profile, subject), "memory_id": memory_id},
     )
 
@@ -809,7 +811,7 @@ class _ProjectionJournalBase:
         return connection
 
 
-def _hmk_checkpoint(value: Any, code: str) -> dict[str, Any]:
+def _dmk_checkpoint(value: Any, code: str) -> dict[str, Any]:
     row = _closed(value, {"sequence", "hash"}, code)
     return {
         "sequence": _uint(row["sequence"], code),
@@ -817,7 +819,7 @@ def _hmk_checkpoint(value: Any, code: str) -> dict[str, Any]:
     }
 
 
-def _hmk_head(value: Any, code: str) -> dict[str, Any]:
+def _dmk_head(value: Any, code: str) -> dict[str, Any]:
     row = _closed(value, {"event_id", "event_hash", "sequence"}, code)
     return {
         "event_id": _uuid(row["event_id"], code),
@@ -862,7 +864,7 @@ def _source_statement(
     }
 
 
-def _build_hmk_request(
+def _build_dmk_request(
     profile: Mapping[str, Any],
     ledger: Ledger,
     event: Event,
@@ -878,7 +880,7 @@ def _build_hmk_request(
     request_id = str(
         uuid.uuid5(
             uuid.NAMESPACE_URL,
-            "daimon-hmk-projection:"
+            "daimon-dmk-projection:"
             + cast(str, profile["source_instance"])
             + ":"
             + event["event_id"],
@@ -886,8 +888,8 @@ def _build_hmk_request(
     )
     statement = _source_statement(event, resolver)
     request = {
-        "schema": HMK_REQUEST_SCHEMA,
-        "adapter": {"id": HMK_ADAPTER_ID, "version": HMK_API_VERSION},
+        "schema": DMK_REQUEST_SCHEMA,
+        "adapter": {"id": DMK_ADAPTER_ID, "version": DMK_API_VERSION},
         "request_id": request_id,
         "idempotency_key": idempotency_key,
         "operation": operation,
@@ -912,12 +914,12 @@ def _build_hmk_request(
         },
     }
     request_hash = hashlib.sha256(
-        _canonical(request, "invalid_hmk_projection_request")
+        _canonical(request, "invalid_dmk_projection_request")
     ).hexdigest()
     intent = {
         "schema": INTENT_SCHEMA,
         "adapter_id": profile["adapter_id"],
-        "hmk_commit": HMK_COMMIT,
+        "dmk_commit": DMK_COMMIT,
         "operation": operation,
         "source_event": {
             "event_id": event["event_id"],
@@ -936,12 +938,12 @@ def _build_hmk_request(
         "source_checkpoint": copy.deepcopy(request["source_checkpoint"]),
         "target": copy.deepcopy(profile["target"]),
         "projector": copy.deepcopy(profile["projector"]),
-        "hmk_request_hash": request_hash,
+        "dmk_request_hash": request_hash,
     }
     return request, intent
 
 
-def _validate_hmk_state(
+def _validate_dmk_state(
     value: Any,
     *,
     profile: Mapping[str, Any],
@@ -960,7 +962,7 @@ def _validate_hmk_state(
         "source_checkpoint",
         "active",
     }
-    row = _closed(value, fields, "invalid_hmk_projection_state")
+    row = _closed(value, fields, "invalid_dmk_projection_state")
     expected_namespace = _namespace_id(profile, subject)
     expected_projection = _projection_id(profile, subject, memory_id)
     if (
@@ -971,30 +973,30 @@ def _validate_hmk_state(
         or row["category"] not in PERSONAL_CATEGORIES
         or not isinstance(row["active"], bool)
     ):
-        raise MemoryProjectionError("hmk_projection_binding_mismatch")
-    head = _hmk_head(row["head"], "invalid_hmk_projection_state")
+        raise MemoryProjectionError("dmk_projection_binding_mismatch")
+    head = _dmk_head(row["head"], "invalid_dmk_projection_state")
     statement_value = row["statement"]
     if include_text:
         statement_row = _closed(
             statement_value,
             {"sha256", "byte_length", "media_type", "classification", "text"},
-            "invalid_hmk_projection_state",
+            "invalid_dmk_projection_state",
         )
         statement = _statement_ref(
             {key: statement_row[key] for key in statement_row if key != "text"},
-            "invalid_hmk_projection_state",
+            "invalid_dmk_projection_state",
         )
         if not isinstance(statement_row["text"], str):
-            raise MemoryProjectionError("invalid_hmk_projection_state")
+            raise MemoryProjectionError("invalid_dmk_projection_state")
         raw = statement_row["text"].encode("utf-8")
         if (
             len(raw) != statement["byte_length"]
             or hashlib.sha256(raw).hexdigest() != statement["sha256"]
         ):
-            raise MemoryProjectionError("hmk_projection_content_mismatch")
+            raise MemoryProjectionError("dmk_projection_content_mismatch")
         statement["text"] = statement_row["text"]
     else:
-        statement = _statement_ref(statement_value, "invalid_hmk_projection_state")
+        statement = _statement_ref(statement_value, "invalid_dmk_projection_state")
     return {
         "projection_id": expected_projection,
         "namespace_id": expected_namespace,
@@ -1003,14 +1005,14 @@ def _validate_hmk_state(
         "category": row["category"],
         "head": head,
         "statement": statement,
-        "source_checkpoint": _hmk_checkpoint(
-            row["source_checkpoint"], "invalid_hmk_projection_state"
+        "source_checkpoint": _dmk_checkpoint(
+            row["source_checkpoint"], "invalid_dmk_projection_state"
         ),
         "active": row["active"],
     }
 
 
-def _hmk_derived_id(
+def _dmk_derived_id(
     value: Any,
     *,
     prefix: str,
@@ -1024,7 +1026,7 @@ def _hmk_derived_id(
     return expected
 
 
-def _validate_hmk_receipt(
+def _validate_dmk_receipt(
     value: Any, *, request: Mapping[str, Any], profile: Mapping[str, Any]
 ) -> dict[str, Any]:
     fields = {
@@ -1040,12 +1042,12 @@ def _validate_hmk_receipt(
         "previous",
         "current",
     }
-    row = _closed(value, fields, "invalid_hmk_projection_receipt")
+    row = _closed(value, fields, "invalid_dmk_projection_receipt")
     request_hash = hashlib.sha256(
-        _canonical(request, "invalid_hmk_projection_request")
+        _canonical(request, "invalid_dmk_projection_request")
     ).hexdigest()
     if (
-        row["schema"] != HMK_RECEIPT_SCHEMA
+        row["schema"] != DMK_RECEIPT_SCHEMA
         or row["request_id"] != request["request_id"]
         or row["idempotency_key"] != request["idempotency_key"]
         or row["request_hash"] != request_hash
@@ -1053,10 +1055,10 @@ def _validate_hmk_receipt(
         or row["outcome"] != "applied"
         or row["target"] != profile["target"]
     ):
-        raise MemoryProjectionError("hmk_projection_receipt_binding_mismatch")
+        raise MemoryProjectionError("dmk_projection_receipt_binding_mismatch")
     subject = cast(str, request["subject_me_id"])
     memory_id = cast(str, request["memory_id"])
-    current = _validate_hmk_state(
+    current = _validate_dmk_state(
         row["current"],
         profile=profile,
         subject=subject,
@@ -1076,19 +1078,19 @@ def _validate_hmk_receipt(
         or current["active"] != expected_active
         or current["source_checkpoint"] != request["source_checkpoint"]
     ):
-        raise MemoryProjectionError("hmk_projection_effect_mismatch")
+        raise MemoryProjectionError("dmk_projection_effect_mismatch")
     if statement is not None:
         expected_statement = {key: statement[key] for key in statement if key != "text"}
         if current["statement"] != expected_statement:
-            raise MemoryProjectionError("hmk_projection_effect_mismatch")
+            raise MemoryProjectionError("dmk_projection_effect_mismatch")
     previous = row["previous"]
     if request["operation"] == "project":
         if previous is not None:
-            raise MemoryProjectionError("hmk_projection_effect_mismatch")
+            raise MemoryProjectionError("dmk_projection_effect_mismatch")
     else:
         if previous is None:
-            raise MemoryProjectionError("hmk_projection_effect_mismatch")
-        prior = _validate_hmk_state(
+            raise MemoryProjectionError("dmk_projection_effect_mismatch")
+        prior = _validate_dmk_state(
             previous,
             profile=profile,
             subject=subject,
@@ -1101,29 +1103,29 @@ def _validate_hmk_receipt(
             or prior["head"]["sequence"] + 1 != request["head"]["sequence"]
             or prior["active"] is not True
         ):
-            raise MemoryProjectionError("hmk_projection_predecessor_mismatch")
+            raise MemoryProjectionError("dmk_projection_predecessor_mismatch")
     namespace = _closed(
         row["namespace"],
         {"namespace_id", "generation", "manifest_hash", "source_checkpoint"},
-        "invalid_hmk_projection_receipt",
+        "invalid_dmk_projection_receipt",
     )
     if (
         namespace["namespace_id"] != _namespace_id(profile, subject)
-        or _hmk_checkpoint(
-            namespace["source_checkpoint"], "invalid_hmk_projection_receipt"
+        or _dmk_checkpoint(
+            namespace["source_checkpoint"], "invalid_dmk_projection_receipt"
         )
         != request["source_checkpoint"]
     ):
-        raise MemoryProjectionError("hmk_projection_namespace_mismatch")
-    _uint(namespace["generation"], "invalid_hmk_projection_receipt", minimum=1)
-    _hash(namespace["manifest_hash"], "invalid_hmk_projection_receipt")
+        raise MemoryProjectionError("dmk_projection_namespace_mismatch")
+    _uint(namespace["generation"], "invalid_dmk_projection_receipt", minimum=1)
+    _hash(namespace["manifest_hash"], "invalid_dmk_projection_receipt")
     body = {key: copy.deepcopy(row[key]) for key in row if key != "receipt_id"}
-    _hmk_derived_id(
+    _dmk_derived_id(
         row["receipt_id"],
-        prefix="hmk:daimon-receipt:v1:",
-        domain=HMK_RECEIPT_DOMAIN,
+        prefix="dmk:daimon-receipt:v2:",
+        domain=DMK_RECEIPT_DOMAIN,
         body=body,
-        code="hmk_projection_receipt_id_mismatch",
+        code="dmk_projection_receipt_id_mismatch",
     )
     return copy.deepcopy(dict(row))
 
@@ -1231,7 +1233,7 @@ class ProjectionJournal(_ProjectionJournalBase):
         _hash(intent_hash, "invalid_projection_intent_hash")
         _uuid(source_event_id, "invalid_projection_source_event")
         intent_raw = _canonical(intent, "invalid_projection_intent")
-        request_raw = _canonical(request, "invalid_hmk_projection_request")
+        request_raw = _canonical(request, "invalid_dmk_projection_request")
         self.initialize()
         connection = self._connect()
         try:
@@ -1267,7 +1269,7 @@ class ProjectionJournal(_ProjectionJournalBase):
                 entry.intent_hash != intent_hash
                 or entry.source_event_id != source_event_id
                 or _canonical(entry.intent, "invalid_projection_intent") != intent_raw
-                or _canonical(entry.request, "invalid_hmk_projection_request")
+                or _canonical(entry.request, "invalid_dmk_projection_request")
                 != request_raw
             ):
                 raise MemoryProjectionError("memory_projection_idempotency_conflict")
@@ -1346,35 +1348,35 @@ def _matrix_receipt(
     *,
     profile: Mapping[str, Any],
     intent: Mapping[str, Any],
-    hmk_request: Mapping[str, Any],
-    hmk_receipt: Mapping[str, Any],
+    dmk_request: Mapping[str, Any],
+    dmk_receipt: Mapping[str, Any],
 ) -> dict[str, Any]:
-    current = cast(Mapping[str, Any], hmk_receipt["current"])
-    namespace = cast(Mapping[str, Any], hmk_receipt["namespace"])
+    current = cast(Mapping[str, Any], dmk_receipt["current"])
+    namespace = cast(Mapping[str, Any], dmk_receipt["namespace"])
     source = cast(Mapping[str, Any], intent["source_event"])
     body = {
         "schema": RECEIPT_SCHEMA,
         "adapter_id": profile["adapter_id"],
-        "hmk_commit": HMK_COMMIT,
+        "dmk_commit": DMK_COMMIT,
         "source_instance": profile["source_instance"],
-        "subject_me_id": hmk_request["subject_me_id"],
+        "subject_me_id": dmk_request["subject_me_id"],
         "operation": intent["operation"],
-        "request_id": hmk_request["request_id"],
-        "idempotency_key": hmk_request["idempotency_key"],
+        "request_id": dmk_request["request_id"],
+        "idempotency_key": dmk_request["idempotency_key"],
         "intent_hash": hashlib.sha256(
             _canonical(intent, "invalid_projection_intent")
         ).hexdigest(),
         "source_event": copy.deepcopy(dict(source)),
-        "source_checkpoint": copy.deepcopy(hmk_request["source_checkpoint"]),
+        "source_checkpoint": copy.deepcopy(dmk_request["source_checkpoint"]),
         "target": copy.deepcopy(profile["target"]),
         "projector": copy.deepcopy(profile["projector"]),
-        "hmk_request_hash": hashlib.sha256(
-            _canonical(hmk_request, "invalid_hmk_projection_request")
+        "dmk_request_hash": hashlib.sha256(
+            _canonical(dmk_request, "invalid_dmk_projection_request")
         ).hexdigest(),
-        "hmk_receipt": {
-            "receipt_id": hmk_receipt["receipt_id"],
+        "dmk_receipt": {
+            "receipt_id": dmk_receipt["receipt_id"],
             "receipt_hash": hashlib.sha256(
-                _canonical(hmk_receipt, "invalid_hmk_projection_receipt")
+                _canonical(dmk_receipt, "invalid_dmk_projection_receipt")
             ).hexdigest(),
         },
         "effect": {
@@ -1403,7 +1405,7 @@ def validate_projection_receipt(value: Any) -> dict[str, Any]:
         "schema",
         "receipt_id",
         "adapter_id",
-        "hmk_commit",
+        "dmk_commit",
         "source_instance",
         "subject_me_id",
         "operation",
@@ -1414,8 +1416,8 @@ def validate_projection_receipt(value: Any) -> dict[str, Any]:
         "source_checkpoint",
         "target",
         "projector",
-        "hmk_request_hash",
-        "hmk_receipt",
+        "dmk_request_hash",
+        "dmk_receipt",
         "effect",
         "outcome",
     }
@@ -1423,7 +1425,7 @@ def validate_projection_receipt(value: Any) -> dict[str, Any]:
     if (
         row["schema"] != RECEIPT_SCHEMA
         or row["adapter_id"] != create_projection_manifest()["adapter_id"]
-        or row["hmk_commit"] != HMK_COMMIT
+        or row["dmk_commit"] != DMK_COMMIT
         or row["operation"] not in {"project", "advance", "retract"}
         or row["outcome"] != "applied"
     ):
@@ -1431,7 +1433,7 @@ def validate_projection_receipt(value: Any) -> dict[str, Any]:
     _uuid(row["request_id"], "invalid_memory_projection_receipt")
     _token(row["idempotency_key"], "invalid_memory_projection_receipt")
     _hash(row["intent_hash"], "invalid_memory_projection_receipt")
-    _hash(row["hmk_request_hash"], "invalid_memory_projection_receipt")
+    _hash(row["dmk_request_hash"], "invalid_memory_projection_receipt")
     source_instance = _scoped(
         row["source_instance"], "invalid_memory_projection_receipt"
     )
@@ -1471,7 +1473,7 @@ def validate_projection_receipt(value: Any) -> dict[str, Any]:
             ) from exception
     if (row["operation"] == "retract") != (source["content_ref"] is None):
         raise MemoryProjectionError("invalid_memory_projection_receipt")
-    _hmk_checkpoint(row["source_checkpoint"], "invalid_memory_projection_receipt")
+    _dmk_checkpoint(row["source_checkpoint"], "invalid_memory_projection_receipt")
     target = _closed(
         row["target"],
         {"instance_id", "api_version", "schema_version"},
@@ -1480,8 +1482,8 @@ def validate_projection_receipt(value: Any) -> dict[str, Any]:
     if (
         _scoped(target["instance_id"], "invalid_memory_projection_receipt")
         != target["instance_id"]
-        or target["api_version"] != HMK_API_VERSION
-        or target["schema_version"] != HMK_SCHEMA_VERSION
+        or target["api_version"] != DMK_API_VERSION
+        or target["schema_version"] != DMK_SCHEMA_VERSION
     ):
         raise MemoryProjectionError("invalid_memory_projection_receipt")
     projector = _closed(
@@ -1491,15 +1493,15 @@ def validate_projection_receipt(value: Any) -> dict[str, Any]:
     )
     if dict(projector) != {"id": PROJECTOR_ID, "version": PROJECTOR_VERSION}:
         raise MemoryProjectionError("invalid_memory_projection_receipt")
-    hmk = _closed(
-        row["hmk_receipt"],
+    dmk = _closed(
+        row["dmk_receipt"],
         {"receipt_id", "receipt_hash"},
         "invalid_memory_projection_receipt",
     )
     _derived_id(
-        hmk["receipt_id"], "hmk:daimon-receipt:v1:", "invalid_memory_projection_receipt"
+        dmk["receipt_id"], "dmk:daimon-receipt:v2:", "invalid_memory_projection_receipt"
     )
-    _hash(hmk["receipt_hash"], "invalid_memory_projection_receipt")
+    _hash(dmk["receipt_hash"], "invalid_memory_projection_receipt")
     effect = _closed(
         row["effect"],
         {
@@ -1515,17 +1517,17 @@ def validate_projection_receipt(value: Any) -> dict[str, Any]:
     )
     _derived_id(
         effect["namespace_id"],
-        "hmk:daimon-namespace:v1:",
+        "dmk:daimon-namespace:v2:",
         "invalid_memory_projection_receipt",
     )
     _derived_id(
         effect["projection_id"],
-        "hmk:daimon-projection:v1:",
+        "dmk:daimon-projection:v2:",
         "invalid_memory_projection_receipt",
     )
     _uint(effect["generation"], "invalid_memory_projection_receipt", minimum=1)
     _hash(effect["manifest_hash"], "invalid_memory_projection_receipt")
-    _hmk_head(effect["head"], "invalid_memory_projection_receipt")
+    _dmk_head(effect["head"], "invalid_memory_projection_receipt")
     _statement_ref(effect["statement"], "invalid_memory_projection_receipt")
     if not isinstance(effect["active"], bool):
         raise MemoryProjectionError("invalid_memory_projection_receipt")
@@ -1536,11 +1538,11 @@ def validate_projection_receipt(value: Any) -> dict[str, Any]:
         "projector_version": PROJECTOR_VERSION,
     }
     expected_namespace = _derived(
-        "hmk:daimon-namespace:v1:", HMK_NAMESPACE_DOMAIN, identity
+        "dmk:daimon-namespace:v2:", DMK_NAMESPACE_DOMAIN, identity
     )
     expected_projection = _derived(
-        "hmk:daimon-projection:v1:",
-        HMK_PROJECTION_DOMAIN,
+        "dmk:daimon-projection:v2:",
+        DMK_PROJECTION_DOMAIN,
         {"namespace_id": expected_namespace, "memory_id": source["memory_id"]},
     )
     expected_head = {
@@ -1583,8 +1585,8 @@ def _transport(
             "memory_projection_transport_unavailable", retryable=True
         ) from exception
     if not isinstance(result, Mapping):
-        raise MemoryProjectionError("invalid_hmk_projection_response")
-    _canonical(result, "invalid_hmk_projection_response")
+        raise MemoryProjectionError("invalid_dmk_projection_response")
+    _canonical(result, "invalid_dmk_projection_response")
     return copy.deepcopy(dict(result))
 
 
@@ -1592,7 +1594,7 @@ def _inspect_query(
     profile: Mapping[str, Any], subject: str, memory_id: str
 ) -> dict[str, Any]:
     return {
-        "schema": HMK_INSPECT_SCHEMA,
+        "schema": DMK_INSPECT_SCHEMA,
         "target": copy.deepcopy(profile["target"]),
         "source_instance": profile["source_instance"],
         "subject_me_id": subject,
@@ -1603,7 +1605,7 @@ def _inspect_query(
 
 def _verify_query(profile: Mapping[str, Any], subject: str) -> dict[str, Any]:
     return {
-        "schema": HMK_VERIFY_SCHEMA,
+        "schema": DMK_VERIFY_SCHEMA,
         "target": copy.deepcopy(profile["target"]),
         "source_instance": profile["source_instance"],
         "subject_me_id": subject,
@@ -1621,15 +1623,15 @@ def _inspect_result(
     row = _closed(
         value,
         {"schema", "target", "namespace", "projection"},
-        "invalid_hmk_inspect_result",
+        "invalid_dmk_inspect_result",
     )
     if (
-        row["schema"] != HMK_INSPECT_RESULT_SCHEMA
+        row["schema"] != DMK_INSPECT_RESULT_SCHEMA
         or row["target"] != profile["target"]
         or row["namespace"] != _namespace_identity(profile, subject)
     ):
-        raise MemoryProjectionError("hmk_inspect_binding_mismatch")
-    projection = _validate_hmk_state(
+        raise MemoryProjectionError("dmk_inspect_binding_mismatch")
+    projection = _validate_dmk_state(
         row["projection"],
         profile=profile,
         subject=subject,
@@ -1637,7 +1639,7 @@ def _inspect_result(
         include_text=True,
     )
     return {
-        "schema": HMK_INSPECT_RESULT_SCHEMA,
+        "schema": DMK_INSPECT_RESULT_SCHEMA,
         "target": copy.deepcopy(row["target"]),
         "namespace": copy.deepcopy(row["namespace"]),
         "projection": projection,
@@ -1807,7 +1809,7 @@ class MemoryProjectionAdapter:
                     raise MemoryProjectionError(cast(str, reconciliation["reason"]))
                 return validate_projection_receipt(existing.receipt)
         else:
-            request, intent = _build_hmk_request(
+            request, intent = _build_dmk_request(
                 self.profile,
                 self.ledger,
                 event,
@@ -1824,15 +1826,15 @@ class MemoryProjectionAdapter:
                 intent=intent,
                 request=request,
             )
-        hmk_result = _transport(self.transport, "apply", request)
-        hmk_receipt = _validate_hmk_receipt(
-            hmk_result, request=request, profile=self.profile
+        dmk_result = _transport(self.transport, "apply", request)
+        dmk_receipt = _validate_dmk_receipt(
+            dmk_result, request=request, profile=self.profile
         )
         receipt = _matrix_receipt(
             profile=self.profile,
             intent=intent,
-            hmk_request=request,
-            hmk_receipt=hmk_receipt,
+            dmk_request=request,
+            dmk_receipt=dmk_receipt,
         )
         reconciliation = self.reconcile(receipt)
         if reconciliation["status"] != "verified":
@@ -1867,44 +1869,44 @@ class MemoryProjectionAdapter:
             "logical_hash",
             "projections",
         }
-        row = _closed(value, fields, "invalid_hmk_verify_result")
+        row = _closed(value, fields, "invalid_dmk_verify_result")
         expected_checkpoint = projection_checkpoint(self.ledger)
         expected_states = _expected_states(
             self.profile, self.ledger, self.content_resolver
         )
         expected_by_memory = {state["memory_id"]: state for state in expected_states}
         if (
-            row["schema"] != HMK_VERIFY_RESULT_SCHEMA
+            row["schema"] != DMK_VERIFY_RESULT_SCHEMA
             or row["target"] != self.profile["target"]
             or row["namespace"] != _namespace_identity(self.profile, subject)
             or row["namespace_id"] != _namespace_id(self.profile, subject)
-            or _hmk_checkpoint(row["source_checkpoint"], "invalid_hmk_verify_result")
+            or _dmk_checkpoint(row["source_checkpoint"], "invalid_dmk_verify_result")
             != {
                 "sequence": expected_checkpoint["sequence"],
                 "hash": expected_checkpoint["hash"],
             }
         ):
-            raise MemoryProjectionError("hmk_verify_binding_mismatch")
-        generation = _uint(row["generation"], "invalid_hmk_verify_result", minimum=1)
-        manifest_hash = _hash(row["manifest_hash"], "invalid_hmk_verify_result")
-        logical_hash = _hash(row["logical_hash"], "invalid_hmk_verify_result")
+            raise MemoryProjectionError("dmk_verify_binding_mismatch")
+        generation = _uint(row["generation"], "invalid_dmk_verify_result", minimum=1)
+        manifest_hash = _hash(row["manifest_hash"], "invalid_dmk_verify_result")
+        logical_hash = _hash(row["logical_hash"], "invalid_dmk_verify_result")
         expected_manifest = _expected_manifest_hash(expected_states)
         if manifest_hash != expected_manifest or logical_hash != expected_manifest:
-            raise MemoryProjectionError("hmk_projection_manifest_mismatch")
+            raise MemoryProjectionError("dmk_projection_manifest_mismatch")
         raw_projections = row["projections"]
         if (
             not isinstance(raw_projections, list)
             or len(raw_projections) > MAX_REBUILD_ITEMS
         ):
-            raise MemoryProjectionError("invalid_hmk_verify_result")
+            raise MemoryProjectionError("invalid_dmk_verify_result")
         actual: list[dict[str, Any]] = []
         for item in raw_projections:
             if not isinstance(item, Mapping):
-                raise MemoryProjectionError("invalid_hmk_verify_result")
+                raise MemoryProjectionError("invalid_dmk_verify_result")
             memory_id = cast(str, item.get("memory_id"))
             if memory_id not in expected_by_memory:
-                raise MemoryProjectionError("hmk_projection_extra_record")
-            state = _validate_hmk_state(
+                raise MemoryProjectionError("dmk_projection_extra_record")
+            state = _validate_dmk_state(
                 item,
                 profile=self.profile,
                 subject=subject,
@@ -1923,9 +1925,9 @@ class MemoryProjectionAdapter:
                 "active",
             ):
                 if state[field] != expected[field]:
-                    raise MemoryProjectionError("hmk_projection_state_mismatch")
+                    raise MemoryProjectionError("dmk_projection_state_mismatch")
             if state["source_checkpoint"]["sequence"] > expected_checkpoint["sequence"]:
-                raise MemoryProjectionError("hmk_projection_checkpoint_ahead")
+                raise MemoryProjectionError("dmk_projection_checkpoint_ahead")
             actual.append(state)
         actual_ids = [state["memory_id"] for state in actual]
         required_ids = {
@@ -1933,14 +1935,14 @@ class MemoryProjectionAdapter:
             for memory_id, state in expected_by_memory.items()
             if state["active"] is True
         }
-        # HMK rebuilds active heads only. An inactive row can disappear after
+        # DMK rebuilds active heads only. An inactive row can disappear after
         # rebuild; if still present, its exact signed retraction was checked above.
         if actual_ids != sorted(set(actual_ids)) or not required_ids.issubset(
             actual_ids
         ):
-            raise MemoryProjectionError("hmk_projection_set_mismatch")
+            raise MemoryProjectionError("dmk_projection_set_mismatch")
         return {
-            "schema": HMK_VERIFY_RESULT_SCHEMA,
+            "schema": DMK_VERIFY_RESULT_SCHEMA,
             "target": copy.deepcopy(row["target"]),
             "namespace": copy.deepcopy(row["namespace"]),
             "namespace_id": row["namespace_id"],
@@ -2007,7 +2009,7 @@ class MemoryProjectionAdapter:
                 "schema": RECONCILIATION_SCHEMA,
                 "receipt_id": normalized["receipt_id"],
                 "status": "effect-truth-discrepancy",
-                "reason": "hmk-observed-effect-mismatch",
+                "reason": "dmk-observed-effect-mismatch",
             }
         return {
             "schema": RECONCILIATION_SCHEMA,
@@ -2055,7 +2057,7 @@ class MemoryProjectionAdapter:
         checkpoint = projection_checkpoint(self.ledger)
         entries = _rebuild_entries(self.profile, self.ledger, self.content_resolver)
         request = {
-            "schema": HMK_REBUILD_REQUEST_SCHEMA,
+            "schema": DMK_REBUILD_REQUEST_SCHEMA,
             "request_id": request_id,
             "idempotency_key": idempotency_key,
             "target": copy.deepcopy(self.profile["target"]),
@@ -2068,18 +2070,18 @@ class MemoryProjectionAdapter:
             },
             "entries": entries,
         }
-        hmk_plan = _validate_hmk_rebuild_plan(
+        dmk_plan = _validate_dmk_rebuild_plan(
             _transport(self.transport, "rebuild-plan", request),
             request=request,
             profile=self.profile,
         )
-        hmk_plan_hash = hashlib.sha256(
-            _canonical(hmk_plan, "invalid_hmk_rebuild_plan")
+        dmk_plan_hash = hashlib.sha256(
+            _canonical(dmk_plan, "invalid_dmk_rebuild_plan")
         ).hexdigest()
         body = {
             "schema": REBUILD_PLAN_SCHEMA,
             "adapter_id": self.profile["adapter_id"],
-            "hmk_commit": HMK_COMMIT,
+            "dmk_commit": DMK_COMMIT,
             "matrix_checkpoint": {
                 "sequence": checkpoint["sequence"],
                 "hash": checkpoint["hash"],
@@ -2087,8 +2089,8 @@ class MemoryProjectionAdapter:
             "matrix_manifest_hash": _expected_manifest_hash(
                 _expected_states(self.profile, self.ledger, self.content_resolver)
             ),
-            "hmk_plan_hash": hmk_plan_hash,
-            "hmk_plan": hmk_plan,
+            "dmk_plan_hash": dmk_plan_hash,
+            "dmk_plan": dmk_plan,
         }
         return validate_rebuild_plan(
             {
@@ -2118,8 +2120,8 @@ class MemoryProjectionAdapter:
         )
         if manifest != plan["matrix_manifest_hash"]:
             raise MemoryProjectionError("rebuild_matrix_manifest_drift")
-        hmk_plan = _closed(
-            plan["hmk_plan"],
+        dmk_plan = _closed(
+            plan["dmk_plan"],
             {
                 "schema",
                 "plan_id",
@@ -2133,14 +2135,14 @@ class MemoryProjectionAdapter:
                 "manifest_hash",
                 "prior",
             },
-            "invalid_hmk_rebuild_plan",
+            "invalid_dmk_rebuild_plan",
         )
-        _uuid(hmk_plan["request_id"], "invalid_hmk_rebuild_plan")
-        _token(hmk_plan["idempotency_key"], "invalid_hmk_rebuild_plan")
+        _uuid(dmk_plan["request_id"], "invalid_dmk_rebuild_plan")
+        _token(dmk_plan["idempotency_key"], "invalid_dmk_rebuild_plan")
         expected_request = {
-            "schema": HMK_REBUILD_REQUEST_SCHEMA,
-            "request_id": hmk_plan["request_id"],
-            "idempotency_key": hmk_plan["idempotency_key"],
+            "schema": DMK_REBUILD_REQUEST_SCHEMA,
+            "request_id": dmk_plan["request_id"],
+            "idempotency_key": dmk_plan["idempotency_key"],
             "target": copy.deepcopy(self.profile["target"]),
             "source_instance": self.profile["source_instance"],
             "subject_me_id": self.ledger.authority.manifest.being_ref,
@@ -2150,15 +2152,15 @@ class MemoryProjectionAdapter:
                 self.profile, self.ledger, self.content_resolver
             ),
         }
-        _validate_hmk_rebuild_plan(
-            hmk_plan,
+        _validate_dmk_rebuild_plan(
+            dmk_plan,
             request=expected_request,
             profile=self.profile,
         )
-        apply = {"schema": HMK_REBUILD_APPLY_SCHEMA, "plan": plan["hmk_plan"]}
-        hmk_receipt = _validate_hmk_rebuild_receipt(
+        apply = {"schema": DMK_REBUILD_APPLY_SCHEMA, "plan": plan["dmk_plan"]}
+        dmk_receipt = _validate_dmk_rebuild_receipt(
             _transport(self.transport, "rebuild-apply", apply),
-            hmk_plan=cast(Mapping[str, Any], plan["hmk_plan"]),
+            dmk_plan=cast(Mapping[str, Any], plan["dmk_plan"]),
             profile=self.profile,
         )
         verified = self.verify()
@@ -2168,15 +2170,15 @@ class MemoryProjectionAdapter:
             "schema": REBUILD_RECEIPT_SCHEMA,
             "plan_id": plan["plan_id"],
             "adapter_id": self.profile["adapter_id"],
-            "hmk_commit": HMK_COMMIT,
+            "dmk_commit": DMK_COMMIT,
             "matrix_checkpoint": copy.deepcopy(plan["matrix_checkpoint"]),
             "matrix_manifest_hash": plan["matrix_manifest_hash"],
-            "hmk_receipt_id": hmk_receipt["receipt_id"],
-            "hmk_receipt_hash": hashlib.sha256(
-                _canonical(hmk_receipt, "invalid_hmk_rebuild_receipt")
+            "dmk_receipt_id": dmk_receipt["receipt_id"],
+            "dmk_receipt_hash": hashlib.sha256(
+                _canonical(dmk_receipt, "invalid_dmk_rebuild_receipt")
             ).hexdigest(),
-            "namespace_id": hmk_receipt["namespace_id"],
-            "generation": hmk_receipt["generation"],
+            "namespace_id": dmk_receipt["namespace_id"],
+            "generation": dmk_receipt["generation"],
             "outcome": "rebuilt",
         }
         return validate_rebuild_receipt(
@@ -2191,7 +2193,7 @@ class MemoryProjectionAdapter:
         )
 
 
-def _validate_hmk_rebuild_plan(
+def _validate_dmk_rebuild_plan(
     value: Any, *, request: Mapping[str, Any], profile: Mapping[str, Any]
 ) -> dict[str, Any]:
     fields = {
@@ -2207,10 +2209,10 @@ def _validate_hmk_rebuild_plan(
         "manifest_hash",
         "prior",
     }
-    row = _closed(value, fields, "invalid_hmk_rebuild_plan")
+    row = _closed(value, fields, "invalid_dmk_rebuild_plan")
     subject = cast(str, request["subject_me_id"])
     if (
-        row["schema"] != HMK_REBUILD_PLAN_SCHEMA
+        row["schema"] != DMK_REBUILD_PLAN_SCHEMA
         or row["request_id"] != request["request_id"]
         or row["idempotency_key"] != request["idempotency_key"]
         or row["target"] != profile["target"]
@@ -2219,7 +2221,7 @@ def _validate_hmk_rebuild_plan(
         or row["source_checkpoint"] != request["source_checkpoint"]
         or row["entries"] != request["entries"]
     ):
-        raise MemoryProjectionError("hmk_rebuild_plan_binding_mismatch")
+        raise MemoryProjectionError("dmk_rebuild_plan_binding_mismatch")
     manifest = []
     for entry in cast(list[Mapping[str, Any]], request["entries"]):
         statement = cast(Mapping[str, Any], entry["statement"])
@@ -2245,27 +2247,27 @@ def _validate_hmk_rebuild_plan(
             }
         )
     expected_manifest = hashlib.sha256(
-        _canonical(manifest, "invalid_hmk_rebuild_plan")
+        _canonical(manifest, "invalid_dmk_rebuild_plan")
     ).hexdigest()
     if row["manifest_hash"] != expected_manifest:
-        raise MemoryProjectionError("hmk_rebuild_manifest_mismatch")
+        raise MemoryProjectionError("dmk_rebuild_manifest_mismatch")
     prior = row["prior"]
     if prior is not None:
         previous = _closed(
             prior,
             {"generation", "manifest_hash", "source_checkpoint"},
-            "invalid_hmk_rebuild_plan",
+            "invalid_dmk_rebuild_plan",
         )
-        _uint(previous["generation"], "invalid_hmk_rebuild_plan")
-        _hash(previous["manifest_hash"], "invalid_hmk_rebuild_plan")
-        _hmk_checkpoint(previous["source_checkpoint"], "invalid_hmk_rebuild_plan")
+        _uint(previous["generation"], "invalid_dmk_rebuild_plan")
+        _hash(previous["manifest_hash"], "invalid_dmk_rebuild_plan")
+        _dmk_checkpoint(previous["source_checkpoint"], "invalid_dmk_rebuild_plan")
     body = {key: copy.deepcopy(row[key]) for key in row if key != "plan_id"}
-    _hmk_derived_id(
+    _dmk_derived_id(
         row["plan_id"],
-        prefix="hmk:daimon-rebuild-plan:v1:",
-        domain=HMK_REBUILD_PLAN_DOMAIN,
+        prefix="dmk:daimon-rebuild-plan:v2:",
+        domain=DMK_REBUILD_PLAN_DOMAIN,
         body=body,
-        code="hmk_rebuild_plan_id_mismatch",
+        code="dmk_rebuild_plan_id_mismatch",
     )
     return copy.deepcopy(dict(row))
 
@@ -2277,31 +2279,31 @@ def validate_rebuild_plan(value: Any) -> dict[str, Any]:
             "schema",
             "plan_id",
             "adapter_id",
-            "hmk_commit",
+            "dmk_commit",
             "matrix_checkpoint",
             "matrix_manifest_hash",
-            "hmk_plan_hash",
-            "hmk_plan",
+            "dmk_plan_hash",
+            "dmk_plan",
         },
         "invalid_memory_projection_rebuild_plan",
     )
     if (
         row["schema"] != REBUILD_PLAN_SCHEMA
         or row["adapter_id"] != create_projection_manifest()["adapter_id"]
-        or row["hmk_commit"] != HMK_COMMIT
+        or row["dmk_commit"] != DMK_COMMIT
     ):
         raise MemoryProjectionError("invalid_memory_projection_rebuild_plan")
-    _hmk_checkpoint(row["matrix_checkpoint"], "invalid_memory_projection_rebuild_plan")
+    _dmk_checkpoint(row["matrix_checkpoint"], "invalid_memory_projection_rebuild_plan")
     _hash(row["matrix_manifest_hash"], "invalid_memory_projection_rebuild_plan")
-    hmk_hash = _hash(row["hmk_plan_hash"], "invalid_memory_projection_rebuild_plan")
+    dmk_hash = _hash(row["dmk_plan_hash"], "invalid_memory_projection_rebuild_plan")
     if (
-        not isinstance(row["hmk_plan"], Mapping)
+        not isinstance(row["dmk_plan"], Mapping)
         or hashlib.sha256(
-            _canonical(row["hmk_plan"], "invalid_memory_projection_rebuild_plan")
+            _canonical(row["dmk_plan"], "invalid_memory_projection_rebuild_plan")
         ).hexdigest()
-        != hmk_hash
+        != dmk_hash
     ):
-        raise MemoryProjectionError("memory_projection_hmk_plan_hash_mismatch")
+        raise MemoryProjectionError("memory_projection_dmk_plan_hash_mismatch")
     body = {key: copy.deepcopy(row[key]) for key in row if key != "plan_id"}
     expected = _derived(
         "dm:memory-projection-rebuild-plan:v1:", REBUILD_PLAN_DOMAIN, body
@@ -2311,8 +2313,8 @@ def validate_rebuild_plan(value: Any) -> dict[str, Any]:
     return copy.deepcopy(dict(row))
 
 
-def _validate_hmk_rebuild_receipt(
-    value: Any, *, hmk_plan: Mapping[str, Any], profile: Mapping[str, Any]
+def _validate_dmk_rebuild_receipt(
+    value: Any, *, dmk_plan: Mapping[str, Any], profile: Mapping[str, Any]
 ) -> dict[str, Any]:
     row = _closed(
         value,
@@ -2329,39 +2331,39 @@ def _validate_hmk_rebuild_receipt(
             "projection_ids",
             "outcome",
         },
-        "invalid_hmk_rebuild_receipt",
+        "invalid_dmk_rebuild_receipt",
     )
     expected_plan_hash = hashlib.sha256(
-        _canonical(hmk_plan, "invalid_hmk_rebuild_plan")
+        _canonical(dmk_plan, "invalid_dmk_rebuild_plan")
     ).hexdigest()
     projection_ids = sorted(
         _projection_id(
             profile,
-            cast(str, cast(Mapping[str, Any], hmk_plan["namespace"])["subject_me_id"]),
+            cast(str, cast(Mapping[str, Any], dmk_plan["namespace"])["subject_me_id"]),
             cast(str, entry["memory_id"]),
         )
-        for entry in cast(list[Mapping[str, Any]], hmk_plan["entries"])
+        for entry in cast(list[Mapping[str, Any]], dmk_plan["entries"])
     )
     if (
-        row["schema"] != HMK_REBUILD_RECEIPT_SCHEMA
-        or row["plan_id"] != hmk_plan["plan_id"]
+        row["schema"] != DMK_REBUILD_RECEIPT_SCHEMA
+        or row["plan_id"] != dmk_plan["plan_id"]
         or row["plan_hash"] != expected_plan_hash
         or row["target"] != profile["target"]
-        or row["namespace_id"] != hmk_plan["namespace_id"]
-        or row["source_checkpoint"] != hmk_plan["source_checkpoint"]
-        or row["manifest_hash"] != hmk_plan["manifest_hash"]
+        or row["namespace_id"] != dmk_plan["namespace_id"]
+        or row["source_checkpoint"] != dmk_plan["source_checkpoint"]
+        or row["manifest_hash"] != dmk_plan["manifest_hash"]
         or row["projection_ids"] != projection_ids
         or row["outcome"] != "rebuilt"
     ):
-        raise MemoryProjectionError("hmk_rebuild_receipt_binding_mismatch")
-    _uint(row["generation"], "invalid_hmk_rebuild_receipt", minimum=1)
+        raise MemoryProjectionError("dmk_rebuild_receipt_binding_mismatch")
+    _uint(row["generation"], "invalid_dmk_rebuild_receipt", minimum=1)
     body = {key: copy.deepcopy(row[key]) for key in row if key != "receipt_id"}
-    _hmk_derived_id(
+    _dmk_derived_id(
         row["receipt_id"],
-        prefix="hmk:daimon-rebuild-receipt:v1:",
-        domain=HMK_REBUILD_RECEIPT_DOMAIN,
+        prefix="dmk:daimon-rebuild-receipt:v2:",
+        domain=DMK_REBUILD_RECEIPT_DOMAIN,
         body=body,
-        code="hmk_rebuild_receipt_id_mismatch",
+        code="dmk_rebuild_receipt_id_mismatch",
     )
     return copy.deepcopy(dict(row))
 
@@ -2374,11 +2376,11 @@ def validate_rebuild_receipt(value: Any) -> dict[str, Any]:
             "receipt_id",
             "plan_id",
             "adapter_id",
-            "hmk_commit",
+            "dmk_commit",
             "matrix_checkpoint",
             "matrix_manifest_hash",
-            "hmk_receipt_id",
-            "hmk_receipt_hash",
+            "dmk_receipt_id",
+            "dmk_receipt_hash",
             "namespace_id",
             "generation",
             "outcome",
@@ -2388,7 +2390,7 @@ def validate_rebuild_receipt(value: Any) -> dict[str, Any]:
     if (
         row["schema"] != REBUILD_RECEIPT_SCHEMA
         or row["adapter_id"] != create_projection_manifest()["adapter_id"]
-        or row["hmk_commit"] != HMK_COMMIT
+        or row["dmk_commit"] != DMK_COMMIT
         or row["outcome"] != "rebuilt"
     ):
         raise MemoryProjectionError("invalid_memory_projection_rebuild_receipt")
@@ -2397,19 +2399,19 @@ def validate_rebuild_receipt(value: Any) -> dict[str, Any]:
         "dm:memory-projection-rebuild-plan:v1:",
         "invalid_memory_projection_rebuild_receipt",
     )
-    _hmk_checkpoint(
+    _dmk_checkpoint(
         row["matrix_checkpoint"], "invalid_memory_projection_rebuild_receipt"
     )
     _hash(row["matrix_manifest_hash"], "invalid_memory_projection_rebuild_receipt")
     _derived_id(
-        row["hmk_receipt_id"],
-        "hmk:daimon-rebuild-receipt:v1:",
+        row["dmk_receipt_id"],
+        "dmk:daimon-rebuild-receipt:v2:",
         "invalid_memory_projection_rebuild_receipt",
     )
-    _hash(row["hmk_receipt_hash"], "invalid_memory_projection_rebuild_receipt")
+    _hash(row["dmk_receipt_hash"], "invalid_memory_projection_rebuild_receipt")
     _derived_id(
         row["namespace_id"],
-        "hmk:daimon-namespace:v1:",
+        "dmk:daimon-namespace:v2:",
         "invalid_memory_projection_rebuild_receipt",
     )
     _uint(row["generation"], "invalid_memory_projection_rebuild_receipt", minimum=1)
@@ -2427,7 +2429,7 @@ def validate_rebuild_receipt(value: Any) -> dict[str, Any]:
 __all__ = [
     "CAPABILITIES",
     "CONTRACT_VERSION",
-    "HMK_COMMIT",
+    "DMK_COMMIT",
     "MemoryProjectionAdapter",
     "MemoryProjectionError",
     "ProjectionJournal",

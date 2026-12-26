@@ -46,7 +46,7 @@ class RebuildTransport(NativeTransport):
             try:
                 code = json.loads(result.stderr)["code"]
             except (ValueError, KeyError, TypeError):
-                code = "native_hmk_rebuild_failed"
+                code = "native_dmk_rebuild_failed"
             raise MemoryProjectionError(code)
         return cast(dict[str, Any], json.loads(result.stdout))
 
@@ -166,7 +166,7 @@ def prepare_rebuilds(
 def apply_rebuilds(
     prepared: list[tuple[dict[str, Any], MemoryProjectionAdapter, dict[str, Any]]],
 ) -> list[dict[str, Any]]:
-    """Repeat exact saved plans after uncertainty; SDK/HMK bind drift and receipts.
+    """Repeat exact saved plans after uncertainty; SDK/DMK bind drift and receipts.
 
     Plans contain private statement bytes and must be retained owner-only by caller.
     No automatic replan, namespace substitution or rollback of unrelated memories.

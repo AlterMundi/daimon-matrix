@@ -20,7 +20,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, cast
 
-from .memory_projection import HMK_COMMIT
+from .memory_projection import DMK_COMMIT
 from .owner_sync.durable_rebuild_packet import load_saved_rebuilds, save_rebuild_packet
 from .owner_sync.locked_projection_operation import (
     bound_projection_runtime,
@@ -75,7 +75,7 @@ def check_native_checkout(root: Path) -> Path:
         check=True,
         timeout=30,
     ).stdout.strip()
-    if head != HMK_COMMIT or status:
+    if head != DMK_COMMIT or status:
         raise ValueError("native_checkout_pin_or_content_drift")
     return root / "scripts/daimon_projection.py"
 
@@ -312,7 +312,7 @@ def _native_worker(
     check_native_checkout(native_root)
     script = native_root / "scripts/memoryctl.py"
     sys.path.insert(0, str(script.parent))
-    specification = importlib.util.spec_from_file_location("owner_native_hmk", script)
+    specification = importlib.util.spec_from_file_location("owner_native_dmk", script)
     if specification is None or specification.loader is None:
         raise ValueError("native_api_loader_unavailable")
     api = importlib.util.module_from_spec(specification)

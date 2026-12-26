@@ -57,10 +57,10 @@ class NativeTransport:
             "LANG": "C.UTF-8",
             "PYTHONNOUSERSITE": "1",
             "PYTHONDONTWRITEBYTECODE": "1",
-            "HMK_AGENT_MEMORY_BASE": str(pool),
+            "DMK_AGENT_MEMORY_BASE": str(pool),
             "HERMES_AGENT_MEMORY_BASE": str(pool),
-            "HMK_DB_PATH": str(Path(pool) / "library.db"),
-            "HMK_INSTANCE_ID": instance,
+            "DMK_DB_PATH": str(Path(pool) / "library.db"),
+            "DMK_INSTANCE_ID": instance,
         }
 
     def __call__(
@@ -81,7 +81,7 @@ class NativeTransport:
                 diagnostic = json.loads(result.stderr)
                 code = diagnostic["code"]
             except (ValueError, KeyError, TypeError):
-                code = "native_hmk_projection_failed"
+                code = "native_dmk_projection_failed"
             raise MemoryProjectionError(code)
         return cast(dict[str, Any], json.loads(result.stdout))
 
