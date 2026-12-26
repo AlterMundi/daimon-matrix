@@ -160,7 +160,7 @@ class ArtifactBoundaryTests(unittest.TestCase):
             for package in ("daimon_matrix", "daimon_core")
             for path in (ROOT / "src" / package).rglob("*.py")
         }
-        self.assertEqual(len(modules), 106)
+        self.assertEqual(len(modules), 107)
         self.assertIn("src/daimon_matrix/operator_runtime_upgrade.py", modules)
         self.assertTrue(
             {
@@ -382,6 +382,7 @@ class ArtifactBoundaryTests(unittest.TestCase):
                 "src/daimon_matrix/operator_rebirth.py",
                 "src/daimon_matrix/memory_policy.py",
                 "src/daimon_matrix/memory_projection.py",
+                "src/daimon_matrix/memory_release.py",
                 "src/daimon_matrix/multihost.py",
                 "src/daimon_matrix/native_egress.py",
                 "src/daimon_matrix/neutral_binding.py",
@@ -499,6 +500,7 @@ class ArtifactBoundaryTests(unittest.TestCase):
                 "daimon_matrix/operator_rebirth.py",
                 "daimon_matrix/memory_policy.py",
                 "daimon_matrix/memory_projection.py",
+                "daimon_matrix/memory_release.py",
                 "daimon_matrix/multihost.py",
                 "daimon_matrix/native_egress.py",
                 "daimon_matrix/neutral_binding.py",
