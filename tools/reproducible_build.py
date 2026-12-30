@@ -49,6 +49,7 @@ BUILD_INPUTS: Final = (
     Path("src/daimon_matrix/neutral_skill_assets/daimon-chat/SKILL.md"),
     Path("src/daimon_matrix/neutral_skill_assets/daimon-chat/agents/openai.yaml"),
     Path("src/daimon_matrix/neutral_skill_assets/daimon-chat/agents/hermes.yaml"),
+    Path("src/daimon_matrix/authority_delivery.py"),
     Path("src/daimon_matrix/authority_epochs.py"),
     Path("src/daimon_matrix/birth.py"),
     Path("src/daimon_matrix/canonical.py"),

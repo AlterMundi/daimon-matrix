@@ -22,6 +22,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Final, Literal, cast
 
+from .authority_delivery import CHAIN_CONTENT_TYPE
 from .canonical import canonical_bytes
 from .local_api import MAX_FRAME_BYTES, LocalApiError, decode_document, encode_frame
 from .messaging_config import (
@@ -37,7 +38,12 @@ from .native_egress import (
     closed_visibility,
     load_owner_visibility_file,
 )
-from .peer_transport import MAX_ENVELOPE_BYTES, PeerTransportBusy, PeerTransportError
+from .peer_transport import (
+    MAX_ENVELOPE_BYTES,
+    PeerAuthoritySuperseded,
+    PeerTransportBusy,
+    PeerTransportError,
+)
 from .routes import (
     MAX_TRANSPORT_BYTES,
     RouteError,
@@ -434,6 +440,14 @@ def create_peer_http_server(runtime: HostedRuntime) -> http.server.ThreadingHTTP
             self.send_header("Connection", "close")
             self.end_headers()
 
+        def _reject_with_chain(self, chain: bytes) -> None:
+            self.send_response_only(400)
+            self.send_header("Content-Type", CHAIN_CONTENT_TYPE)
+            self.send_header("Content-Length", str(len(chain)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(chain)
+
         def do_POST(self) -> None:
             if (
                 self.path != "/dm-peer/v1"
@@ -460,6 +474,9 @@ def create_peer_http_server(runtime: HostedRuntime) -> http.server.ThreadingHTTP
                 response = dispatcher.dispatch(raw)
             except PeerTransportBusy:
                 self._reject(503)
+                return
+            except PeerAuthoritySuperseded as superseded:
+                self._reject_with_chain(superseded.chain)
                 return
             except PeerTransportError:
                 self._reject(400)

@@ -9,6 +9,7 @@ Staging never changes the source. Failed stages are retained, not auto-repaired.
 
 from __future__ import annotations
 
+import copy
 import fcntl
 import hashlib
 import json
@@ -25,6 +26,15 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from . import operator_capabilities as profiles
+from .authority_delivery import (
+    PENDING_FILENAME,
+    AuthorityChainError,
+    discard_pending,
+    pending_status,
+    read_bundle,
+    read_pending,
+    verify_chain,
+)
 from .canonical import canonical_bytes
 from .identity import signing_descriptor
 from .keystore import EncryptedKeystore
@@ -47,6 +57,7 @@ CONTROLLER_LIFETIME = "owner-profile-horizon/v1"
 # existing custody; the window only selects which active rows are reissued.
 PROFILE_RENEWAL_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 AUTOMATIC_RENEWAL_PREFIX = ".profile-renewal-"
+AUTHORITY_UPDATE_PREFIX = ".authority-update-"
 AUTOMATIC_RENEWAL_REQUEST_MS = 15 * 60 * 1000
 AUTOMATIC_RENEWAL_MARGIN_MS = 60 * 1000
 
@@ -990,6 +1001,31 @@ def _capability_successor(
         raise UpgradeError("upgrade_history_or_unrelated_files_changed")
 
 
+def _authority_successor(before: _Snapshot, after: _Snapshot, chain: bytes) -> None:
+    """Permit exactly what the verified chain says, and one custody advance."""
+    old = json.loads(_metadata(before["runtime.json"]))
+    new = json.loads(_metadata(after["runtime.json"]))
+    received = verify_chain(chain, old)
+    if received.state != "update" or received.candidate is None:
+        raise UpgradeError("authority_update_not_applicable")
+    expected = copy.deepcopy(dict(received.candidate))
+    expected["keystore"]["counter"] += 1
+    if new != expected:
+        raise UpgradeError("upgrade_identity_or_history_changed")
+    allowed = {"runtime.json", "custody.json", ".custody.json.highwater"}
+    if (
+        before.get(PENDING_FILENAME) != chain
+        or (set(before) - {PENDING_FILENAME}) | _created_keystore_lock(before, after)
+        != set(after)
+        or any(
+            before[name] != after[name]
+            for name in before
+            if name not in allowed | {PENDING_FILENAME}
+        )
+    ):
+        raise UpgradeError("upgrade_history_or_unrelated_files_changed")
+
+
 def stage_capabilities(
     *,
     source: Path,
@@ -1409,9 +1445,15 @@ def publish(
                 renew_receiving_controller=capability_upgrade
                 and receipt.get("renew_receiving_controller", False),
                 renew_expired_profiles=capability_upgrade
-                and "profile_renewal" in receipt,
+                and ("profile_renewal" in receipt or "authority_update" in receipt),
             )
-            if capability_upgrade:
+            if "authority_update" in receipt:
+                _authority_successor(
+                    _snapshot(source),
+                    _snapshot(successor),
+                    _metadata(artifacts["checkpoint/" + PENDING_FILENAME]),
+                )
+            elif capability_upgrade:
                 _capability_successor(
                     _snapshot(source),
                     _snapshot(successor),
@@ -1432,6 +1474,7 @@ def publish(
                 _forward_authorization(
                     json.loads((successor / "runtime.json").read_bytes()),
                     receipt["expires_at_ms"],
+                    renew_expired_profiles="authority_update" in receipt,
                 )
             if (inventory_digest(source), inventory_digest(successor)) != (old, new):
                 raise UpgradeError("upgrade_source_or_candidate_conflict")
@@ -1444,7 +1487,7 @@ def publish(
                 renew_receiving_controller=capability_upgrade
                 and receipt.get("renew_receiving_controller", False),
                 renew_expired_profiles=capability_upgrade
-                and "profile_renewal" in receipt,
+                and ("profile_renewal" in receipt or "authority_update" in receipt),
             )
             _exchange(source, successor)
         elif pair != (new, old):
@@ -1546,7 +1589,9 @@ def _compact_automatic_renewal(source: Path, transaction: Path) -> None:
     _sync(transaction)
 
 
-def _prune_automatic_renewals(source: Path, keep: Path) -> None:
+def _prune_automatic_renewals(
+    source: Path, keep: Path, prefix: str = AUTOMATIC_RENEWAL_PREFIX
+) -> None:
     """Keep only the newest published automatic transaction as rollback evidence.
 
     Ready but unpublished (ambiguous) transactions are retained for owner
@@ -1554,7 +1599,7 @@ def _prune_automatic_renewals(source: Path, keep: Path) -> None:
     """
     import shutil
 
-    prefix = "." + source.name + AUTOMATIC_RENEWAL_PREFIX
+    prefix = "." + source.name + prefix
     for item in source.parent.iterdir():
         if (
             item == keep
@@ -1568,7 +1613,9 @@ def _prune_automatic_renewals(source: Path, keep: Path) -> None:
     _sync(source.parent)
 
 
-def _discard_unstaged_automatic_renewals(source: Path) -> None:
+def _discard_unstaged_automatic_renewals(
+    source: Path, prefix: str = AUTOMATIC_RENEWAL_PREFIX
+) -> None:
     """Remove automatic renewal staging that never became ready.
 
     A transaction without ready.json was never handed to publish, so the live
@@ -1580,7 +1627,7 @@ def _discard_unstaged_automatic_renewals(source: Path) -> None:
     """
     import shutil
 
-    prefix = "." + source.name + AUTOMATIC_RENEWAL_PREFIX
+    prefix = "." + source.name + prefix
     removed = False
     for item in source.parent.iterdir():
         ready = item / "ready.json"
@@ -1675,6 +1722,165 @@ def renew_due_profiles(
         "renewed": len(ready["changes"]),
         "counter_after": published["counter_after"],
         "renewed_not_after_ms": ready["profile_renewal"]["not_after_ms"],
+    }
+
+
+def authority_update_status(source: Path) -> dict[str, Any]:
+    """Read-only: the retained chain's meaning, or an update left unreceipted."""
+    source = Path(source)
+    status = pending_status(source)
+    prefix = "." + source.name + AUTHORITY_UPDATE_PREFIX
+    if status["state"] == "none" and any(
+        (item / "ready.json").is_file() and not (item / "published.json").exists()
+        for item in source.parent.iterdir()
+        if item.name.startswith(prefix) and not item.is_symlink()
+    ):
+        return {**status, "state": "unacknowledged"}
+    return status
+
+
+def _acknowledge_authority_updates(source: Path, password: bytes) -> bool:
+    """Finish the receipt of an update whose exchange already happened.
+
+    A stop between the atomic exchange and the publication receipt leaves the
+    live tree updated without its evidence. ``publish`` recognizes that exact
+    state and only writes the receipt; it never applies anything again.
+    """
+    prefix = "." + source.name + AUTHORITY_UPDATE_PREFIX
+    acknowledged = False
+    for item in sorted(source.parent.iterdir()):
+        ready = item / "ready.json"
+        if (
+            not item.name.startswith(prefix)
+            or item.is_symlink()
+            or not ready.is_file()
+            or (item / "published.json").exists()
+        ):
+            continue
+        raw = ready.read_bytes()
+        if json.loads(raw).get("successor_sha256") != inventory_digest(source):
+            continue
+        publish(
+            source=source,
+            transaction=item,
+            expected_receipt_sha256=hashlib.sha256(raw).hexdigest(),
+            password=password,
+            externally_quiesced=True,
+            capability_upgrade=True,
+        )
+        _compact_automatic_renewal(source, item)
+        _prune_automatic_renewals(source, item, AUTHORITY_UPDATE_PREFIX)
+        acknowledged = True
+    return acknowledged
+
+
+def apply_authority_update(
+    *, source: Path, password: bytes, externally_quiesced: bool
+) -> dict[str, Any]:
+    """Apply the verified authority chain that a sibling delivered to this body.
+
+    The caller is the body's own supervisor while it holds the runtime stopped.
+    The chain is verified again against the current signed bundle. The body
+    keeps its keys, identity, journals and local grants; its authority, history
+    and peer list follow what the holders signed, and custody binds to the new
+    control head, all in one atomic tree exchange. A chain that retires this body
+    is never applied: it is reported, and the retained chain stays as evidence.
+    A chain that cannot be applied is discarded; the next exchange brings it again.
+    """
+    schema = "dm.operator.authority-update/v1"
+    if not externally_quiesced or not 1 <= len(password) <= 4096:
+        raise UpgradeError("upgrade_quiescence_and_password_required")
+    source = Path(source)
+    _path(source)
+    acknowledged = _acknowledge_authority_updates(source, password)
+    chain = read_pending(source)
+    if chain is None:
+        return {"schema": schema, "state": "applied" if acknowledged else "none"}
+    with _locks(source):
+        _discard_unstaged_automatic_renewals(source, AUTHORITY_UPDATE_PREFIX)
+    try:
+        received = verify_chain(chain, read_bundle(source))
+    except AuthorityChainError as exception:
+        discard_pending(source)
+        return {"schema": schema, "state": "rejected", "code": exception.code}
+    if received.state == "retired":
+        return {"schema": schema, "state": "retired"}
+    if received.state == "current" or received.candidate is None:
+        discard_pending(source)
+        return {"schema": schema, "state": "none"}
+    now = time.time_ns() // 1_000_000
+    transaction = source.parent / (
+        "." + source.name + AUTHORITY_UPDATE_PREFIX + f"{now}-{os.urandom(4).hex()}"
+    )
+    code = Path(__file__).resolve().parent.parent
+    try:
+        with _locks(source):
+            snapshot = _snapshot(source)
+            bundle = json.loads(_metadata(snapshot["runtime.json"]))
+            _validate(source, code, password)
+            transaction.mkdir(mode=0o700)
+            _sync(transaction.parent)
+            candidate = _copy_capability_trees(snapshot, transaction)
+            successor = copy.deepcopy(dict(received.candidate))
+            updated = EncryptedKeystore(candidate / "custody.json").rotate(
+                lambda: bytearray(password),
+                lambda: bytearray(password),
+                expected_counter=bundle["keystore"]["counter"],
+                control_head=successor["control_head"],
+            )
+            successor["keystore"]["counter"] = updated.counter
+            (candidate / "runtime.json").unlink()
+            _write(candidate / "runtime.json", canonical_bytes(successor))
+            (candidate / PENDING_FILENAME).unlink()
+            _sync(candidate)
+            _validate(candidate, code, password)
+            after = _snapshot(candidate)
+            _authority_successor(snapshot, after, chain)
+            receipt = {
+                "schema": "dm.operator.capability-upgrade/v1",
+                "source": str(source),
+                "transaction": str(transaction),
+                "source_sha256": _inventory(snapshot),
+                "successor_sha256": _inventory(after),
+                "counter_before": bundle["keystore"]["counter"],
+                "counter_after": updated.counter,
+                "expires_at_ms": now + AUTOMATIC_RENEWAL_REQUEST_MS,
+                "authority_update": {
+                    "chain_sha256": hashlib.sha256(chain).hexdigest(),
+                    "epochs": len(successor["authority_history"])
+                    - len(bundle["authority_history"]),
+                    "control_head": successor["control_head"],
+                },
+            }
+            _write(transaction / "ready.json", canonical_bytes(receipt))
+        published = publish(
+            source=source,
+            transaction=transaction,
+            expected_receipt_sha256=hashlib.sha256(
+                (transaction / "ready.json").read_bytes()
+            ).hexdigest(),
+            password=password,
+            externally_quiesced=externally_quiesced,
+            capability_upgrade=True,
+        )
+    except BaseException:
+        # Nothing live changed unless the exchange happened, which the next
+        # start acknowledges. Without this discard a failing chain would ask
+        # for one restart after another.
+        try:
+            with _locks(source):
+                _discard_unstaged_automatic_renewals(source, AUTHORITY_UPDATE_PREFIX)
+                discard_pending(source)
+        except (OSError, UpgradeError):
+            pass
+        raise
+    _compact_automatic_renewal(source, transaction)
+    _prune_automatic_renewals(source, transaction, AUTHORITY_UPDATE_PREFIX)
+    return {
+        "schema": schema,
+        "state": "applied",
+        "epochs": receipt["authority_update"]["epochs"],
+        "counter_after": published["counter_after"],
     }
 
 
@@ -2016,6 +2222,16 @@ def main(argv: list[str] | None = None) -> int:
         help="body-owned renewal of expired or in-window local profiles",
     )
     due_renewal.add_argument("--source", type=Path, required=True)
+    update_status = commands.add_parser(
+        "authority-update-status",
+        help="read-only: what a chain delivered by a sibling says about this body",
+    )
+    update_status.add_argument("--source", type=Path, required=True)
+    authority_update = commands.add_parser(
+        "apply-authority-update",
+        help="body-owned application of a verified authority chain while stopped",
+    )
+    authority_update.add_argument("--source", type=Path, required=True)
     publication = commands.add_parser(
         "publish", help="atomic activation or exact interrupted retry"
     )
@@ -2042,6 +2258,7 @@ def main(argv: list[str] | None = None) -> int:
         reverse_stage,
         reverse_publish,
         due_renewal,
+        authority_update,
     ):
         command.add_argument("--password-fd", type=int, required=True)
         command.add_argument(
@@ -2056,6 +2273,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "profile-renewal-status":
             print(canonical_bytes(profile_renewal_status(args.source)).decode())
             return 0
+        if args.command == "authority-update-status":
+            print(canonical_bytes(authority_update_status(args.source)).decode())
+            return 0
         # Read to EOF, bounded; no password argv, environment, prompt or logs.
         with os.fdopen(os.dup(args.password_fd), "rb") as stream:
             password.extend(stream.read(4097))
@@ -2063,6 +2283,12 @@ def main(argv: list[str] | None = None) -> int:
             raise UpgradeError("upgrade_invalid_password_length")
         if args.command == "renew-due-profiles":
             result = renew_due_profiles(
+                source=args.source,
+                password=bytes(password),
+                externally_quiesced=args.externally_quiesced,
+            )
+        elif args.command == "apply-authority-update":
+            result = apply_authority_update(
                 source=args.source,
                 password=bytes(password),
                 externally_quiesced=args.externally_quiesced,
@@ -2096,6 +2322,16 @@ def main(argv: list[str] | None = None) -> int:
                 result = operation(**publication_arguments)
         print(canonical_bytes(result).decode())
         return 0
+    except UpgradeError as exception:
+        # The body's supervisor reports why its own update did not go in.
+        if args.command == "apply-authority-update":
+            print(canonical_bytes({"state": "failed", "code": str(exception)}).decode())
+            return 1
+        print(
+            "runtime_upgrade_rejected; retain transaction and keep consumers fenced",
+            file=sys.stderr,
+        )
+        return 1
     except (ValueError, OSError, KeyError, TypeError, subprocess.SubprocessError):
         print(
             "runtime_upgrade_rejected; retain transaction and keep consumers fenced",
