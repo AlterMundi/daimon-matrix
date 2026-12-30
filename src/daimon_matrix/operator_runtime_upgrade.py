@@ -211,6 +211,14 @@ def _write(path: Path, data: bytes) -> None:
     _sync(path.parent)
 
 
+def _write_whole(path: Path, data: bytes) -> None:
+    """Write a receipt whose name alone means that it is complete."""
+    temporary = path.with_name("." + path.stem + "-" + os.urandom(16).hex())
+    _write(temporary, data)
+    os.rename(temporary, path)
+    _sync(path.parent)
+
+
 def _copy_ledger(ledger: _StreamedLedger, path: Path) -> None:
     _path(ledger.source.parent)
     fd = os.open(ledger.source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -1515,10 +1523,7 @@ def publish(
             if artifacts["published.json"] != encoded:
                 raise UpgradeError("upgrade_publication_receipt_conflict")
         else:
-            temporary = transaction / (".published-" + os.urandom(16).hex())
-            _write(temporary, encoded)
-            os.rename(temporary, transaction / "published.json")
-            _sync(transaction)
+            _write_whole(transaction / "published.json", encoded)
         return result
 
 
@@ -1889,7 +1894,7 @@ def apply_authority_update(
                     "control_head": successor["control_head"],
                 },
             }
-            _write(transaction / "ready.json", canonical_bytes(receipt))
+            _write_whole(transaction / "ready.json", canonical_bytes(receipt))
         published = publish(
             source=source,
             transaction=transaction,

@@ -538,17 +538,42 @@ class AuthorityDeliveryTests(unittest.TestCase):
         ]
 
     def killed_before_the_exchange(self) -> None:
+        self.killed_at("_exchange")
+        self.assertEqual(self.update_state(), "update")
+
+    def killed_at(self, step: str, when: Any = lambda *_: True) -> None:
+        """The process dies as it reaches ``step``, with no cleanup of its own."""
         self.pending_update()
+        real = getattr(upgrade, step)
+
+        def die(*arguments: Any) -> Any:
+            if when(*arguments):
+                os._exit(9)
+            return real(*arguments)
+
         child = os.fork()
         if child == 0:
-            upgrade._exchange = lambda *_: os._exit(9)
+            setattr(upgrade, step, die)
             try:
                 self.apply("beta")
             finally:
                 os._exit(1)
         self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), 9)
         self.assertEqual(len(self.transactions()), 1)
+
+    def test_a_stop_while_the_ready_receipt_is_written_is_recovered(self) -> None:
+        def created_empty(path: Path, _data: bytes) -> bool:
+            if "ready" not in path.name:
+                return False
+            path.touch(mode=0o600)
+            return True
+
+        self.killed_at("_write_file", created_empty)
+        (item,) = self.transactions()
+        self.assertFalse((item / "ready.json").exists())
+        self.assertEqual(len(list(item.glob(".ready-*"))), 1)
         self.assertEqual(self.update_state(), "update")
+        self.assert_applied_once()
 
     def assert_applied_once(self) -> None:
         self.assertEqual(self.apply("beta")["state"], "applied")
