@@ -218,6 +218,12 @@ polling, startup or turn hooks, timers, notifications, wakeups, automatic reads 
 autonomous replies are installed, and receiving a message never authorizes
 answering it.
 
+This is about the conversation. State convergence between bodies of one being
+(`we.sync.peer-pull`) is regular and needs no request: where the being configures
+it, each body pulls from its siblings when its sleep ends
+([DMK, `we-exchange.md`](https://github.com/AlterMundi/daimon-memory-kit/blob/main/docs/we-exchange.md)).
+It reads no inbox, wakes nobody and adopts nothing.
+
 ## Delivery outcomes and manual recovery
 
 A successful owner RPC is not proof every sibling received the message. Inspect
@@ -243,6 +249,6 @@ hide an undetermined delivery with a fresh message ID. A definite rejected attem
 may be followed by an explicitly bounded new message after correcting its cause.
 
 If a recipient reports a signed sequence gap, converge its missing history through
-the official owner-requested `we.sync.peer-pull` operation before conversation
-recovery. This is state convergence, not an inbox read, an agent reply or a mirror
+the official `we.sync.peer-pull` operation before conversation recovery, without
+waiting for the next regular pull. This is state convergence, not an inbox read, an agent reply or a mirror
 post. Preserve the original author's sequence and all existing embodiments.
