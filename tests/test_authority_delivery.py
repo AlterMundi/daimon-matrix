@@ -7,6 +7,7 @@ import http.client
 import json
 import os
 import shutil
+import socket
 import tempfile
 import threading
 import time
@@ -25,6 +26,8 @@ from daimon_matrix.authority_delivery import (
     AuthorityChainError,
     chain_document,
     pending_status,
+    read_pending,
+    receive_chain,
     verify_chain,
 )
 from daimon_matrix.canonical import canonical_bytes
@@ -43,12 +46,21 @@ from daimon_matrix.operator_rebirth import (
 from daimon_matrix.peer_transport import seal_peer_payload
 from daimon_matrix.runtime import HostedRuntime, load_runtime
 
-LABELS = ("alpha", "beta", "gamma")
+LABELS = ("alpha", "beta", "delta", "gamma")
 ROOT_PASSWORD = b"synthetic-root-password"
 
 
 def clock() -> int:
     return time.time_ns() // 1_000_000
+
+
+def free_ports(count: int) -> list[int]:
+    sockets = [socket.create_server(("127.0.0.1", 0)) for _ in range(count)]
+    try:
+        return [int(item.getsockname()[1]) for item in sockets]
+    finally:
+        for item in sockets:
+            item.close()
 
 
 def fd(value: bytes) -> int:
@@ -82,12 +94,14 @@ class AuthorityDeliveryTests(unittest.TestCase):
                             "body_ref": f"codex:{label}:synthetic",
                             "principal_id": f"synthetic@{label}",
                             "listen_host": "127.0.0.1",
-                            "listen_port": 47820 + index,
+                            "listen_port": port,
                             "advertised_endpoint": (
-                                f"http://127.0.0.1:{47820 + index}/dm-peer/v1"
+                                f"http://127.0.0.1:{port}/dm-peer/v1"
                             ),
                         }
-                        for index, label in enumerate(LABELS)
+                        for label, port in zip(
+                            LABELS, free_ports(len(LABELS)), strict=True
+                        )
                     ],
                 }
             )
@@ -307,7 +321,11 @@ class AuthorityDeliveryTests(unittest.TestCase):
         self.assertEqual(after["keystore"]["counter"], 2)
         self.assertEqual(
             [row["embodiment_id"] for row in after["peer_transport"]["targets"]],
-            [self.ids["alpha"]],
+            [
+                row["embodiment_id"]
+                for row in before["peer_transport"]["targets"]
+                if row["embodiment_id"] != self.ids["gamma"]
+            ],
         )
         ledger = self.load("beta").service.ledger
         self.assertEqual(ledger.event(event["event_id"]), event)
@@ -504,8 +522,156 @@ class AuthorityDeliveryTests(unittest.TestCase):
         ):
             self.apply("beta")
         self.assertEqual(self.bundle("beta"), before)
-        self.assertEqual(pending_status(self.roots["beta"])["state"], "none")
+        self.assertEqual(self.update_state(), "none")
+        self.assertEqual(self.transactions(), [])
+        self.assertEqual(self.apply("beta")["state"], "none")
         self.load("beta")
+
+    def update_state(self) -> str:
+        return str(upgrade.authority_update_status(self.roots["beta"])["state"])
+
+    def transactions(self) -> list[Path]:
+        return [
+            item
+            for item in self.roots["beta"].parent.iterdir()
+            if upgrade.AUTHORITY_UPDATE_PREFIX in item.name
+        ]
+
+    def killed_before_the_exchange(self) -> None:
+        self.pending_update()
+        child = os.fork()
+        if child == 0:
+            upgrade._exchange = lambda *_: os._exit(9)
+            try:
+                self.apply("beta")
+            finally:
+                os._exit(1)
+        self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]), 9)
+        self.assertEqual(len(self.transactions()), 1)
+        self.assertEqual(self.update_state(), "update")
+
+    def assert_applied_once(self) -> None:
+        self.assertEqual(self.apply("beta")["state"], "applied")
+        (kept,) = self.transactions()
+        self.assertTrue((kept / "published.json").is_file())
+        self.assertFalse((kept / "successor").exists())
+        self.assertEqual(self.bundle("beta")["keystore"]["counter"], 2)
+        self.assertEqual(self.update_state(), "none")
+        self.assertEqual(self.apply("beta")["state"], "none")
+        self.load("beta")
+
+    def test_stop_before_the_exchange_leaves_no_copy_behind(self) -> None:
+        self.killed_before_the_exchange()
+        self.assert_applied_once()
+
+    def test_the_body_may_serve_between_the_stop_and_the_next_application(self) -> None:
+        self.killed_before_the_exchange()
+        own = self.load("beta").service
+        event = own.ledger.append_local(
+            kind="experience.observed",
+            subject="written-in-between",
+            payload={"text": "kept"},
+            signer=own.signer,
+            sensitivity="private",
+            occurred_at_ms=clock(),
+        )
+        self.assert_applied_once()
+        ledger = self.load("beta").service.ledger
+        self.assertEqual(ledger.event(event["event_id"]), event)
+
+    def test_an_abandoned_staging_is_not_an_unacknowledged_update(self) -> None:
+        self.killed_before_the_exchange()
+        (self.roots["beta"] / PENDING_FILENAME).unlink()
+        self.assertEqual(self.update_state(), "none")
+        self.assertEqual(self.apply("beta")["state"], "none")
+        self.assertEqual(self.transactions(), [])
+
+    def test_ambiguous_evidence_is_kept(self) -> None:
+        self.killed_before_the_exchange()
+        (item,) = self.transactions()
+        with (item / "successor/runtime.json").open("ab") as stream:
+            stream.write(b" ")
+        self.assertEqual(self.apply("beta")["state"], "applied")
+        self.assertTrue((item / "ready.json").is_file())
+        self.assertEqual(self.update_state(), "none")
+
+    def chains(self, *retired: str) -> list[bytes]:
+        """What alpha would deliver to beta after each retirement in turn."""
+        result = []
+        for label in retired:
+            self.retire(label, known_by=("alpha",))
+            raw = chain_document(self.bundle("alpha"), 0)
+            assert raw is not None
+            result.append(raw)
+        return result
+
+    def test_a_verified_retirement_survives_an_older_delivery(self) -> None:
+        older, retirement = self.chains("gamma", "beta")
+        root = self.roots["beta"]
+        self.assertEqual(receive_chain(root, retirement), "embodiment_retired")
+        self.assertEqual(receive_chain(root, older), "embodiment_retired")
+        self.assertEqual(read_pending(root), retirement)
+        self.assertEqual(self.update_state(), "retired")
+        self.assertEqual(self.apply("beta")["state"], "retired")
+
+    def test_a_later_retirement_replaces_a_retained_update(self) -> None:
+        older, retirement = self.chains("gamma", "beta")
+        root = self.roots["beta"]
+        self.assertEqual(receive_chain(root, older), "authority_update_pending")
+        self.assertEqual(receive_chain(root, retirement), "embodiment_retired")
+        self.assertEqual(read_pending(root), retirement)
+
+    def test_updates_keep_the_verified_extension_in_either_order(self) -> None:
+        short, long = self.chains("gamma", "delta")
+        root = self.roots["beta"]
+        for order in ((short, long), (long, short), (long, long)):
+            (root / PENDING_FILENAME).unlink(missing_ok=True)
+            for raw in order:
+                self.assertEqual(receive_chain(root, raw), "authority_update_pending")
+            self.assertEqual(read_pending(root), long)
+        self.assertEqual(self.apply("beta")["epochs"], 2)
+
+    def test_a_chain_of_another_branch_does_not_replace_an_update(self) -> None:
+        (first,) = self.chains("delta")
+        # The holders' other, longer branch over the same start, known by gamma.
+        self.retire("delta", known_by=("gamma",))
+        self.retire("alpha", known_by=("gamma",))
+        other = chain_document(self.bundle("gamma"), 0)
+        assert other is not None
+        self.assertEqual(len(json.loads(other)["history"]), 2)
+        root = self.roots["beta"]
+        receive_chain(root, first)
+        self.assertEqual(receive_chain(root, other), "authority_update_pending")
+        self.assertEqual(read_pending(root), first)
+
+    def test_concurrent_deliveries_end_in_the_retirement(self) -> None:
+        older, retirement = self.chains("gamma", "beta")
+        root = self.roots["beta"]
+        for _ in range(5):
+            (root / PENDING_FILENAME).unlink(missing_ok=True)
+            barrier = threading.Barrier(4)
+            answers: dict[int, str] = {}
+
+            def deliver(
+                index: int,
+                raw: bytes,
+                barrier: threading.Barrier = barrier,
+                answers: dict[int, str] = answers,
+            ) -> None:
+                barrier.wait()
+                answers[index] = receive_chain(root, raw)
+
+            threads = [
+                threading.Thread(target=deliver, args=(index, raw))
+                for index, raw in enumerate((older, retirement, older, older))
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(answers[1], "embodiment_retired")
+            self.assertEqual(read_pending(root), retirement)
+            self.assertEqual(self.update_state(), "retired")
 
     def test_stop_after_the_exchange_is_acknowledged_by_the_next_start(self) -> None:
         self.pending_update()

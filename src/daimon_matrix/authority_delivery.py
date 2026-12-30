@@ -17,10 +17,12 @@ retirement in a verified chain never applies it; it stops serving.
 from __future__ import annotations
 
 import copy
+import fcntl
 import json
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -254,21 +256,67 @@ def _retain(root: Path, raw: bytes) -> None:
     _sync_directory(root)
 
 
+@contextmanager
+def _delivery_lock(root: Path) -> Iterator[None]:
+    """One delivery at a time per runtime root; adds no file to the tree."""
+    descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def _extends(raw: bytes, retained: bytes, applied: Mapping[str, Any]) -> bool:
+    """Whether ``raw`` verifiably continues ``retained``.
+
+    ``applied`` is the bundle that the retained chain leads to. The rest of the
+    offered chain must verify from there; a count of epochs proves nothing.
+    """
+    value = json.loads(raw)
+    known = json.loads(retained)["history"]
+    if value["history"][: len(known)] != known:
+        return False
+    rest = canonical_bytes({**value, "history": value["history"][len(known) :]})
+    try:
+        return verify_chain(rest, applied).state == "update"
+    except AuthorityChainError:
+        return False
+
+
 def receive_chain(root: Path, raw: bytes) -> str:
     """Verify an offered chain and retain it for the next stopped start.
 
     Returns the fixed result code of the call that was refused. An invalid
-    chain changes nothing, not even an update retained earlier.
+    chain changes nothing, not even an update retained earlier. Siblings can be
+    behind each other, so arrival order decides nothing: a verified retirement
+    stays whatever arrives later, and a retained update is replaced only by the
+    retirement of this body or by a chain that extends it.
     """
     root = Path(root)
-    received = verify_chain(raw, read_bundle(root))
-    if received.state == "current":
-        # The live tree already moved on; this process still serves the old one.
+    with _delivery_lock(root):
+        bundle = read_bundle(root)
+        try:
+            retained = read_pending(root)
+            held = verify_chain(retained, bundle) if retained is not None else None
+        except AuthorityChainError:
+            retained = held = None
+        if held is not None and held.state == "retired":
+            return "embodiment_retired"
+        received = verify_chain(raw, bundle)
+        if received.state == "retired":
+            _retain(root, raw)
+            return "embodiment_retired"
+        # "current": the live tree already moved on; this process still serves
+        # the old one.
+        if received.state == "update" and (
+            retained is None
+            or held is None
+            or held.candidate is None
+            or _extends(raw, retained, held.candidate)
+        ):
+            _retain(root, raw)
         return "authority_update_pending"
-    _retain(root, raw)
-    if received.state == "retired":
-        return "embodiment_retired"
-    return "authority_update_pending"
 
 
 def pending_status(root: Path) -> dict[str, Any]:

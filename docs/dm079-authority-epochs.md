@@ -173,6 +173,12 @@ transition signature holds. The refused call then answers one fixed code:
 | `authority_update_not_retained` | valid, but the private file could not be written |
 | `peer_transport_rejected` | the empty refusal, as before |
 
+Siblings can be behind each other, so the order in which chains arrive decides
+nothing. A verified retirement stays, and is the answer to every later delivery.
+A retained update is replaced only by this body's retirement or by a chain that
+verifiably extends it. Deliveries to one body are compared and retained one at a
+time.
+
 The body's own supervisor applies a retained update while the runtime is stopped:
 
 ```sh
@@ -185,7 +191,9 @@ It verifies the chain again and publishes one atomic successor with the same
 checks, receipts and interrupted-stop recovery as an automatic profile renewal.
 Keys, origin, journals and local grants stay as they are; authority, history,
 the peer list and the custody control head follow the chain. A chain that cannot
-be applied is discarded, and the next exchange brings it again.
+be applied is discarded, and the next exchange brings it again. A stop before the
+exchange leaves a staging that the next application removes; `unacknowledged`
+means only that the live tree is the staged successor and lacks its receipt.
 
 A body that is cut off cannot know that it was retired, and keeps working until
 it reaches a sibling. That is the stated limit: what it wrote meanwhile stays on

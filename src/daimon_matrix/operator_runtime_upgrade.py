@@ -1726,17 +1726,62 @@ def renew_due_profiles(
 
 
 def authority_update_status(source: Path) -> dict[str, Any]:
-    """Read-only: the retained chain's meaning, or an update left unreceipted."""
+    """Read-only: the retained chain's meaning, or an update left unreceipted.
+
+    Only a live tree that is exactly the staged successor lacks a receipt; a
+    staging that never reached the exchange claims nothing about the live tree.
+    """
     source = Path(source)
     status = pending_status(source)
-    prefix = "." + source.name + AUTHORITY_UPDATE_PREFIX
-    if status["state"] == "none" and any(
-        (item / "ready.json").is_file() and not (item / "published.json").exists()
-        for item in source.parent.iterdir()
-        if item.name.startswith(prefix) and not item.is_symlink()
-    ):
-        return {**status, "state": "unacknowledged"}
+    if status["state"] == "none":
+        ready = _ready_authority_updates(source)
+        if ready:
+            live = inventory_digest(source)
+            if any(receipt.get("successor_sha256") == live for _, receipt in ready):
+                return {**status, "state": "unacknowledged"}
     return status
+
+
+def _ready_authority_updates(source: Path) -> list[tuple[Path, dict[str, Any]]]:
+    """Authority updates staged completely and without a publication receipt."""
+    prefix = "." + source.name + AUTHORITY_UPDATE_PREFIX
+    return [
+        (item, json.loads((item / "ready.json").read_bytes()))
+        for item in sorted(source.parent.iterdir())
+        if item.name.startswith(prefix)
+        and not item.is_symlink()
+        and (item / "ready.json").is_file()
+        and not (item / "published.json").exists()
+    ]
+
+
+def _discard_unexchanged_authority_updates(source: Path) -> None:
+    """Remove a ready update whose exchange provably never happened.
+
+    The exchange is atomic and leaves the previous tree where the successor was.
+    A successor directory that still holds exactly the staged successor was
+    therefore never exchanged, whatever the live tree did since. Anything else
+    is ambiguous and stays. The receipt goes first: an interrupted removal is
+    then an ordinary unstaged leftover. The caller holds the locks.
+    """
+    import shutil
+
+    for item, receipt in _ready_authority_updates(source):
+        try:
+            staged = inventory_digest(item / "successor")
+        except (OSError, UpgradeError):
+            continue
+        if (
+            receipt.get("source") != str(source)
+            or receipt.get("transaction") != str(item)
+            or receipt.get("source_sha256") == staged
+            or receipt.get("successor_sha256") != staged
+        ):
+            continue
+        (item / "ready.json").unlink()
+        _sync(item)
+        shutil.rmtree(item)
+        _sync(source.parent)
 
 
 def _acknowledge_authority_updates(source: Path, password: bytes) -> bool:
@@ -1746,20 +1791,11 @@ def _acknowledge_authority_updates(source: Path, password: bytes) -> bool:
     live tree updated without its evidence. ``publish`` recognizes that exact
     state and only writes the receipt; it never applies anything again.
     """
-    prefix = "." + source.name + AUTHORITY_UPDATE_PREFIX
     acknowledged = False
-    for item in sorted(source.parent.iterdir()):
-        ready = item / "ready.json"
-        if (
-            not item.name.startswith(prefix)
-            or item.is_symlink()
-            or not ready.is_file()
-            or (item / "published.json").exists()
-        ):
+    for item, receipt in _ready_authority_updates(source):
+        if receipt.get("successor_sha256") != inventory_digest(source):
             continue
-        raw = ready.read_bytes()
-        if json.loads(raw).get("successor_sha256") != inventory_digest(source):
-            continue
+        raw = (item / "ready.json").read_bytes()
         publish(
             source=source,
             transaction=item,
@@ -1793,11 +1829,12 @@ def apply_authority_update(
     source = Path(source)
     _path(source)
     acknowledged = _acknowledge_authority_updates(source, password)
+    with _locks(source):
+        _discard_unexchanged_authority_updates(source)
+        _discard_unstaged_automatic_renewals(source, AUTHORITY_UPDATE_PREFIX)
     chain = read_pending(source)
     if chain is None:
         return {"schema": schema, "state": "applied" if acknowledged else "none"}
-    with _locks(source):
-        _discard_unstaged_automatic_renewals(source, AUTHORITY_UPDATE_PREFIX)
     try:
         received = verify_chain(chain, read_bundle(source))
     except AuthorityChainError as exception:
@@ -1869,6 +1906,7 @@ def apply_authority_update(
         # for one restart after another.
         try:
             with _locks(source):
+                _discard_unexchanged_authority_updates(source)
                 _discard_unstaged_automatic_renewals(source, AUTHORITY_UPDATE_PREFIX)
                 discard_pending(source)
         except (OSError, UpgradeError):
