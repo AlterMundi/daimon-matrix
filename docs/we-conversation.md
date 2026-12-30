@@ -220,7 +220,7 @@ answering it.
 
 This is about the conversation. State convergence between bodies of one being
 (`we.sync.peer-pull`) is regular and needs no request: where the being configures
-it, each body pulls from its siblings when its sleep ends
+it, each body pulls from its siblings once a day
 ([DMK, `we-exchange.md`](https://github.com/AlterMundi/daimon-memory-kit/blob/main/docs/we-exchange.md)).
 It reads no inbox, wakes nobody and adopts nothing.
 

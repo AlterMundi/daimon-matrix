@@ -211,7 +211,7 @@ peer request, validates the exact response and atomically imports the page. A
 successful pull is additive; it never adopts the remote event locally.
 
 In regular use nobody runs it by hand: each body of a being pulls from its
-siblings when its sleep ends, one fresh request ID per page until `more` is false
+siblings once a day, one fresh request ID per page until `more` is false
 ([DMK, `we-exchange.md`](https://github.com/AlterMundi/daimon-memory-kit/blob/main/docs/we-exchange.md)).
 
 ## Rollback and backups
