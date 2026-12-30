@@ -70,3 +70,9 @@ python_version = "3.11"
 strict = true
 warn_unreachable = true
 explicit_package_bases = true
+
+# Its stubs use 3.12 syntax since 2026.12, and mypy checks here for 3.11. It is only reached through jsonschema.
+[[tool.mypy.overrides]]
+module = "rpds.*"
+follow_imports = "skip"
+follow_imports_for_stubs = true
