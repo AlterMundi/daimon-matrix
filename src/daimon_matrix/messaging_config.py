@@ -41,7 +41,7 @@ CAPABILITY_JOURNAL_DOMAIN = b"daimon/messaging-capability-journal/v1\x00"
 
 
 class MessagingConfigError(ValueError):
-    """Bounded public error; never includes input values or secret bytes."""
+    """Bounded public error; at most public record ids, never secret bytes."""
 
 
 def _public_identity(
@@ -2177,7 +2177,12 @@ def _compose_tribe_mailbox(
     from dataclasses import replace
 
     from .local_api import LocalCapability
-    from .mailbox import ArchivedHistory, MailboxError, compose_mailbox
+    from .mailbox import (
+        ArchivedHistory,
+        CoSignatureInactive,
+        MailboxError,
+        compose_mailbox,
+    )
     from .service import MESSAGING_METHODS, MessagingServiceContext
 
     service, ordinary = runtime.service, runtime.service.relationships
@@ -2247,6 +2252,10 @@ def _compose_tribe_mailbox(
             archive=archive,
             labels=service.labels,
         )
+    except CoSignatureInactive as error:
+        raise MessagingConfigError(
+            "messaging_co_signature_inactive: " + ", ".join(error.records)
+        ) from error
     except MailboxError as error:
         raise MessagingConfigError("messaging_mailbox_rejected") from error
     channel_id = tribe["channel_id"]

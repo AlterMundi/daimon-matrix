@@ -123,6 +123,14 @@ class MailboxError(ValueError):
         self.code = code
 
 
+class CoSignatureInactive(MailboxError):
+    """Application records whose co-signer body is not active; `records` names them."""
+
+    def __init__(self, records: list[str]) -> None:
+        super().__init__("membership_co_signature_inactive")
+        self.records = records
+
+
 @dataclass(frozen=True)
 class Limits:
     payload_bytes: int = 256 * 1024
@@ -2487,18 +2495,22 @@ def compose_mailbox(
                 )
             except (MailboxError, MembershipError) as error:
                 raise MailboxError("membership_co_signer_rejected") from error
+        policies = list(membership["policies"])  # type: ignore[index]
+        records = list(membership.get("records", []))  # type: ignore[union-attr]
+        # Named before anything is adopted, all kinds at once: an active body of
+        # the co-signer gives those signatures again (§2).
+        inactive = registry.inactive_co_signatures([*policies, *records])
+        if inactive:
+            raise CoSignatureInactive(inactive)
         try:
-            registry.pin(list(membership["policies"]))  # type: ignore[index]
+            registry.pin(policies)
         except MembershipError as error:
             raise MailboxError("membership_rejected") from error
         if registry.policy(tribe_ref) is None:
             raise MailboxError("membership_policy_missing")
         # Admissions this host's application carries from its rebuild (the
         # members at migration); later ones arrive from peers' publications.
-        _, refusals = registry.adopt_all(
-            list(membership.get("records", [])),  # type: ignore[union-attr]
-            source="application",
-        )
+        _, refusals = registry.adopt_all(records, source="application")
         if refusals:
             raise MailboxError("membership_rejected")
     address = config["address"]
