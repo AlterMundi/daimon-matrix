@@ -2093,6 +2093,7 @@ def _compose_group(
             clock=service.clock,
             legacy=group,
             state_root=runtime.state_root,
+            labels=service.labels,
         )
         # The receiving controller keeps observing the reader gate of the
         # group this mailbox keeps during migration (maintenance relies on it).
@@ -2244,6 +2245,7 @@ def _compose_tribe_mailbox(
             state_root=runtime.state_root,
             membership=application["membership"],
             archive=archive,
+            labels=service.labels,
         )
     except MailboxError as error:
         raise MessagingConfigError("messaging_mailbox_rejected") from error

@@ -43,6 +43,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 from daimon_core.canonical import b64url, canonical_bytes, domain_bytes, unb64url
 
+from .labels import LabelIndex
+
 ENVELOPE_SCHEMA = "dm.mailbox.envelope/v1"
 # v2 adds `tribe_ref`: a message for a tribe other than the receiver's own
 # (a being may belong to several tribes, specs/tribe-membership.md §5).
@@ -1519,8 +1521,11 @@ class MailboxChannel:
         | None = None,
         membership: Any = None,
         archive: Any = None,
+        name_of: Callable[[str], str | None] | None = None,
     ) -> None:
         self.mailbox = mailbox
+        # The owner's own name of a being, for the echo to say to whom it went.
+        self.name_of = name_of or (lambda being_ref: None)
         # The tribe this channel speaks for; the application's own tribe is
         # `default_tribe_ref` and keeps v1 envelopes (receiver-compatible).
         self.tribe_ref = tribe_ref
@@ -1933,9 +1938,16 @@ class MailboxChannel:
             )
             self.outbox.send(wire, payload)
         self.outbox.deliver_due()
+        # Part of the persisted job: a retry says the same name.
+        to = (
+            self.name_of(str(destination.get("being_ref")))
+            if scope == "direct" and destination is not None
+            else None
+        )
         self._publish_echo(
             send_id,
             {
+                **({} if to is None else {"to": to}),
                 "send_id": send_id,
                 "thread_id": thread_id,
                 "author": dict(self.author),
@@ -2150,6 +2162,20 @@ def tribe_group(channel: Any) -> Any:
     return channel
 
 
+def _echo_name(labels: LabelIndex) -> Callable[[str], str | None]:
+    """The name of a being as the readable echo writes it, or None."""
+    from .telegram_mirror import _readable_identity
+
+    def name_of(being_ref: str) -> str | None:
+        name = labels.being_name_of_ref(being_ref)
+        if name is None:
+            return None
+        name = _readable_identity(name)
+        return name.capitalize() if name.islower() else name
+
+    return name_of
+
+
 def journal_echo(
     *,
     socket_path: str,
@@ -2174,6 +2200,8 @@ def journal_echo(
             if scope == "tribe"
             else "Mensaje a mis otros cuerpos"
             if scope == "we"
+            else f"Mensaje directo a {record['to']}"
+            if record.get("to")
             else "Mensaje directo"
         )
         text = f"{heading}\n\n{record['text']}"
@@ -2308,6 +2336,7 @@ def compose_mailbox(
     state_root: Path | None = None,
     membership: Mapping[str, Any] | None = None,
     archive: Any = None,
+    labels: LabelIndex | None = None,
 ) -> tuple[MailboxHost, MailboxChannel]:
     """Build this host's mailbox channel from its owner configuration.
 
@@ -2320,7 +2349,8 @@ def compose_mailbox(
     address bindings, each member being's home mailbox and the intake URL of
     each address. The local body credential signs through `sign(key_id, ...)`.
     With `state_root`, the host also publishes its being's signed authority so
-    peers can adopt a newer manifest without an operator step.
+    peers can adopt a newer manifest without an operator step. `labels` gives
+    the owner's names of beings, for the echo only.
     """
     authority = lane.authority
     being_ref = authority.manifest.being_ref
@@ -2467,6 +2497,7 @@ def compose_mailbox(
         recipients_for=recipients_for,
         membership=registry,
         archive=archive,
+        name_of=None if labels is None else _echo_name(labels),
         echo=None
         if "echo" not in config
         else journal_echo(
