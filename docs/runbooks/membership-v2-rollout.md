@@ -113,11 +113,17 @@ native daemon (writer held, unit stopped):
    `records` out, since the admissions arrive from peers' publications,
    unless a body that co-signed any of the tribe's current records has
    retired. Peers still publish that body's signature and a new host does not
-   accept it. In that case an active body of the co-signer signs the same
-   texts again (`co_sign` over the record with only its steward signature;
-   the steward signs nothing), for every policy, steward key addition and
-   admission it had co-signed. Put the policies in `policies` and the others
-   in `records` (§2.2 of the specification).
+   accept it. In that case (§2.2 and §7 of the specification):
+   - Start from all the records a current host has adopted, as its
+     `GET /dm-mailbox/v1/bindings` lists them under `membership`.
+   - Leave out each admission that has a removal, together with that removal.
+     Never carry a removed admission alone: it would make it a member again.
+   - Keep every steward key addition and retirement, also those that need no
+     new co-signature: the admissions depend on them.
+   - For each record the retired body had co-signed, an active body of the
+     co-signer signs the same text again (`co_sign` over the record with only
+     its steward signature; the steward signs nothing).
+   - Put the policies in `policies` and all the others in `records`.
 2. Prior trust in the co-signer (§2.1 of the specification): when the policy
    names a co-signer this runtime does not already trust, put that being's
    published authority (`{document, history}` as its
@@ -130,10 +136,11 @@ native daemon (writer held, unit stopped):
    (no `--secret-dir`: v4 has no transport secret files), or
    `operator_messaging.prepare(runtime, app_dir, spec, secret_sources={})`.
    A specification with an `archive` is refused: only the rebuild makes one.
-   `messaging_co_signature_inactive: <record ids>` means that a body that is
-   not active co-signed those records: nothing was prepared. Have them signed
-   again as in step 1 and prepare again. `prepare` sees only the records in
-   the specification, not the ones that peers will publish.
+   `messaging_co_signature_inactive: <record ids>` means that the body that
+   co-signed those records is not active for this host: no application was
+   published. Have them co-signed again as in step 1 and prepare again. It
+   does not report other defects, such as a missing steward key addition
+   (`messaging_mailbox_rejected`), nor the records that peers will publish.
 4. Cluster `select_new_tribe_application(hosted, tribe_root,
    operation_id=<new uuid>)` writes the v3 selector for it; start the unit.
    A host without a Cluster admitted unit serves it with Matrix's native

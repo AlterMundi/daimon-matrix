@@ -2499,7 +2499,7 @@ def compose_mailbox(
         records = list(membership.get("records", []))  # type: ignore[union-attr]
         # Named before anything is adopted, all kinds at once: an active body of
         # the co-signer gives those signatures again (§2).
-        inactive = registry.inactive_co_signatures([*policies, *records])
+        inactive = registry.inactive_co_signatures(policies, records)
         if inactive:
             raise CoSignatureInactive(inactive)
         try:

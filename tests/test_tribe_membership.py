@@ -621,17 +621,17 @@ class RetiredCoSignerTests(Fixture):
         keys = directory._active_keys(self.founder.ref)
         self.assertEqual(set(keys), {self.founder.bodies[1]})
         self.assertEqual(
-            sorted(registry.inactive_co_signatures(self.records)), sorted(self.ids)
+            sorted(registry.inactive_co_signatures([], self.records)), sorted(self.ids)
         )
         self.assertEqual(registry.records(), [])  # naming adopts nothing
         self.assertEqual(len(registry.adopt_all(self.records)[1]), 4)
         again = [co_sign_again(r, self.founder, 1) for r in self.records]
         # Only what is still missing is named, whatever depends on it.
         self.assertEqual(
-            registry.inactive_co_signatures([again[0], self.key, *again[2:]]),
+            registry.inactive_co_signatures([again[0]], [self.key, *again[2:]]),
             [self.ids[1]],
         )
-        self.assertEqual(registry.inactive_co_signatures(again), [])
+        self.assertEqual(registry.inactive_co_signatures([], again), [])
         self.assertEqual(registry.adopt_all(again)[1], [])
         self.assertEqual(len(self.homes(registry)), 2)
 
@@ -645,10 +645,44 @@ class RetiredCoSignerTests(Fixture):
             self.founder.bodies[1],
             self.founder.signer(0),
         )
-        self.assertEqual(registry.inactive_co_signatures([wrong]), [])
+        self.assertEqual(registry.inactive_co_signatures([wrong], []), [])
         self.assertEqual(
-            registry.inactive_co_signatures([self.policy, forged]), [self.ids[0]]
+            registry.inactive_co_signatures([self.policy], [forged]), [self.ids[0]]
         )
+
+    def test_what_another_co_signature_would_not_fix_is_not_named(self) -> None:
+        first, second = self.records[2], self.admit(self.member, "bob@host-b")
+        removal = sign_removal(
+            tribe_ref=OUR_TRIBE,
+            admission_id=first["record"]["admission_id"],
+            being_ref=self.member.ref,
+            signer=self.steward,
+            signer_public=self.steward_public,
+            issued_at_ms=NOW,
+        )
+        self.founder.retire(self.founder.bodies[0])
+        _, registry = self.host("late")
+        policy, key, first = (
+            co_sign_again(r, self.founder, 1) for r in (self.policy, self.key, first)
+        )
+        # Two admissions of one member: refused with any co-signature, until
+        # the removal between them is carried too.
+        self.assertEqual(registry.inactive_co_signatures([policy], [first, second]), [])
+        again = co_sign_again(second, self.founder, 1)
+        [name] = registry.inactive_co_signatures([policy], [first, removal, second])
+        self.assertEqual(name, "admission:" + second["record"]["admission_id"])
+        # An admission whose steward key addition is missing, likewise.
+        late = self.records[3]
+        self.assertEqual(registry.inactive_co_signatures([policy], [late]), [])
+        self.assertEqual(
+            registry.inactive_co_signatures([policy], [key, late]), [self.ids[3]]
+        )
+        # The key was added already: a second addition stays refused.
+        registry.pin([policy])
+        self.assertIsNotNone(registry.adopt(key))
+        self.assertEqual(registry.inactive_co_signatures([], [self.key]), [])
+        self.assertEqual(registry.adopt_all([first, removal, again])[1], [])
+        self.assertEqual(self.homes(registry), {self.member.ref: "bob@host-b"})
 
     def test_hosts_with_either_signature_read_each_other_and_stay_the_same(
         self,
@@ -661,7 +695,7 @@ class RetiredCoSignerTests(Fixture):
         self.assertEqual(
             set(current._active_keys(self.founder.ref)), {self.founder.bodies[1]}
         )
-        self.assertEqual(current_registry.inactive_co_signatures(self.records), [])
+        self.assertEqual(current_registry.inactive_co_signatures([], self.records), [])
         late, late_registry = self.host("late")
         again = [co_sign_again(r, self.founder, 1) for r in self.records]
         self.assertEqual(late_registry.adopt_all(again)[1], [])
@@ -671,12 +705,17 @@ class RetiredCoSignerTests(Fixture):
             )
             for name, registry in (("old", current_registry), ("new", late_registry))
         }
-        for directory, registry, url in (
-            (late, late_registry, urls["old"]),
-            (current, current_registry, urls["new"]),
+        self.assertEqual(self.homes(late_registry), self.homes(current_registry))
+        for directory, registry, other, url in (
+            (late, late_registry, current_registry, urls["old"]),
+            (current, current_registry, late_registry, urls["new"]),
         ):
             before = (registry.records(), registry.receipts(), self.homes(registry))
             adoptions = directory.adoptions()
+            # The other host's copies do arrive, all of them, and are refused.
+            received = directory._read(url, 10.0)["membership"]
+            self.assertEqual(received, other.records())
+            self.assertEqual(len(registry.adopt_all(received)[1]), 4)
             for _ in range(2):
                 directory.fetch(url)
             self.assertEqual(

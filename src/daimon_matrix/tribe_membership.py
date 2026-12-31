@@ -553,34 +553,36 @@ class MembershipRegistry:
                 named.add(body["co_signer_being_ref"])
         return named
 
-    def inactive_co_signatures(self, records: list[Mapping[str, Any]]) -> list[str]:
-        """Ids of records refused only because their co-signer body is not active.
+    def inactive_co_signatures(
+        self, policies: list[Mapping[str, Any]], records: list[Mapping[str, Any]]
+    ) -> list[str]:
+        """Ids of records whose only defect is a co-signer body not active here.
 
         Another active body of the same being can co-sign the same text again
-        (§2). Runs the adoption verifier on a copy in memory, where such a record
-        still counts for the ones that depend on it, so all are named at once.
-        Nothing is adopted here.
+        (§2.2). Each record goes through adoption itself, on a copy in memory
+        that sets just this defect aside: one that would be refused anyway is
+        not named, and the ones that depend on another are named together with
+        it. Nothing is adopted here.
         """
-        probe = MembershipRegistry(
+        probe = _CoSignatureProbe(
             None, steward=self.steward.published(), author_keys=self.author_keys
         )
         for held in self.records():
             probe._remember(held, held["record"], "")
         found: list[str] = []
-        pending = sorted(records[:MAX_RECORDS], key=_rank)
+        # What `pin` and then `adopt_all` would read.
+        pending = sorted([*policies, *records[:MAX_RECORDS]], key=_rank)
         while pending:
             retry = []
             for record in pending:
+                probe.inactive = False
                 try:
-                    probe.adopt(record)
-                except InactiveCoSignature:
-                    body, _ = _shape(record)
-                    record_id = self._record_id(body)
-                    if record_id not in probe._raw:
-                        probe._remember(record, body, "")
-                        found.append(record_id)
+                    adopted = probe.adopt(record)
                 except MembershipError:
                     retry.append(record)
+                    continue
+                if adopted is not None and probe.inactive:
+                    found.append(adopted["receipt"]["record_id"])
             if len(retry) == len(pending):
                 break
             pending = retry
@@ -932,3 +934,15 @@ class MembershipRegistry:
                 "SELECT receipt FROM membership_adoption ORDER BY seq"
             ).fetchall()
         ]
+
+
+class _CoSignatureProbe(MembershipRegistry):
+    """Adoption in memory that notes an inactive co-signer body and goes on."""
+
+    inactive = False
+
+    def _verify_co_signature(self, *args: Any) -> None:
+        try:
+            super()._verify_co_signature(*args)
+        except InactiveCoSignature:
+            self.inactive = True
