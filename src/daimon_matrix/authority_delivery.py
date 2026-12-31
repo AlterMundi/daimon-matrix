@@ -12,14 +12,21 @@ nothing by itself: the receiver verifies that it extends exactly what it already
 holds, retains it, and applies it while its runtime is stopped
 (``operator_runtime_upgrade apply-authority-update``). A body that finds its own
 retirement in a verified chain never applies it; it stops serving.
+
+A chain that enrolls bodies also says where the sending body reaches them. That
+address is a route and no authority: envelopes stay sealed to the credential the
+holders signed, so a wrong one reaches nobody. It never replaces an address the
+receiver already has.
 """
 
 from __future__ import annotations
 
 import copy
 import fcntl
+import hashlib
 import json
 import os
+import sqlite3
 import stat
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -60,20 +67,67 @@ class ReceivedChain:
     candidate: Mapping[str, Any] | None = None
 
 
+def _active(manifest: Mapping[str, Any]) -> set[str]:
+    return {
+        row["embodiment_id"]
+        for row in manifest["embodiments"]
+        if row["status"] == "active"
+    }
+
+
+def _routes(bundle: Mapping[str, Any], index: int) -> list[dict[str, Any]]:
+    """Where this body reaches the ones enrolled since history entry ``index``."""
+    peer = bundle.get("peer_transport")
+    if not isinstance(peer, Mapping):
+        return []
+    added = _active(bundle["manifest"]) - _active(
+        bundle["authority_history"][index]["manifest"]
+    )
+    return [
+        copy.deepcopy(dict(row))
+        for row in peer["targets"]
+        if row["embodiment_id"] in added
+    ]
+
+
+def _with_routes(
+    targets: list[Any], active: set[str], routes: Any
+) -> list[Mapping[str, Any]]:
+    """The receiver's own peers, plus a route for each one it had none for."""
+    kept = [row for row in targets if row["embodiment_id"] in active]
+    known = {row["embodiment_id"] for row in kept}
+    used = {row["endpoint"] for row in kept}
+    offered = routes if isinstance(routes, list) else []
+    for row in offered:
+        if (
+            isinstance(row, Mapping)
+            and isinstance(row.get("embodiment_id"), str)
+            and isinstance(row.get("endpoint"), str)
+            and row["embodiment_id"] in active - known
+            and row["endpoint"] not in used
+        ):
+            kept.append(copy.deepcopy(dict(row)))
+            known.add(row["embodiment_id"])
+            used.add(row["endpoint"])
+    return sorted(kept, key=lambda row: row["embodiment_id"])
+
+
 def chain_document(bundle: Mapping[str, Any], index: int) -> bytes | None:
     """The public suffix from history entry ``index`` to the current manifest.
 
     ``None`` when it does not fit one refusal: the caller then sees the ordinary
     empty refusal and needs the owner's existing manual procedure.
     """
-    raw = canonical_bytes(
-        {
-            "schema": CHAIN_SCHEMA,
-            "being_ref": bundle["manifest"]["being_ref"],
-            "authority": {key: bundle[key] for key in AUTHORITY_FIELDS},
-            "history": bundle["authority_history"][index:],
-        }
-    )
+    value = {
+        "schema": CHAIN_SCHEMA,
+        "being_ref": bundle["manifest"]["being_ref"],
+        "authority": {key: bundle[key] for key in AUTHORITY_FIELDS},
+        "history": bundle["authority_history"][index:],
+    }
+    routes = _routes(bundle, index)
+    if routes:
+        value["routes"] = routes
+    raw = canonical_bytes(value)
     return raw if len(raw) <= MAX_CHAIN_BYTES else None
 
 
@@ -96,7 +150,12 @@ def verify_chain(raw: bytes, bundle: Mapping[str, Any]) -> ReceivedChain:
     receiver's complete history, as at an ordinary runtime start.
     """
     from .operator_messaging import public_authority_history
-    from .operator_rebirth import AUTHORITY_SCHEMA, authority_from_runtime_bundle
+    from .operator_rebirth import (
+        AUTHORITY_SCHEMA,
+        RebirthError,
+        _validate_runtime_peer_transport,
+        authority_from_runtime_bundle,
+    )
 
     rejected = "authority_chain_rejected"
     if not 1 <= len(raw) <= MAX_CHAIN_BYTES:
@@ -104,7 +163,7 @@ def verify_chain(raw: bytes, bundle: Mapping[str, Any]) -> ReceivedChain:
     value = _parse(raw, rejected)
     try:
         if (
-            set(value) != {"schema", "being_ref", "authority", "history"}
+            set(value) - {"routes"} != {"schema", "being_ref", "authority", "history"}
             or value["schema"] != CHAIN_SCHEMA
             or value["being_ref"] != bundle["manifest"]["being_ref"]
             or set(value["authority"]) != set(AUTHORITY_FIELDS)
@@ -162,18 +221,19 @@ def verify_chain(raw: bytes, bundle: Mapping[str, Any]) -> ReceivedChain:
         verified.validate_origin(origin, require_active=True)
         peer = candidate.get("peer_transport")
         if isinstance(peer, dict):
-            active = {
-                row["embodiment_id"]
-                for row in authority["manifest"]["embodiments"]
-                if row["status"] == "active"
-                and row["embodiment_id"] != origin["embodiment_id"]
-            }
-            peer["targets"] = [
-                row for row in peer["targets"] if row["embodiment_id"] in active
-            ]
-            if {row["embodiment_id"] for row in peer["targets"]} != active:
-                # The chain names a body whose address it does not carry.
-                raise AuthorityChainError("authority_update_needs_endpoint")
+            active = _active(authority["manifest"]) - {origin["embodiment_id"]}
+            peer["targets"] = _with_routes(peer["targets"], active, value.get("routes"))
+            try:
+                _validate_runtime_peer_transport(
+                    candidate,
+                    authority_from_runtime_bundle(candidate),
+                    exact_targets=True,
+                )
+            except (AttributeError, KeyError, RebirthError, TypeError) as exception:
+                # No usable address for a body that the chain enrolls.
+                raise AuthorityChainError(
+                    "authority_update_needs_endpoint"
+                ) from exception
         if authority_from_runtime_bundle(candidate).manifest.digest != (
             verified.manifest.digest
         ):
@@ -319,6 +379,47 @@ def receive_chain(root: Path, raw: bytes) -> str:
         return "authority_update_pending"
 
 
+def siblings_heard(root: Path, manifest_hash: str) -> dict[str, int]:
+    """Read-only: siblings that already hold ``manifest_hash`` or a later epoch.
+
+    A peer request is answered only after its signature verified under this body's
+    current manifest, and the answer is kept. So an answer sealed for a sibling
+    under an epoch proves that the sibling held it. Values are the time of the
+    first such answer.
+    """
+    root = Path(root)
+    bundle = read_bundle(root)
+    epochs = [
+        hashlib.sha256(canonical_bytes(manifest)).hexdigest()
+        for manifest in (
+            *(entry["manifest"] for entry in bundle["authority_history"]),
+            bundle["manifest"],
+        )
+    ]
+    if manifest_hash not in epochs:
+        raise AuthorityChainError("authority_epoch_unknown")
+    accepted = set(epochs[epochs.index(manifest_hash) :])
+    path = root / bundle["peer_transport"]["exchange_filename"]
+    heard: dict[str, int] = {}
+    if not path.exists():
+        return heard
+    database = sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)
+    try:
+        for (raw,) in database.execute(
+            "SELECT response FROM peer_exchanges WHERE state='responded'"
+        ):
+            answer = json.loads(raw)
+            if answer["manifest_hash"] in accepted:
+                sibling, at_ms = (
+                    answer["recipient"]["embodiment_id"],
+                    answer["issued_at_ms"],
+                )
+                heard[sibling] = min(at_ms, heard.get(sibling, at_ms))
+    finally:
+        database.close()
+    return heard
+
+
 def pending_status(root: Path) -> dict[str, Any]:
     """Read-only: what a retained chain says about this body, verified again."""
     schema = "dm.operator.authority-update-status/v1"
@@ -345,5 +446,6 @@ __all__ = [
     "read_bundle",
     "read_pending",
     "receive_chain",
+    "siblings_heard",
     "verify_chain",
 ]

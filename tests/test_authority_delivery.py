@@ -28,6 +28,7 @@ from daimon_matrix.authority_delivery import (
     pending_status,
     read_pending,
     receive_chain,
+    siblings_heard,
     verify_chain,
 )
 from daimon_matrix.canonical import canonical_bytes
@@ -37,10 +38,14 @@ from daimon_matrix.keystore import EncryptedKeystore
 from daimon_matrix.native_egress import synthetic_visibility
 from daimon_matrix.operator_bootstrap import _create
 from daimon_matrix.operator_rebirth import (
+    activate_target_runtime,
     aggregate_retirement,
+    apply_activation_to_runtime_bundle,
     apply_retirement_to_runtime_bundle,
     authority_from_runtime_bundle,
+    authorize_from_root_custody,
     create_retirement_intent,
+    create_target_preparation,
     retirement_share_from_holder,
 )
 from daimon_matrix.peer_transport import seal_peer_payload
@@ -197,6 +202,74 @@ class AuthorityDeliveryTests(unittest.TestCase):
             )
             candidate["keystore"]["counter"] = updated.counter
             self.write_bundle(label, candidate)
+
+    def enroll(self, label: str, *, known_by: tuple[str, ...]) -> dict[str, Any]:
+        """The holders sign a new body; only it and ``known_by`` learn of it."""
+        predecessor = self.bundle(known_by[0])
+        base = authority_from_runtime_bundle(predecessor)
+        (port,) = free_ports(1)
+        now = clock()
+        targets = [
+            *predecessor["peer_transport"]["targets"],
+            next(
+                row
+                for other in LABELS
+                if other != known_by[0]
+                for row in self.bundle(other)["peer_transport"]["targets"]
+                if row["embodiment_id"] == self.ids[known_by[0]]
+            ),
+        ]
+        preparation_root = self.base / f"{label}-preparation"
+        preparation = create_target_preparation(
+            preparation_root,
+            base,
+            {
+                "schema": "dm.operator.rebirth-target-profile/v1",
+                "label": label,
+                "body_ref": f"codex:{label}:synthetic",
+                "principal_id": f"synthetic@{label}",
+                "listen_host": "127.0.0.1",
+                "listen_port": port,
+                "advertised_endpoint": f"http://127.0.0.1:{port}/dm-peer/v1",
+                "targets": sorted(targets, key=lambda row: row["embodiment_id"]),
+            },
+            lambda: bytearray(password(label)),
+            created_at_ms=now,
+            expires_at_ms=now + 60_000,
+        )
+        request = json.loads((preparation_root / "request.json").read_bytes())
+        activation = authorize_from_root_custody(
+            request,
+            base,
+            self.ceremony / "offline/root-custody.json",
+            lambda: bytearray(ROOT_PASSWORD),
+            issued_at_ms=now + 1,
+        )
+        package = self.base / f"{label}-package"
+        activate_target_runtime(
+            package,
+            preparation_root,
+            preparation,
+            request,
+            activation,
+            predecessor,
+            lambda: bytearray(password(label)),
+        )
+        for known in known_by:
+            self.write_bundle(
+                known,
+                apply_activation_to_runtime_bundle(
+                    self.bundle(known),
+                    activation,
+                    base,
+                    target_endpoint=f"http://127.0.0.1:{port}/dm-peer/v1",
+                ),
+            )
+        self.roots[label] = package / "runtime"
+        (self.roots[label] / upgrade.LOCK).touch(mode=0o600)
+        self.ids[label] = self.bundle(label)["local_origin"]["embodiment_id"]
+        time.sleep(0.05)
+        return activation
 
     @contextmanager
     def serving(self, label: str) -> Iterator[tuple[HostedRuntime, int]]:
@@ -507,6 +580,98 @@ class AuthorityDeliveryTests(unittest.TestCase):
         with self.assertRaises(AuthorityChainError) as raised:
             verify_chain(raw, bundle)
         self.assertEqual(raised.exception.code, "authority_update_needs_endpoint")
+
+    def current(self, label: str) -> str:
+        return authority_from_runtime_bundle(self.bundle(label)).manifest.digest
+
+    def test_an_absent_body_learns_an_enrollment_and_confirms_it(self) -> None:
+        self.enroll("epsilon", known_by=("alpha", "delta", "gamma"))
+        enrolled = self.current("epsilon")
+        with self.serving("alpha"):
+            refused = self.pull("beta", "alpha")
+            self.assertEqual(refused["error"]["code"], "authority_update_pending")
+            self.assertEqual(self.apply("beta")["state"], "applied")
+            self.assertIsNone(self.pull("beta", "alpha").get("error"))
+        self.assertEqual(
+            self.bundle("beta")["manifest"], self.bundle("alpha")["manifest"]
+        )
+        route = next(
+            row
+            for row in self.bundle("alpha")["peer_transport"]["targets"]
+            if row["embodiment_id"] == self.ids["epsilon"]
+        )
+        self.assertIn(route, self.bundle("beta")["peer_transport"]["targets"])
+        self.assertEqual(siblings_heard(self.roots["epsilon"], enrolled), {})
+        with self.serving("epsilon"):
+            self.assertIsNone(self.pull("beta", "epsilon").get("error"))
+        self.assertEqual(
+            set(siblings_heard(self.roots["epsilon"], enrolled)), {self.ids["beta"]}
+        )
+        # A later epoch still holds the enrollment; an earlier one never did.
+        self.retire("gamma", known_by=("epsilon",))
+        self.assertEqual(
+            set(siblings_heard(self.roots["epsilon"], enrolled)), {self.ids["beta"]}
+        )
+        self.assertEqual(
+            siblings_heard(self.roots["epsilon"], self.current("epsilon")), {}
+        )
+        with self.assertRaises(AuthorityChainError):
+            siblings_heard(self.roots["epsilon"], "0" * 64)
+
+    def test_a_request_under_the_earlier_manifest_confirms_nothing(self) -> None:
+        self.enroll("epsilon", known_by=("alpha", "delta", "gamma"))
+        # beta knows the address but not the enrollment.
+        with self.serving("alpha") as (_runtime, port):
+            refused = self.post(port, self.envelope("beta", "alpha"))
+        self.assertEqual(refused[:2], (400, CHAIN_CONTENT_TYPE))
+        self.assertEqual(siblings_heard(self.roots["alpha"], self.current("alpha")), {})
+
+    def test_a_route_only_fills_a_missing_address(self) -> None:
+        self.enroll("epsilon", known_by=("alpha",))
+        good = json.loads(chain_document(self.bundle("alpha"), 0) or b"")
+        self.assertEqual(
+            [row["embodiment_id"] for row in good["routes"]], [self.ids["epsilon"]]
+        )
+        own = self.bundle("beta")["peer_transport"]["targets"]
+        route = good["routes"][0]
+
+        def offered(routes: Any) -> bytes:
+            return canonical_bytes({**good, "routes": routes})
+
+        moved = {**own[0], "endpoint": "http://127.0.0.1:9/dm-peer/v1"}
+        stranger = {**route, "embodiment_id": "embodiment:nobody"}
+        result = verify_chain(offered([moved, stranger, route]), self.bundle("beta"))
+        assert result.candidate is not None
+        self.assertEqual(
+            result.candidate["peer_transport"]["targets"],
+            sorted([*own, route], key=lambda row: row["embodiment_id"]),
+        )
+        unusable: dict[str, Any] = {
+            "none": [],
+            "not a list": {"x": 1},
+            "not rows": ["x"],
+            "no address": [{"embodiment_id": self.ids["epsilon"]}],
+            "not an address": [{**route, "endpoint": "file:///etc/passwd"}],
+            "extra field": [{**route, "note": "x"}],
+            "the address of another body": [{**route, "endpoint": own[0]["endpoint"]}],
+        }
+        for name, routes in unusable.items():
+            with (
+                self.subTest(name),
+                self.assertRaises(AuthorityChainError) as raised,
+            ):
+                verify_chain(offered(routes), self.bundle("beta"))
+            self.assertEqual(
+                raised.exception.code, "authority_update_needs_endpoint", name
+            )
+
+    def test_an_enrollment_with_a_signature_that_does_not_hold(self) -> None:
+        self.enroll("epsilon", known_by=("alpha",))
+        value = json.loads(chain_document(self.bundle("alpha"), 0) or b"")
+        value["history"][0]["successor"]["signatures"][0]["value"] = "A" * 86
+        with self.assertRaises(AuthorityChainError) as raised:
+            verify_chain(canonical_bytes(value), self.bundle("beta"))
+        self.assertEqual(raised.exception.code, "authority_chain_rejected")
 
     def pending_update(self) -> None:
         self.retire("gamma", known_by=("alpha",))

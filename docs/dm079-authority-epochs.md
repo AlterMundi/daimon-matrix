@@ -152,7 +152,9 @@ where that caller was active, is refused with the public signed chain:
 
 - HTTP 400, `Content-Type: application/vnd.daimon.authority-chain+jcs`;
 - a canonical `dm.we.authority-chain/v1` document: the current public authority
-  and the history suffix that starts at the manifest the caller named.
+  and the history suffix that starts at the manifest the caller named. When that
+  suffix enrolls bodies, `routes` adds the address at which the sender reaches
+  each of them.
 
 The envelope signature is checked before anything is decided. The chain holds no
 private key and travels without encryption of its own: its integrity is the
@@ -169,9 +171,18 @@ transition signature holds. The refused call then answers one fixed code:
 | `authority_update_pending` | valid; retained as `authority-update.json`. Retry once, with a new request id, after the body restarts |
 | `embodiment_retired` | the holders retired this body; retained as evidence and never applied |
 | `authority_chain_rejected` | not linked or not signed; nothing changed |
-| `authority_update_needs_endpoint` | it enrolls a body and carries no address for it; nothing changed. The owner's enrollment rollout installs it |
+| `authority_update_needs_endpoint` | it enrolls a body and carries no usable address for it; nothing changed. The owner's enrollment rollout installs it |
 | `authority_update_not_retained` | valid, but the private file could not be written |
 | `peer_transport_rejected` | the empty refusal, as before |
+
+`routes` is the one unsigned part. It names a route, never an authority: a peer
+envelope is sealed to the credential the holders signed, so a wrong address
+reaches nobody and the owner corrects it. An address the receiver already has is
+never replaced, and routes for other bodies are ignored.
+
+`siblings_heard` reads, from the answers this body kept, which siblings already
+proved with their own signature that they hold a given epoch. That is how a body
+that was away confirms an enrollment: by its first exchange after catching up.
 
 Siblings can be behind each other, so the order in which chains arrive decides
 nothing. A verified retirement stays, and is the answer to every later delivery.
