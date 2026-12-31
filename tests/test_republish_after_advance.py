@@ -37,7 +37,7 @@ def _bundle_path(runtime: Any) -> Path:
     return Path(runtime.state_root) / "runtime.json"
 
 
-def advance_manifest(runtime: Any) -> Any:
+def advance_manifest(runtime: Any, name: str = "fresh") -> Any:
     """Enroll one additional embodiment for real and reload the runtime."""
 
     from daimon_matrix.operator_rebirth import (
@@ -52,16 +52,16 @@ def advance_manifest(runtime: Any) -> Any:
     now = runtime.service.clock()
     request = create_enrollment_request(
         base,
-        signing_seed=_seed("republish:fresh-signing"),
-        encryption_private=_seed("republish:fresh-encryption"),
-        transport_seed=_seed("republish:fresh-transport"),
-        body_ref="cluster:daimonmatrix:republish-fresh",
-        embodiment_id="embodiment:republish:fresh",
-        incarnation_id="incarnation:republish:fresh:0",
-        principal_id="compaii@republish-fresh",
+        signing_seed=_seed(f"republish:{name}-signing"),
+        encryption_private=_seed(f"republish:{name}-encryption"),
+        transport_seed=_seed(f"republish:{name}-transport"),
+        body_ref=f"cluster:daimonmatrix:republish-{name}",
+        embodiment_id=f"embodiment:republish:{name}",
+        incarnation_id=f"incarnation:republish:{name}:0",
+        principal_id=f"compaii@republish-{name}",
         created_at_ms=now + 10,
         expires_at_ms=now + 60_010,
-        nonce=_seed("republish:fresh-request"),
+        nonce=_seed(f"republish:{name}-request"),
     )
     activation = authorize_enrollment_request(
         request,
