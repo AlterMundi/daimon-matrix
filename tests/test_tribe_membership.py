@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import copy
+import http.server
 import json
 import os
 import stat
@@ -1004,6 +1005,97 @@ class RetiredSignerTests(Fixture):
 
     def test_a_removal_reaches_a_host_that_never_met_the_co_signing_body(self) -> None:
         self.spread(knew_key=False, new_body=True)
+
+    def test_the_authority_of_a_known_being_is_read_before_the_records(self) -> None:
+        def by_second(body: dict[str, Any]) -> dict[str, Any]:
+            signature = b64url(self.second(domain_bytes(body["schema"], body)))
+            kid = steward_kid(self.second_public)
+            return with_steward(body, {"kid": kid, "signature": signature})
+
+        admission = self.admit(
+            self.member,
+            "bob@host-b",
+            steward=self.second,
+            steward_public=self.second_public,
+        )
+        off, registry = self.host("off")
+        source, published = self.host("source")
+        for each in (registry, published):
+            self.assertEqual(each.adopt_all([self.policy, self.key, admission])[1], [])
+        self.founder.enroll("omega")
+        omega = "embodiment:founder-omega"
+        index = self.founder.bodies.index(omega)
+        source.adopt(self.founder.publication(), source="peer")
+        # Another tribe's policy, co-signed by the new body; the pinned key then
+        # retires, and a third key added under that policy signs the removal.
+        third = seed("steward-third")
+        third_public = ed25519_public(third)
+        other = sign_policy(
+            tribe_ref=OTHER_TRIBE,
+            steward=self.steward,
+            steward_public=self.steward_public,
+            co_signer_being_ref=self.founder.ref,
+            co_signer=(omega, self.founder.signer(index)),
+            issued_at_ms=NOW,
+        )
+        added = {**self.key_change("add", third_public), "tribe_ref": OTHER_TRIBE}
+        removal = sign_removal(
+            tribe_ref=OUR_TRIBE,
+            admission_id=admission["record"]["admission_id"],
+            being_ref=self.member.ref,
+            signer=seed_signer(third),
+            signer_public=third_public,
+            issued_at_ms=NOW,
+        )
+        for record in (
+            other,
+            by_second(self.key_change("retire", self.steward_public)),
+            by_second(added),
+            removal,
+        ):
+            self.assertIsNotNone(published.adopt(record))
+        off.fetch(
+            self.serve(membership=published, authorities=[self.founder.publication()])
+        )
+        self.assertEqual(registry.records(), published.records())
+        self.assertEqual(self.homes(registry), {})
+        off.close()
+        registry.close()
+        self.assertEqual(self.homes(self.host("off")[1]), {})
+
+    def test_a_reading_that_fails_is_never_an_empty_publication(self) -> None:
+        answers = {
+            "publication_unreadable": (200, b"[]", 2),
+            "publication_cut_short": (200, b'{"bindings":[]}', 400),
+            "publication_refused": (404, b"{}", 2),
+        }
+        directory, _ = self.host("off")
+        for code, (status, raw, announced) in answers.items():
+
+            class Handler(http.server.BaseHTTPRequestHandler):
+                answer = (status, raw, announced)
+
+                def log_message(self, *_: Any) -> None:
+                    return
+
+                def do_GET(self) -> None:
+                    self.send_response(self.answer[0])
+                    self.send_header("Content-Length", str(self.answer[2]))
+                    self.end_headers()
+                    self.wfile.write(self.answer[1])
+
+            server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            url = f"http://127.0.0.1:{server.server_address[1]}{INTAKE_PATH}"
+            with self.subTest(code=code):
+                self.assertEqual(directory.fetch(url), 0)
+                self.assertEqual(directory.unread[url], code)
+            server.shutdown()
+            server.server_close()
+            thread.join(5)
+            directory.fetch(url)
+            self.assertEqual(directory.unread[url], "publication_no_answer")
 
     def test_a_key_added_by_a_retired_pinned_key_is_pending(self) -> None:
         # A host may have met the retirement and missed another key's addition.

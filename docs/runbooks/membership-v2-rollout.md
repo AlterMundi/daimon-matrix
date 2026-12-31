@@ -177,16 +177,15 @@ the admissions are reviewed afterwards.
    and unit stopped; there is no operator command for it). The others, also
    those that were off, take them when they read it.
 4. `python -m daimon_matrix.steward_passkey check --pinned <key in
-   membership.steward> --publication <its bindings, read again>` ends with 0
-   when any host can adopt all of it. Otherwise it names each pending record and
-   who signs it again (`co_signer`: an active CompAII body, with no act of the
-   steward; `steward`: an active key). The retirement is done only when it ends
-   with 0. Until then, say that those decisions are pending: a host that was off
-   may keep a removed member.
-
-The publication must be of a host of the co-signer, which is the one that
-publishes the co-signer's authority. A host that was off settles once it has
-read one.
+   membership.steward> --publication <its bindings, read again>` names each
+   record that still has to be signed again and by whom (`co_signer`: an active
+   CompAII body, with no act of the steward; `steward`: an active key), and ends
+   with 0 when there is none. The publication must be of a host of the
+   co-signer, which is the one that publishes the co-signer's authority.
+5. Read `GET /dm-mailbox/v1/bindings` of every member host. A removal is in force
+   on a host only when that host lists it. Until each one does, say that it is
+   pending there and name the host: a host that was off may keep a removed
+   member, also when `check` ended with 0.
 
 ## Receipts to retain (per body)
 

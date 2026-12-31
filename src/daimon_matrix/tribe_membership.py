@@ -616,11 +616,9 @@ class MembershipRegistry:
 
         The one check of `prepare`, and of `check` and `retire` in
         `daimon_matrix.steward_passkey` (§2.2). On an empty registry it answers
-        for a host that starts from the pinned key. When both are empty, a host
-        that was off at any earlier point can adopt all of it too, with the same
-        roster: every signer is active today, so it is never one that such a host
-        already saw retire, and the chain of keys starts at the pinned key or at
-        the co-signer.
+        for a host that starts from the pinned key, and asks that every signer
+        is active today. It helps whoever publishes; it does not certify what
+        another host, with its own past, has adopted or will adopt.
 
         `pending` names the records whose only defect is a signer not active any
         more (`steward`, `co_signer`): the same text can be signed again.

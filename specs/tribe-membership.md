@@ -86,13 +86,13 @@ addition of a steward key (§3.2).
   has it.
 - Both copies are the same record, and the one that holds today spreads by
   itself (§4).
-- **One rule covers every combination of retirements.** What a current host
-  publishes can be adopted whole by a host that starts from the pinned key, with
-  the co-signer's present authority, and every signer in it is active. A host
-  that was off at any earlier point then adopts it whole too, with the same
-  roster. Until that holds, the decisions affected are pending, not propagated.
-  `python -m daimon_matrix.steward_passkey check` answers it from the
-  publication of a current host and names each pending record with its signer.
+- What a current host publishes should be adoptable whole by a host that starts
+  from the pinned key, with the co-signer's present authority and every signer in
+  it active. `python -m daimon_matrix.steward_passkey check` answers that from
+  the publication and names each pending record with its signer. It helps whoever
+  publishes. It does not certify what another host will adopt: **a removal is in
+  force on a host only when that host publishes it**, and until then it is
+  pending there.
 - `prepare` asks the same check about every record it packs. If the
   only defect of any of them is that a signer is not active for this host, it
   publishes no application and names each one with that signer
@@ -259,13 +259,19 @@ host reads a peer's publication it:
    place of the one held only when a host that arrives today would refuse the
    one held and accept the new one; otherwise nothing changes. Replacing a proof
    changes no member, no removal and no key, and its receipt keeps the
-   signatures it replaced (`replaces`). When step 2 brings a newer authority,
-   the records are read again with it at once;
+   signatures it replaced (`replaces`). The newer authority of a being this
+   host already trusts is adopted before the records;
 2. adopts the authority of a being it never saw when the published history
    contains an epoch whose manifest hash is pinned by an active admission
    (`anchor` recorded in the adoption receipt); later revisions keep using the
    #595 successor rule;
 3. accepts the being's address binding once its authority is known.
+
+A publication is at most 16 MiB, for whoever serves it and whoever reads it. A
+host whose publication is larger answers `publication_too_large` instead. A
+reading that fails is named (`publication_no_answer`, `publication_too_large`,
+`publication_cut_short`, `publication_unreadable`, `publication_refused`,
+`publication_endpoint_invalid`) and is never taken for an empty publication.
 
 Each adoption leaves a receipt (`dm.tribe.membership-adoption/v1`, signed by the
 host's mailbox key) with the record digest and its source. There is no per-host

@@ -35,7 +35,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from daimon_core.canonical import b64url, domain_bytes, unb64url
+from daimon_core.canonical import b64url, canonical_bytes, domain_bytes, unb64url
 
 KEY_SCHEMA = "dm.tribe.steward-key/v1"
 BATCH_SCHEMA = "dm.tribe.steward-batch/v1"
@@ -602,10 +602,10 @@ def _write(value: Any) -> None:
 def _undelivered(pinned: StewardKey, publication: Any) -> int:
     """Name what a host that starts from the pinned key could not adopt; how many.
 
-    While this is not zero, the decisions named are pending: another host may
-    still hold the roster of before.
+    A help for whoever publishes: it says what still has to be signed again. It
+    never says that a decision arrived: each host answers that for itself.
     """
-    from .mailbox import active_body_keys
+    from .mailbox import PUBLICATION_BYTES, active_body_keys
     from .operator_messaging import public_authority_history
     from .tribe_membership import MembershipRegistry
 
@@ -636,15 +636,16 @@ def _undelivered(pinned: StewardKey, publication: Any) -> int:
     for record_id, code in refused.items():
         sys.stderr.write(f"PENDING {record_id}: refused, {code}\n")
     total = len(set(pending) | set(refused))
-    if total:
+    size = len(canonical_bytes(dict(publication)))
+    if size > PUBLICATION_BYTES:
         sys.stderr.write(
-            f"{total} of {len(publication['membership'])} records are pending, not"
-            " propagated: a host that was off may keep a removed member\n"
+            f"PENDING all: {size} bytes, a host reads {PUBLICATION_BYTES} at most\n"
         )
-    else:
-        sys.stderr.write(
-            f"all {len(publication['membership'])} records can be adopted by any host\n"
-        )
+        total = len(publication["membership"])
+    sys.stderr.write(
+        f"{len(publication['membership'])} records published, {total} pending."
+        " A removal is in force on a host only when that host publishes it.\n"
+    )
     return total
 
 
@@ -668,7 +669,13 @@ def _retirement_request(arguments: argparse.Namespace) -> dict[str, Any]:
     pinned = StewardKey.parse(_load(arguments.pinned))
     publication = _load(arguments.publication)
     # What is pending already. It never holds back the retirement.
-    _undelivered(pinned, publication)
+    try:
+        _undelivered(pinned, publication)
+    except PasskeyError as error:
+        if not arguments.key_only:
+            raise
+        sys.stderr.write(f"{error.code}: nothing but the retirement was looked at\n")
+        publication = {"membership": []}
     try:
         listed = signed_by_steward_key(publication["membership"], retiring.kid)
         documents = [
@@ -737,7 +744,7 @@ def main(argv: list[str] | None = None) -> int:
     retire.add_argument("--key", required=True, help="descriptor of the key that signs")
     retire.add_argument("--retire", required=True, help="the key to retire, published")
     check = commands.add_parser(
-        "check", help="whether every host can adopt what a current host publishes"
+        "check", help="what a current host publishes that has to be signed again"
     )
     for command in (retire, check):
         command.add_argument(
