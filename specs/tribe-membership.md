@@ -284,6 +284,11 @@ relayed through the Refactor conversation):
   signed bindings, as published at `/dm-mailbox/v1/bindings`). Host
   configuration does not add a sibling; the former `mailbox.we` list is still
   accepted in existing applications and ignored.
+- A being with bodies on several hosts publishes, at each host, the signed
+  bindings of all its own addresses it can verify, so a peer that reads one of
+  its hosts can verify mail from the others without configuring them. They stay
+  the statements the serving bodies signed; a host only relays them, never
+  another being's, and never lets a relayed one replace the address it serves.
 - `route_within_being` is reachable through the messaging reply grant: daemon
   `messaging.reply` with `schema: "dm.mailbox.route-request/v1"`
   (`channel_id`, `message_id`, `to`), the MCP tool `messaging_route` and
@@ -334,7 +339,9 @@ harness name enters an address.
   the new holder with `route_within_being`), and the new holder's `listen`
   moves to the peer-facing intake. Each change is one signed application
   generation (`configure_group_mailbox` on a v4 application may change only
-  `listen`, `sequence_floor` and `echo`). The new holder's
+  `listen`, `sequence_floor` and `echo`, and in `routes` add an address or
+  move an endpoint, which is how a host learns where the being's address on
+  another host answers). The new holder's
   `sequence_floor` continues above the old holder's numbering. Peers keep
   routing to the same endpoint; their senders' outboxes retry until the new
   holder's mailbox returns `entregado`, and an unverifiable receipt makes

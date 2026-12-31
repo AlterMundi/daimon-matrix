@@ -38,6 +38,7 @@ from daimon_matrix.mailbox import (
     Mailbox,
     MailboxChannel,
     MailboxError,
+    MailboxHost,
     Outbox,
     archive_group_history,
     bind_address,
@@ -744,6 +745,101 @@ class DeliveryToBeingTests(World):
         self.assertEqual(refused.exception.code, "route_target_unknown")
         # Another being's signed address is never a sibling either.
         self.assertNotIn("bob@host-b", integrator.siblings())
+
+    def test_peer_reading_one_host_verifies_mail_from_the_beings_other_host(
+        self,
+    ) -> None:
+        """A being's hosts republish each other's signed addresses."""
+        lane = Lane(self.founder, self.member, self.newcomer)
+        home = self.directory("home", lane)
+        home.membership.adopt(self.admit(self.founder, "founder@host-a"))
+        home.membership.adopt(self.admit(self.member, "bob@host-b"))
+        old = self.founder.binding("founder@host-a", 1)
+        for binding in (
+            self.founder.binding("founder@host-a", 0),
+            self.founder.binding("founder@host-b", 1),
+            self.member.binding("bob@host-b", 0),
+        ):
+            self.assertTrue(home.add(binding))
+        home.served = "founder@host-a"
+        mailbox = Mailbox(
+            self.root / "home.sqlite",
+            address="founder@host-a",
+            signer=self.founder.signer(0),
+            directory=home,
+        )
+        outbox = Outbox(
+            self.root / "home-outbox.sqlite",
+            sender="founder@host-a",
+            directory=home,
+            transport=lambda *_: {},
+        )
+        self.addCleanup(mailbox.close)
+        self.addCleanup(outbox.close)
+        stopping = threading.Event()
+        server, threads = MailboxHost(
+            ("127.0.0.1", 0),
+            mailbox,
+            outbox,
+            bindings=(self.founder.binding("founder@host-a", 0),),
+            directory=home,
+        ).start(stopping)
+
+        def stop() -> None:
+            stopping.set()
+            server.shutdown()
+            server.server_close()
+            for thread in threads:
+                thread.join(5)
+
+        self.addCleanup(stop)
+        url = f"http://127.0.0.1:{server.server_address[1]}{INTAKE_PATH}"
+
+        peer = self.directory("peer", lane)
+        peer.membership.adopt(self.admit(self.founder, "founder@host-a"))
+        peer.membership.adopt(self.admit(self.member, "bob@host-b"))
+        peer.add(self.member.binding("bob@host-b", 0))
+        receiving = Mailbox(
+            self.root / "peer.sqlite",
+            address="bob@host-b",
+            signer=self.member.signer(0),
+            directory=peer,
+        )
+        self.addCleanup(receiving.close)
+        payload = text_payload("desde el otro host")
+        wire = seal(
+            signer=self.founder.signer(1),
+            sender="founder@host-b",
+            recipient="bob@host-b",
+            author={
+                "being_ref": self.founder.ref,
+                "embodiment_id": self.founder.bodies[1],
+            },
+            payload=payload,
+            scope="tribe",
+        )
+        with self.assertRaises(MailboxError) as refused:
+            receiving.intake(wire, payload)
+        self.assertEqual(refused.exception.code, "sender_address_unbound")
+        # Its own statement and its sibling's; never another being's.
+        self.assertEqual(peer.fetch(url), 2)
+        self.assertEqual(
+            peer.addresses_of(self.founder.ref),
+            [
+                "founder@host-a",
+                "founder@host-b",
+            ],
+        )
+        receipt = receiving.intake(wire, payload)
+        self.assertEqual(receipt["receipt"]["state"], "entregado")
+        # A sibling still holding an older statement does not replace the
+        # address this host serves.
+        stale = self.serve(bindings=[old])
+        self.assertEqual(home.fetch(stale), 0)
+        self.assertEqual(
+            home.mailbox_key("founder@host-a"),
+            ed25519_public(self.founder.seeds[self.founder.bodies[0]]),
+        )
 
     def test_forged_route_and_foreign_we_are_refused(self) -> None:
         self.build(
