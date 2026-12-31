@@ -35,7 +35,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
-from daimon_core.canonical import b64url, domain_bytes, unb64url
+from daimon_core.canonical import b64url, canonical_bytes, domain_bytes, unb64url
 
 KEY_SCHEMA = "dm.tribe.steward-key/v1"
 BATCH_SCHEMA = "dm.tribe.steward-batch/v1"
@@ -599,6 +599,128 @@ def _write(value: Any) -> None:
     sys.stdout.write(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
 
 
+def _undelivered(pinned: StewardKey, publication: Any) -> int:
+    """Name what a host that starts from the pinned key could not adopt; how many.
+
+    A help for whoever publishes: it says what still has to be signed again. It
+    never says that a decision arrived: each host answers that for itself.
+    """
+    from .mailbox import PUBLICATION_BYTES, active_body_keys
+    from .operator_messaging import public_authority_history
+    from .tribe_membership import MembershipRegistry
+
+    if (
+        not isinstance(publication, Mapping)
+        or not isinstance(publication.get("membership"), list)
+        or not publication["membership"]
+    ):
+        raise PasskeyError("steward_publication_invalid")
+    bodies: dict[str, dict[str, bytes]] = {}
+    for authority in publication.get("authorities", []):
+        try:
+            active = public_authority_history(
+                authority["document"], authority["history"]
+            ).active
+        except Exception as error:
+            raise PasskeyError("steward_publication_invalid") from error
+        bodies[active.manifest.being_ref] = active_body_keys(active)
+    empty = MembershipRegistry(
+        None,
+        steward=pinned.published(),
+        author_keys=lambda being: bodies.get(being, {}),
+    )
+    pending, refused = empty.arrival([], publication["membership"])
+    for record_id, signers in pending.items():
+        who = " and ".join(signers)
+        sys.stderr.write(f"PENDING {record_id}: {who} must sign it again\n")
+    for record_id, code in refused.items():
+        sys.stderr.write(f"PENDING {record_id}: refused, {code}\n")
+    total = len(set(pending) | set(refused))
+    size = len(canonical_bytes(dict(publication)))
+    if size > PUBLICATION_BYTES:
+        sys.stderr.write(
+            f"PENDING all: {size} bytes, a host reads {PUBLICATION_BYTES} at most\n"
+        )
+        total = len(publication["membership"])
+    sys.stderr.write(
+        f"{len(publication['membership'])} records published, {total} pending."
+        " A removal is in force on a host only when that host publishes it.\n"
+    )
+    return total
+
+
+def _retirement_request(arguments: argparse.Namespace) -> dict[str, Any]:
+    """One request with a key's retirement and the removals to sign again.
+
+    A lost key may have signed admissions the steward never made: they are named
+    on stderr and enter the request only when asked for.
+    """
+    from .tribe_membership import (
+        MembershipError,
+        credential_body,
+        signed_by_steward_key,
+        steward_key,
+    )
+
+    signer = StewardKey.parse(_load(arguments.key))
+    retiring = StewardKey.parse(_load(arguments.retire))
+    if signer.kid == retiring.kid:
+        raise PasskeyError("steward_retire_needs_another_key")
+    pinned = StewardKey.parse(_load(arguments.pinned))
+    # What is pending already. It never holds back the retirement.
+    try:
+        try:
+            publication = _load(arguments.publication)
+        except (OSError, ValueError) as error:
+            raise PasskeyError("steward_publication_invalid") from error
+        _undelivered(pinned, publication)
+    except PasskeyError as error:
+        if not arguments.key_only:
+            raise
+        sys.stderr.write(f"{error.code}: nothing but the retirement was looked at\n")
+        publication = {"membership": []}
+    try:
+        listed = signed_by_steward_key(publication["membership"], retiring.kid)
+        documents = [
+            credential_body(
+                tribe_ref=arguments.tribe_ref,
+                steward_kid=pinned.kid,
+                action="retire",
+                credential=retiring.published(),
+                issued_at_ms=arguments.issued_at_ms,
+            )
+        ]
+    except MembershipError as error:
+        raise PasskeyError(error.code) from error
+    included = ["credentials", "removals"]
+    if arguments.with_admissions:
+        included.append("admissions")
+    if arguments.key_only:
+        included = []
+    for kind, bodies in listed.items():
+        if kind in included:
+            documents.extend(bodies)
+        for body in bodies:
+            name = (
+                f"{body['action']} {steward_key(body['credential']).kid}"
+                if kind == "credentials"
+                else f"{body['admission_id']} {body.get('home') or body['being_ref']}"
+            )
+            state = "signed again here" if kind in included else "NOT signed again"
+            sys.stderr.write(f"{kind}: {name} ({body['tribe_ref']}): {state}\n")
+    if len(documents) > MAX_BATCH:
+        sys.stderr.write(
+            f"{len(documents)} documents, {MAX_BATCH} at most in one request;"
+            " --key-only signs the retirement alone\n"
+        )
+        raise PasskeyError("passkey_batch_invalid")
+    return signing_request(
+        signer,
+        [(body["schema"], body) for body in documents],
+        issued_at_ms=arguments.issued_at_ms,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     """Public-data steps around the steward's signing page; no key material."""
     parser = argparse.ArgumentParser(prog="python -m daimon_matrix.steward_passkey")
@@ -619,6 +741,34 @@ def main(argv: list[str] | None = None) -> int:
         help="JSON list of {being_ref, authority_manifest_hash, home, endpoint}",
     )
     request.add_argument("--issued-at-ms", type=int, required=True)
+    retire = commands.add_parser(
+        "retire", help="the retirement of a steward key and what it had signed"
+    )
+    retire.add_argument("--key", required=True, help="descriptor of the key that signs")
+    retire.add_argument("--retire", required=True, help="the key to retire, published")
+    check = commands.add_parser(
+        "check", help="what a current host publishes that has to be signed again"
+    )
+    for command in (retire, check):
+        command.add_argument(
+            "--pinned", required=True, help="the steward key hosts start from"
+        )
+        command.add_argument(
+            "--publication",
+            required=True,
+            help="GET /dm-mailbox/v1/bindings of a current host of the co-signer",
+        )
+    retire.add_argument("--tribe-ref", required=True)
+    retire.add_argument("--issued-at-ms", type=int, required=True)
+    chosen = retire.add_mutually_exclusive_group()
+    chosen.add_argument(
+        "--with-admissions",
+        action="store_true",
+        help="also sign again the admissions it had signed, once reviewed",
+    )
+    chosen.add_argument(
+        "--key-only", action="store_true", help="sign the retirement and nothing else"
+    )
     attach = commands.add_parser(
         "attach", help="records with the steward signature from an assertion"
     )
@@ -666,6 +816,11 @@ def main(argv: list[str] | None = None) -> int:
                     issued_at_ms=arguments.issued_at_ms,
                 )
             )
+        elif arguments.command == "retire":
+            _write(_retirement_request(arguments))
+        elif arguments.command == "check":
+            pinned = StewardKey.parse(_load(arguments.pinned))
+            return 1 if _undelivered(pinned, _load(arguments.publication)) else 0
         else:
             signed = _load(arguments.request)
             steward = StewardKey.parse(signed["steward_key"])

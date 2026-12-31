@@ -66,7 +66,7 @@ authority (`{document, history}`, the same publication peers serve).
 - Without it, a policy naming a co-signer the host does not trust is refused
   (`membership_admission_unsigned`), and the application does not compose.
 
-### 2.2 A co-signer body that retires
+### 2.2 A signer that retires: a co-signer body or a steward key
 
 Three records carry a co-signature: the policy, the admission and the joint
 addition of a steward key (§3.2).
@@ -77,15 +77,28 @@ addition of a steward key (§3.2).
 - For a host that comes later, another active body of the same being gives the
   co-signature again, over the same text and the same steward signature. The
   steward signs nothing again: neither the text nor the decision changes.
-- Both copies carry the same text under the same record id, with different
-  signatures. A host keeps the one it adopted first. It refuses the other one
-  when it reads it from a peer (§4), which changes nothing and asks nobody for
-  an action.
-- `prepare` checks every policy, admission and steward key it packs with the
-  adoption verifier. If the only defect of any of them is that the body that
-  co-signed it is not active for this host, it publishes no application and
-  names each one (`messaging_co_signature_inactive: ` and the record ids). It
-  never co-signs: that is an act of the co-signer's body.
+- The steward's signature follows the same rule, for every record: it counts
+  while the key that made it is active for whoever verifies it for the first
+  time. For a host that comes later, the steward signs the same text again with
+  an active key, and the co-signature over that text stays good. A later host
+  cannot tell whether a record was signed before its key retired: it would only
+  have the date the signer declares, and a key may retire because someone else
+  has it.
+- Both copies are the same record, and the one that holds today spreads by
+  itself (§4).
+- What a current host publishes should be adoptable whole by a host that starts
+  from the pinned key, with the co-signer's present authority and every signer in
+  it active. `python -m daimon_matrix.steward_passkey check` answers that from
+  the publication and names each pending record with its signer. It helps whoever
+  publishes. It does not certify what another host will adopt: **a removal is in
+  force on a host only when that host publishes it**, and until then it is
+  pending there.
+- `prepare` asks the same check about every record it packs. If the
+  only defect of any of them is that a signer is not active for this host, it
+  publishes no application and names each one with that signer
+  (`messaging_signature_inactive: <record id> (co_signer)`, `(steward)` or
+  both). It never signs: that is an act of the co-signer's body or of the
+  steward.
 
 This way in exists while the co-signer has at least one active body. With none,
 nobody new enters until it has one again. That is resolved by the being's own
@@ -196,6 +209,13 @@ first key id (`steward_kid`); the other keys are added by signed records:
 - A retirement is signed by an active steward key. The last active key cannot
   be retired (`membership_steward_last_key`). A retired key signs nothing new;
   records adopted while it was active stay adopted and verify after restart.
+- What a retired key had signed is refused by a host that did not adopt it
+  before (§2.2). A **removal** refused that way leaves the removed member in
+  place on a host that has the admission, so the removals are signed again with
+  an active key in the same act as the retirement. Admissions MAY be signed
+  again before or after it, once the steward has looked at them. The retirement
+  itself never waits: a lost key is retired at once
+  (`python -m daimon_matrix.steward_passkey retire`).
 - The record id is `credential:<action>:<kid>`; a key once added is never
   added again (`membership_record_conflict`). Receivers adopt credential
   records like any other (§4), before admissions and removals; a publication
@@ -232,14 +252,26 @@ Every host publishes, at `GET /dm-mailbox/v1/bindings`, the membership records
 it has adopted next to its signed bindings and its being's authority. When a
 host reads a peer's publication it:
 
-1. adopts policies, then admissions, then removals, each only after verifying
-   it under §3; identical bytes are a no-op and a conflicting record with the
-   same id is refused;
+1. adopts policies, then steward key changes, admissions and removals, each only
+   after verifying it under §3. A record is its text, and the signatures are the
+   proof of it. The first text adopted under an id is final: another one is
+   refused. Another proof of the same text is never a conflict. It takes the
+   place of the one held only when a host that arrives today would refuse the
+   one held and accept the new one; otherwise nothing changes. Replacing a proof
+   changes no member, no removal and no key, and its receipt keeps the
+   signatures it replaced (`replaces`). The newer authority of a being this
+   host already trusts is adopted before the records;
 2. adopts the authority of a being it never saw when the published history
    contains an epoch whose manifest hash is pinned by an active admission
    (`anchor` recorded in the adoption receipt); later revisions keep using the
    #595 successor rule;
 3. accepts the being's address binding once its authority is known.
+
+A publication is at most 16 MiB, for whoever serves it and whoever reads it. A
+host whose publication is larger answers `publication_too_large` instead. A
+reading that fails is named (`publication_no_answer`, `publication_too_large`,
+`publication_cut_short`, `publication_unreadable`, `publication_refused`,
+`publication_endpoint_invalid`) and is never taken for an empty publication.
 
 Each adoption leaves a receipt (`dm.tribe.membership-adoption/v1`, signed by the
 host's mailbox key) with the record digest and its source. There is no per-host
@@ -411,16 +443,14 @@ A **new being** has no v3 application to rebuild: its v4 application is
 prepared directly by the ordinary `prepare` operation (no `archive`, no
 transport secret files), with `co_signers` when it does not yet trust the
 tribe's co-signer (§2.1), and served by its admitted native daemon. It learns
-the members, their authorities and bindings from peers' publications (§4), so
-it needs no `records`, with one exception: when a body that co-signed any
-current record has retired, peers still publish that body's signature, which a
-new host does not accept. The application then carries the policies and, in
-`records`, all the other records a current host has adopted, removals
-included, co-signed again where needed (§2.2) and unchanged otherwise. None is
-left out: an admission needs the addition of the steward key that signed it,
-and a removal left out can be lost, because the host may later accept the
-admission from a peer and not its removal. If one of them does not verify, the
-application is refused and the being does not enter with a different roster.
+the members, their authorities and bindings from peers' publications (§4). The
+application always carries the policies and, in `records`, all the other records
+a current host has adopted, removals included, signed again where needed (§2.2)
+and unchanged otherwise. None is left out: an admission needs the addition of
+the steward key that signed it, and a removal left out can be lost, because the
+host may later accept the admission from a peer and not its removal. If one of
+them does not verify, the application is refused and the being does not enter
+with a different roster.
 
 A v4 runtime never composes the legacy group, its roster, its reader gates or
 its relationship snapshot. A v3 application that carries a mailbox is refused

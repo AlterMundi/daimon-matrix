@@ -2179,8 +2179,8 @@ def _compose_tribe_mailbox(
     from .local_api import LocalCapability
     from .mailbox import (
         ArchivedHistory,
-        CoSignatureInactive,
         MailboxError,
+        SignatureInactive,
         compose_mailbox,
     )
     from .service import MESSAGING_METHODS, MessagingServiceContext
@@ -2252,9 +2252,13 @@ def _compose_tribe_mailbox(
             archive=archive,
             labels=service.labels,
         )
-    except CoSignatureInactive as error:
+    except SignatureInactive as error:
         raise MessagingConfigError(
-            "messaging_co_signature_inactive: " + ", ".join(error.records)
+            "messaging_signature_inactive: "
+            + ", ".join(
+                f"{record_id} ({' and '.join(signers)})"
+                for record_id, signers in error.records.items()
+            )
         ) from error
     except MailboxError as error:
         raise MessagingConfigError("messaging_mailbox_rejected") from error

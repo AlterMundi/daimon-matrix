@@ -11,6 +11,7 @@ const ASSERTION_SCHEMA = "dm.tribe.steward-assertion/v1";
 const POLICY = "dm.tribe.admission-policy/v1";
 const ADMISSION = "dm.tribe.admission/v1";
 const REMOVAL = "dm.tribe.removal/v1";
+const CREDENTIAL = "dm.tribe.steward-credential/v1";
 
 const $ = (id) => document.getElementById(id);
 const encoder = new TextEncoder();
@@ -228,9 +229,16 @@ function renderRequest(request, verified) {
   const docs = request.documents;
   const homes = new Map();
   for (const doc of docs) {
-    if (doc.schema === ADMISSION) homes.set(doc.body.being_ref, doc.body.home);
+    if (doc.schema === ADMISSION) {
+      homes.set(doc.body.being_ref, doc.body.home);
+      homes.set(doc.body.admission_id, doc.body.home);
+    }
   }
   const label = (ref) => homes.get(ref) || "un miembro (" + ref.slice(-6) + ")";
+  const day = (ms) => new Date(ms).toLocaleDateString("es-AR", { day: "numeric", month: "long", year: "numeric" });
+  // A document made before this request says its own date.
+  const earlier = (doc) => doc.body.issued_at_ms === verified.batch.issued_at_ms
+    ? "" : "Es un documento de antes, del " + day(doc.body.issued_at_ms) + ".";
   const container = $("documents");
   container.replaceChildren();
   const admissions = docs.filter((d) => d.schema === ADMISSION);
@@ -251,22 +259,38 @@ function renderRequest(request, verified) {
       : "Entran estos " + admissions.length + " miembros a la tribu"));
     card.append(element("p", "quiet", "Cada uno con la dirección donde recibe los mensajes de la tribu:"));
     const list = element("ol", "members");
-    for (const doc of admissions) list.append(element("li", "address", doc.body.home));
+    for (const doc of admissions) {
+      const item = element("li", "address", doc.body.home);
+      if (earlier(doc)) item.append(element("p", "quiet", earlier(doc)));
+      list.append(item);
+    }
     card.append(list);
     container.append(card);
   }
   for (const doc of docs.filter((d) => d.schema === REMOVAL)) {
     const card = element("div", "doc");
     card.append(element("h3", "", "Sale de la tribu"));
-    card.append(element("p", "address", label(doc.body.being_ref)));
+    card.append(element("p", "address", homes.get(doc.body.admission_id) || "un miembro (" + doc.body.being_ref.slice(-6) + ")"));
+    if (earlier(doc)) card.append(element("p", "quiet", earlier(doc)));
+    container.append(card);
+  }
+  for (const doc of docs.filter((d) => d.schema === CREDENTIAL)) {
+    const card = element("div", "doc");
+    const retires = doc.body.action === "retire";
+    card.append(element("h3", "", retires ? "Se retira una llave tuya" : "Se suma una llave tuya"));
+    card.append(element("p", "", retires
+      ? "Cuando las máquinas de la tribu lo reciban, esa llave no va a servir más para firmar."
+      : "Cuando las máquinas de la tribu lo reciban, también vas a poder firmar con esa llave."));
+    const key = doc.body.credential;
+    card.append(element("p", "quiet", "Termina en " + (typeof key === "string" ? key : key.credential_id).slice(-6) + "."));
+    if (earlier(doc)) card.append(element("p", "quiet", earlier(doc)));
     container.append(card);
   }
   const total = docs.length;
   $("request-intro").textContent = total === 1
     ? "Vas a firmar 1 documento con un solo toque:"
     : "Vas a firmar " + total + " documentos con un solo toque:";
-  const when = new Date(verified.batch.issued_at_ms);
-  $("request-date").textContent = "Preparado el " + when.toLocaleDateString("es-AR", { day: "numeric", month: "long", year: "numeric" }) + ".";
+  $("request-date").textContent = "Preparado el " + day(verified.batch.issued_at_ms) + ".";
   const details = $("request-details");
   details.replaceChildren();
   const add = (name, value) => { details.append(element("dt", "", name), element("dd", "", value)); };
@@ -275,7 +299,7 @@ function renderRequest(request, verified) {
   add("Lote (desafío)", request.batch_sha256);
   docs.forEach((doc, i) => {
     add((i + 1) + ". " + doc.schema, verified.batch.items[i].sha256 + (doc.body.being_ref ? " · " + doc.body.being_ref : "") +
-      (doc.body.authority_manifest_hash ? " · manifiesto " + doc.body.authority_manifest_hash : ""));
+      (doc.body.authority_manifest_hash ? " · manifiesto " + doc.body.authority_manifest_hash : "") + " · tribu " + doc.body.tribe_ref);
   });
   $("request-status").hidden = true;
   $("request").hidden = false;

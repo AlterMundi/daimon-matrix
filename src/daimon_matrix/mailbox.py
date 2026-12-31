@@ -25,6 +25,7 @@ import http.client
 import json
 import re
 import sqlite3
+import sys
 import threading
 import time
 import uuid
@@ -81,6 +82,9 @@ MAX_BACKOFF_SECONDS = 3600.0
 # Consumed payloads stay readable this long after the integrator took them.
 TAKEN_RETENTION_MS = 30 * 24 * 3600 * 1000
 INTAKE_PATH = "/dm-mailbox/v1/intake"
+# What a host publishes at BINDINGS_PATH, whole: the reader's limit is also the
+# publisher's, which refuses to serve what no reader could read.
+PUBLICATION_BYTES = 16 * 1024 * 1024
 BINDINGS_PATH = "/dm-mailbox/v1/bindings"
 ADOPTION_SCHEMA = "dm.mailbox.authority-adoption/v1"
 # Rounds of the retry loop between refreshes asked for by an unknown author.
@@ -123,11 +127,11 @@ class MailboxError(ValueError):
         self.code = code
 
 
-class CoSignatureInactive(MailboxError):
-    """Application records whose co-signer body is not active; `records` names them."""
+class SignatureInactive(MailboxError):
+    """Application records signed by a signer not active: record id -> signers."""
 
-    def __init__(self, records: list[str]) -> None:
-        super().__init__("membership_co_signature_inactive")
+    def __init__(self, records: dict[str, list[str]]) -> None:
+        super().__init__("membership_signature_inactive")
         self.records = records
 
 
@@ -1061,6 +1065,21 @@ class Outbox:
         }
 
 
+def active_body_keys(authority: Any) -> dict[str, bytes]:
+    """Embodiment id -> signing key of each active body of one authority epoch."""
+    keys: dict[str, bytes] = {}
+    for row in authority.manifest.value["embodiments"]:
+        if row.get("status") != "active":
+            continue
+        credential = authority.credentials.get(row["embodiment_credential_id"])
+        try:
+            public = credential["body"]["signing_key"]["public"]
+            keys[row["embodiment_id"]] = unb64url(public, length=32)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return keys
+
+
 class LaneDirectory:
     """Directory over a verified tribe lane plus signed address bindings.
 
@@ -1106,6 +1125,8 @@ class LaneDirectory:
         self.served: str | None = None
         # Where each address answers now; a route may appear, move or end.
         self.route: Callable[[str], str | None] = lambda address: None
+        # Why the last reading of an endpoint gave nothing, by endpoint.
+        self.unread: dict[str, str] = {}
         # The endpoint whose last reading gave each statement held (`confirmed`).
         self._read_at: dict[str, str] = {}
         self._adopted: dict[str, Any] = {}
@@ -1367,22 +1388,30 @@ class LaneDirectory:
         The serving host is the authority for its address: while its statement
         is `confirmed`, a copy relayed by another host never replaces it. What
         an endpoint gave is what its last reading gave, nothing if it did not
-        answer; what was learned still verifies mail.
+        answer; what was learned still verifies mail. A reading that fails is
+        never an empty publication: `unread` keeps its code until one succeeds.
         """
-        published = self._read(endpoint, timeout)
+        published: dict[str, Any] = {}
+        try:
+            published = self._read(endpoint, timeout)
+            self.unread.pop(endpoint, None)
+        except MailboxError as error:
+            self.unread[endpoint] = error.code
         records = published.get("membership", [])
         authorities = published.get("authorities", [])
         listed = published.get("bindings", [])
-        # Membership first: an admission anchors the authority of a new member.
-        if self.membership is not None and isinstance(records, list):
+        # The beings known already come first: a record may be signed by a body
+        # of theirs this host never met, and adopting others before it (a steward
+        # key's retirement) can put it out of reach. Then membership, since an
+        # admission anchors the authority of a new member; then that authority,
+        # so a binding signed by a newly adopted body counts.
+        self._adopt_authorities(authorities, endpoint)
+        if self.membership is not None:
             self.membership.adopt_all(records, source=endpoint)
-        # Authorities next: a binding signed by a newly adopted body then counts.
-        for publication in authorities[:16] if isinstance(authorities, list) else []:
-            with contextlib.suppress(MailboxError):
-                self.adopt(publication, source=endpoint)
+        self._adopt_authorities(authorities, endpoint)
         accepted = 0
         read_at = {a: at for a, at in self._read_at.items() if at != endpoint}
-        for binding in listed[:256] if isinstance(listed, list) else []:
+        for binding in listed[:256]:
             body = binding.get("binding") if isinstance(binding, Mapping) else None
             address = body.get("address") if isinstance(body, Mapping) else None
             if not isinstance(address, str) or address == self.served:
@@ -1395,6 +1424,11 @@ class LaneDirectory:
         self._read_at = read_at
         return accepted
 
+    def _adopt_authorities(self, publications: list[Any], endpoint: str) -> None:
+        for publication in publications[:16]:
+            with contextlib.suppress(MailboxError):  # unknown yet, or not newer
+                self.adopt(publication, source=endpoint)
+
     def confirmed(self, address: str) -> bool:
         """Whether the last reading of the address's present route gave it.
 
@@ -1405,10 +1439,10 @@ class LaneDirectory:
         return endpoint is not None and self._read_at.get(address) == endpoint
 
     def _read(self, endpoint: str, timeout: float) -> dict[str, Any]:
-        """One host's publication, or an empty one when it does not answer."""
+        """One host's publication, whole, or the reason it could not be read."""
         parts = urlsplit(endpoint)
         if parts.scheme not in ("http", "https") or not parts.hostname:
-            return {}
+            raise MailboxError("publication_endpoint_invalid")
         kind = (
             http.client.HTTPSConnection
             if parts.scheme == "https"
@@ -1418,13 +1452,36 @@ class LaneDirectory:
         try:
             connection.request("GET", BINDINGS_PATH)
             response = connection.getresponse()
-            published = json.loads(response.read(1024 * 1024))
-        except (OSError, http.client.HTTPException, ValueError):
-            return {}
+            raw = response.read(PUBLICATION_BYTES + 1)
+        except (OSError, http.client.HTTPException) as error:
+            raise MailboxError("publication_no_answer") from error
         finally:
             connection.close()
-        if response.status != 200 or not isinstance(published, dict):
-            return {}
+        if len(raw) > PUBLICATION_BYTES:
+            raise MailboxError("publication_too_large")
+        # A connection cut short gives fewer bytes than announced, and no error.
+        announced = response.headers.get("Content-Length")
+        if announced is not None and announced != str(len(raw)):
+            raise MailboxError("publication_cut_short")
+        try:
+            published = json.loads(raw)
+        except (ValueError, RecursionError) as error:
+            raise MailboxError("publication_unreadable") from error
+        if not isinstance(published, dict):
+            raise MailboxError("publication_unreadable")
+        if response.status != 200:
+            raise MailboxError(
+                "publication_too_large"
+                if published.get("error") == "publication_too_large"
+                else "publication_refused"
+            )
+        # A host may publish none of a collection by leaving it out, and says so
+        # with a list when it has one: anything else is not an empty one.
+        if not all(
+            isinstance(published.get(name, []), list)
+            for name in ("membership", "authorities", "bindings")
+        ):
+            raise MailboxError("publication_unreadable")
         return published
 
     def _active_keys(self, being_ref: str) -> dict[str, bytes]:
@@ -1432,17 +1489,7 @@ class LaneDirectory:
             authority = self._current(being_ref)
         except Exception:
             return {}
-        keys: dict[str, bytes] = {}
-        for row in authority.manifest.value["embodiments"]:
-            if row.get("status") != "active":
-                continue
-            credential = authority.credentials.get(row["embodiment_credential_id"])
-            try:
-                public = credential["body"]["signing_key"]["public"]
-                keys[row["embodiment_id"]] = unb64url(public, length=32)
-            except (KeyError, TypeError, ValueError):
-                continue
-        return keys
+        return active_body_keys(authority)
 
     def address_being(self, address: str) -> str | None:
         found = self._bindings.get(address)
@@ -2200,6 +2247,9 @@ class _IntakeHandler(BaseHTTPRequestHandler):
             published["authorities"] = self.server.authorities
         if self.server.membership is not None:
             published["membership"] = self.server.membership.records()
+        if len(canonical_bytes(published)) > PUBLICATION_BYTES:
+            self._answer(507, {"error": "publication_too_large"})
+            return
         self._answer(200, published)
 
     def do_POST(self) -> None:
@@ -2370,7 +2420,11 @@ class MailboxHost:
         """Read peer hosts' publications (membership, authorities, bindings)."""
         if self.directory is not None:
             for endpoint in self.peer_endpoints():
+                before = self.directory.unread.get(endpoint)
                 self.directory.fetch(endpoint)
+                code = self.directory.unread.get(endpoint)
+                if code is not None and code != before:
+                    print(f"{endpoint} was not read: {code}", file=sys.stderr)
 
     def start(
         self, stopping: threading.Event
@@ -2497,11 +2551,11 @@ def compose_mailbox(
                 raise MailboxError("membership_co_signer_rejected") from error
         policies = list(membership["policies"])  # type: ignore[index]
         records = list(membership.get("records", []))  # type: ignore[union-attr]
-        # Named before anything is adopted, all kinds at once: an active body of
-        # the co-signer gives those signatures again (§2).
-        inactive = registry.inactive_co_signatures(policies, records)
-        if inactive:
-            raise CoSignatureInactive(inactive)
+        # Named before anything is adopted, all kinds at once: whoever signed
+        # them signs the same texts again with an active key or body (§2.2).
+        pending, _ = registry.arrival(policies, records)
+        if pending:
+            raise SignatureInactive(pending)
         try:
             registry.pin(policies)
         except MembershipError as error:

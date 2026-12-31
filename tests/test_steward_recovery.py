@@ -14,22 +14,29 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
+from daimon_core.canonical import canonical_bytes
+from daimon_matrix.mailbox import INTAKE_PATH, IntakeServer, LaneDirectory
 from daimon_matrix.steward_passkey import (
     StewardKey,
     key_from_registration,
     signing_request,
     steward_entries,
 )
+from daimon_matrix.steward_passkey import main as passkey_main
 from daimon_matrix.steward_recovery import (
     RecoveryError,
     StewardRecovery,
@@ -47,7 +54,7 @@ from daimon_matrix.tribe_membership import (
     with_steward,
 )
 from tests.passkey_fixtures import ORIGIN, RP_ID, SoftwareAuthenticator
-from tests.test_tribe_membership import NOW, OUR_TRIBE, Being
+from tests.test_tribe_membership import NOW, OUR_TRIBE, Being, Lane
 
 HOUR = 3600 * 1000
 
@@ -218,6 +225,174 @@ class CredentialSetTests(Fixture):
         restarted = self.registry("source")
         self.assertTrue(restarted.is_member(self.bob.ref, OUR_TRIBE))
         self.assertEqual(len(restarted.steward_keys()), 1)
+
+    def test_one_touch_retires_a_key_and_signs_its_removals_again(self) -> None:
+        source = self.registry("source")
+        source.adopt(signed(self.steward, self.phone, self.add(self.second)))
+        carol = Being("carol", ("gamma",))
+        for index, being in ((1, self.bob), (3, carol)):
+            body = self.admission(being, index)
+            source.adopt(self.co(signed(self.second, self.laptop, body)))
+        removal = removal_body(
+            tribe_ref=OUR_TRIBE,
+            removal_id=str(uuid.UUID(int=2)),
+            admission_id=str(uuid.UUID(int=1)),
+            being_ref=self.bob.ref,
+            issued_at_ms=NOW,
+        )
+        source.adopt(signed(self.second, self.laptop, removal))
+
+        def write(name: str, value: Any) -> str:
+            (self.root / name).write_text(json.dumps(value))
+            return str(self.root / name)
+
+        phone = write("phone.json", self.steward.published())
+        laptop = write("laptop.json", self.second.published())
+
+        def publish() -> str:
+            return write(
+                "bindings.json",
+                {
+                    "membership": source.records(),
+                    "authorities": [self.founder.publication()],
+                },
+            )
+
+        published = publish()
+
+        def run(*argv: str) -> tuple[int, str, str]:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = passkey_main(list(argv))
+            return code, out.getvalue(), err.getvalue()
+
+        def retire(*extra: str, key: str = phone) -> tuple[int, str, str]:
+            return run(
+                *("retire", "--key", key, "--retire", laptop),
+                *("--pinned", phone, "--publication", published),
+                *("--tribe-ref", OUR_TRIBE),
+                *("--issued-at-ms", str(NOW + 5), *extra),
+            )
+
+        def schemas(output: str) -> list[str]:
+            return [d["schema"].split(".")[2] for d in json.loads(output)["documents"]]
+
+        code, output, named = retire()
+        self.assertEqual(code, 0, named)
+        self.assertEqual(schemas(output), ["steward-credential/v1", "removal/v1"])
+        self.assertIn(f"member3@host-3 ({OUR_TRIBE}): NOT signed again", named)
+        self.assertIn("removals: " + str(uuid.UUID(int=1)), named)
+        self.assertEqual(len(schemas(retire("--with-admissions")[1])), 4)
+        self.assertEqual(schemas(retire("--key-only")[1]), ["steward-credential/v1"])
+        self.assertEqual(
+            retire(key=laptop)[::2], (2, "steward_retire_needs_another_key\n")
+        )
+        with patch("daimon_matrix.steward_passkey.MAX_BATCH", 1):
+            code, _, named = retire()
+            self.assertEqual(code, 2)
+            self.assertIn("--key-only signs the retirement alone", named)
+            self.assertEqual(retire("--key-only")[0], 0)
+
+        # One touch, and the host that gets the result keeps both decisions.
+        request = json.loads(output)
+        code, attached, named = run(
+            *("attach", "--request", write("request.json", request)),
+            *("--assertion", write("ok.json", self.phone.sign_request(request))),
+        )
+        self.assertEqual(code, 0, named)
+        receipts, refusals = source.adopt_all(json.loads(attached))
+        self.assertEqual((len(receipts), refusals), (2, []))
+        self.assertEqual([k.kid for k in source.steward_keys()], [self.steward.kid])
+        self.assertFalse(source.is_member(self.bob.ref, OUR_TRIBE))
+        self.assertTrue(source.is_member(carol.ref, OUR_TRIBE))
+        # Until the admissions are signed again too, it is not over.
+        publish()
+        check = ("check", "--pinned", phone, "--publication", published)
+        code, _, named = run(*check)
+        self.assertEqual(code, 1)
+        self.assertIn(f"admission:{uuid.UUID(int=3)}: steward must sign", named)
+        self.assertIn("6 records published, 2 pending", named)
+        # A new host is told which admissions still need the steward.
+        fresh = MembershipRegistry(
+            None, steward=self.steward.published(), author_keys=source.author_keys
+        )
+        self.assertEqual(
+            fresh.arrival([], source.records())[0],
+            {f"admission:{uuid.UUID(int=n)}": ["steward"] for n in (1, 3)},
+        )
+        for index, being in ((1, self.bob), (3, carol)):
+            body = self.admission(being, index)
+            source.adopt(self.co(signed(self.steward, self.phone, body)))
+        publish()
+        self.assertEqual(run(*check)[0], 0)
+        self.assertIn("6 records published, 0 pending", run(*check)[2])
+        with patch("daimon_matrix.mailbox.PUBLICATION_BYTES", 100):
+            code, _, named = run(*check)
+            self.assertEqual(code, 1)
+            self.assertIn("a host reads 100 at most", named)
+        # A lost key is retired though the publication cannot be looked at.
+        for text in ("{}", '{"membership": ['):
+            published = write("bindings.json", {})
+            Path(published).write_text(text)
+            self.assertEqual(retire()[0], 2)
+            self.assertEqual(
+                schemas(retire("--key-only")[1]), ["steward-credential/v1"]
+            )
+
+    def test_a_large_publication_is_read_whole_or_its_failure_named(self) -> None:
+        # One batch signs 50 admissions of a member, each one removed; every
+        # record carries the whole batch.
+        bodies = []
+        for index in range(1, 101, 2):
+            entered = self.admission(self.bob, index)
+            entered["home"] = "bob@host-b"
+            bodies += [
+                entered,
+                removal_body(
+                    tribe_ref=OUR_TRIBE,
+                    removal_id=str(uuid.UUID(int=index + 1)),
+                    admission_id=entered["admission_id"],
+                    being_ref=self.bob.ref,
+                    issued_at_ms=NOW,
+                ),
+            ]
+        request = signing_request(
+            self.steward, [(b["schema"], b) for b in bodies], issued_at_ms=NOW
+        )
+        entries = steward_entries(
+            self.steward, request, self.phone.sign_request(request)
+        )
+        records = [with_steward(b, e) for b, e in zip(bodies, entries, strict=True)]
+        records[::2] = [self.co(record) for record in records[::2]]
+        source, off = self.registry("source"), self.registry("off")
+        for record in records:
+            self.assertIsNotNone(source.adopt(record))
+        self.assertIsNotNone(off.adopt(records[0]))
+        self.assertGreater(len(canonical_bytes(source.records())), 1024 * 1024)
+
+        directory = LaneDirectory(
+            lane=Lane(self.founder),
+            tribe_ref=OUR_TRIBE,
+            bindings=[],
+            clock=lambda: NOW,
+            membership=off,
+        )
+        server = IntakeServer(("127.0.0.1", 0), {}, membership=source)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_address[1]}{INTAKE_PATH}"
+        # What no reader could read is not served, and the reader knows why.
+        with patch("daimon_matrix.mailbox.PUBLICATION_BYTES", 1024 * 1024):
+            directory.fetch(url)
+        self.assertEqual(directory.unread, {url: "publication_too_large"})
+        self.assertTrue(off.is_member(self.bob.ref, OUR_TRIBE))
+        directory.fetch(url)
+        self.assertEqual(directory.unread, {})
+        self.assertEqual(len(off.records()), 101)
+        self.assertFalse(off.is_member(self.bob.ref, OUR_TRIBE))
 
     def test_credential_record_shape_is_closed(self) -> None:
         body = self.add(self.second)
