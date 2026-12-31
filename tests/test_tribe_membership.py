@@ -1773,7 +1773,7 @@ class DeliveryToBeingTests(World):
 
 
 class PublishedRemovalTests(World):
-    """§4.1: nothing goes to whom a peer shows removed, until it is settled."""
+    """§4.1: nothing goes to whom a peer shows removed, and the sender sees it."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -1812,14 +1812,47 @@ class PublishedRemovalTests(World):
             for leg in found["recipients"]
         }
 
-    def test_a_removal_not_adopted_holds_that_member_and_ends_by_itself(self) -> None:
-        held = ("enviado", "recipient_removal_published")
+    def host(self, *peers: str) -> MailboxHost:
+        host = MailboxHost(
+            ("127.0.0.1", 0),
+            self.mailboxes["founder@host-a"],
+            self.channel.outbox,
+            directory=self.world,
+            peers=peers,
+        )
+        self.world.expected = host.peer_endpoints
+        return host
+
+    def silent(self, *endpoints: str) -> Any:
+        """These endpoints do not answer; all of them when none is named."""
+        real = self.world._read
+
+        def read(endpoint: str, timeout: float) -> dict[str, Any]:
+            if not endpoints or endpoint in endpoints:
+                raise MailboxError("publication_no_answer")
+            return real(endpoint, timeout)
+
+        return patch.object(self.world, "_read", side_effect=read)
+
+    def waiting(self) -> dict[str, Any]:
+        """A send whose recipients did not answer yet: it is due again now."""
+        with patch.object(self.channel.outbox, "transport", side_effect=OSError):
+            sent = self.send(self.channel, "noticia")
+        self.channel.outbox._due.clear()
+        return sent
+
+    def carol_got(self) -> int:
+        return len(self.mailboxes["carol@host-c"].messages())
+
+    ENDED = ("fallo", "recipient_removal_published")
+
+    def test_a_removal_not_adopted_ends_what_is_sent_to_that_member(self) -> None:
         self.published[:] = [self.removal(signed=False)]
         self.world.fetch(self.url)
         sent = self.send(self.channel, "noticia")
         self.assertEqual(
             self.legs(sent),
-            {"bob@host-b": ("entregado", None), "carol@host-c": held},
+            {"bob@host-b": ("entregado", None), "carol@host-c": self.ENDED},
         )
         self.assertEqual(self.mailboxes["carol@host-c"].messages(), [])
         self.assertEqual(self.registry_.homes(OUR_TRIBE), self.roster)
@@ -1834,35 +1867,42 @@ class PublishedRemovalTests(World):
         self.assertTrue(status["not_adopted"][0]["record_id"].startswith("removal:"))
 
         # A peer that stops answering has not taken its removal back.
-        with patch.object(self.world, "_read", side_effect=MailboxError("x")):
+        with self.silent():
             self.world.fetch(self.url)
-        self.channel.outbox.deliver_due()
-        self.assertEqual(self.legs(sent)["carol@host-c"], held)
+        self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
         self.assertEqual(
             self.world.peer_readings(OUR_TRIBE)["unread"],
-            [{"endpoint": self.url, "code": "x"}],
+            [{"endpoint": self.url, "code": "publication_no_answer"}],
         )
 
-        # It is no longer published: the same message goes out.
+        # It is no longer published: a new message goes out, the old one does not.
         self.published.clear()
         self.world.fetch(self.url)
-        self.channel.outbox.deliver_due()
-        self.assertEqual(self.legs(sent)["carol@host-c"], ("entregado", None))
         self.assertEqual(self.world.peer_readings(OUR_TRIBE)["suspended"], [])
+        again = self.send(self.channel, "otra vez")
+        self.channel.outbox.deliver_due()
+        self.assertEqual(self.legs(again)["carol@host-c"], ("entregado", None))
+        self.assertEqual(self.legs(sent)["carol@host-c"], self.ENDED)
+        self.assertEqual(self.carol_got(), 1)
 
-    def test_a_held_message_never_leaves_once_the_removal_is_adopted(self) -> None:
-        self.published[:] = [self.removal(signed=False)]
-        self.world.fetch(self.url)
-        sent = self.send(self.channel, "noticia")
-        self.published[:] = [self.removal(signed=True)]
-        self.world.fetch(self.url)
+    def test_a_waiting_message_ends_when_a_removal_is_published_or_adopted(
+        self,
+    ) -> None:
+        for signed, code in (
+            (False, "recipient_removal_published"),
+            (True, "recipient_removed"),
+        ):
+            with self.subTest(signed=signed):
+                self.published.clear()
+                self.world.fetch(self.url)
+                sent = self.waiting()
+                self.published[:] = [self.removal(signed=signed)]
+                self.world.fetch(self.url)
+                self.channel.outbox.deliver_due()
+                self.assertEqual(self.legs(sent)["carol@host-c"], ("fallo", code))
+                self.assertEqual(self.legs(sent)["bob@host-b"], ("entregado", None))
         self.assertNotIn(self.newcomer.ref, self.registry_.homes(OUR_TRIBE))
-        self.assertEqual(self.world.peer_readings(OUR_TRIBE)["suspended"], [])
-        self.channel.outbox.deliver_due()
-        self.assertEqual(
-            self.legs(sent)["carol@host-c"], ("fallo", "recipient_removed")
-        )
-        self.assertEqual(self.mailboxes["carol@host-c"].messages(), [])
+        self.assertEqual(self.carol_got(), 0)
 
     def reopened(self) -> LaneDirectory:
         """The same host after a restart: the same stores, nothing in memory."""
@@ -1880,30 +1920,52 @@ class PublishedRemovalTests(World):
         return self.world
 
     def test_a_restart_does_not_unlearn_a_removal(self) -> None:
+        sent = self.waiting()
         self.published[:] = [self.removal(signed=False)]
         self.world.fetch(self.url)
-        sent = self.send(self.channel, "noticia")
-        world = self.reopened()
-        host = MailboxHost(
-            ("127.0.0.1", 0),
-            self.mailboxes["founder@host-a"],
-            self.channel.outbox,
-            directory=world,
-        )
-        world.expected = host.peer_endpoints
+        self.reopened()
         # Whoever publishes it does not answer now.
-        with patch.object(world, "_read", side_effect=MailboxError("x")):
-            host.refresh()
+        with self.silent():
+            self.host().refresh()
         self.channel.outbox.deliver_due()
-        held = ("enviado", "recipient_removal_published")
-        self.assertEqual(self.legs(sent)["carol@host-c"], held)
-        self.assertEqual(world.peer_readings(OUR_TRIBE)["not_read_yet"], [])
+        self.assertEqual(self.legs(sent)["carol@host-c"], self.ENDED)
+        self.assertEqual(self.world.peer_readings(OUR_TRIBE)["not_read_yet"], [])
         # It still ends by itself, and stays ended after another restart.
         self.published.clear()
-        host.refresh()
+        self.host().refresh()
         self.assertIsNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
-        world = self.reopened()
-        self.assertIsNone(world.suspension(self.newcomer.ref, OUR_TRIBE))
+        self.reopened()
+        self.assertIsNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
+
+    def test_who_publishes_is_kept_with_what_it_published(self) -> None:
+        """Another endpoint said whose address it is, before or after."""
+        second = self.serve(
+            bindings=[], membership=SimpleNamespace(records=lambda: self.published)
+        )
+        relay = self.serve(bindings=[self.member.binding("bob@host-z", 0)])
+        route = {"bob@host-z": second}.get
+        self.published[:] = [self.removal(signed=False)]
+        for order in ((second, relay), (relay, second)):
+            with self.subTest(relayed_first=order[0] == relay):
+                self.world.route = route
+                self.host(second, relay)
+                with self.silent(self.url):
+                    for endpoint in (*order, second):
+                        self.world.fetch(endpoint)
+                    self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
+                self.reopened()
+                self.world.route = route
+                host = self.host(second, relay)
+                with self.silent():
+                    host.refresh()
+                self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
+                # Read again, and still without the address that names it.
+                self.world.fetch(second)
+                self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
+        # Without the removal it ends, whoever it was.
+        self.published.clear()
+        self.world.fetch(second)
+        self.assertIsNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
 
     def test_another_tribe_or_a_move_does_not_hide_who_publishes(self) -> None:
         clean: list[Any] = []
@@ -1917,21 +1979,15 @@ class PublishedRemovalTests(World):
         self.registry_.adopt(
             self.admit(self.member, "bob@host-b", tribe=OTHER_TRIBE, endpoint=elsewhere)
         )
-        host = MailboxHost(
-            ("127.0.0.1", 0),
-            self.mailboxes["founder@host-a"],
-            self.channel.outbox,
-            directory=self.world,
-        )
+        host = self.host()
         self.assertEqual(set(host.peer_endpoints()), {self.url, elsewhere})
         host.refresh()
         self.assertIsNotNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
-        # It leaves the first tribe's endpoint: what it said there holds until it
-        # is read where it is now.
-        [old] = [
-            r for r in self.registry_.members(OUR_TRIBE) if r["home"] == "bob@host-b"
-        ]
-        self.registry_.adopt(
+        # In the first tribe it moves. What it said there holds until it is read
+        # where it is now; the endpoint of the other tribe does not answer for it.
+        moved_to = self.serve(bindings=[], membership=SimpleNamespace(records=list))
+        [old] = [r for r in self.registry_.members(OUR_TRIBE) if r["endpoint"]]
+        clean[:] = [
             sign_removal(
                 tribe_ref=OUR_TRIBE,
                 admission_id=old["admission_id"],
@@ -1939,11 +1995,19 @@ class PublishedRemovalTests(World):
                 signer=self.steward,
                 signer_public=self.steward_public,
                 issued_at_ms=NOW,
-            )
-        )
-        self.registry_.adopt(self.admit(self.member, "bob@host-b", endpoint=elsewhere))
-        self.assertEqual(host.peer_endpoints(), [elsewhere])
-        self.assertIsNotNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
+            ),
+            self.admit(self.member, "bob@host-b", endpoint=moved_to),
+        ]
+        with self.silent(self.url, moved_to):
+            host.refresh()
+            host.refresh()
+        self.assertEqual(set(host.peer_endpoints()), {moved_to, elsewhere})
+        self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
+        self.reopened()
+        host = self.host()
+        with self.silent(moved_to):
+            host.refresh()
+        self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
         host.refresh()
         self.assertIsNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
 
@@ -1986,16 +2050,29 @@ class PublishedRemovalTests(World):
         self.assertEqual(set(world._readings), {other})
 
     def test_a_member_that_moves_still_gets_what_was_waiting(self) -> None:
-        self.published[:] = [self.removal(signed=False)]
-        self.world.fetch(self.url)
-        sent = self.send(self.channel, "noticia")
-        # The removal and the new admission, in one publication.
+        sent = self.waiting()
+        # The removal and the new admission, in one publication, and a delivery
+        # that starts between the two.
         self.published[:] = [
             self.removal(signed=True),
             self.admit(self.newcomer, "carol@host-c"),
         ]
-        self.world.fetch(self.url)
-        self.channel.outbox.deliver_due()
+        adopt, passes = self.registry_.adopt, []
+
+        def adopting(record: Any, **kwargs: Any) -> Any:
+            if record is not None and not passes and "endpoint" in record["record"]:
+                passes.append(threading.Thread(target=self.channel.outbox.deliver_due))
+                passes[0].start()
+                passes[0].join(0.3)
+            return adopt(record, **kwargs)
+
+        with patch.object(self.registry_, "adopt", side_effect=adopting):
+            self.world.fetch(self.url)
+        passes[0].join(10)
+        self.assertNotEqual(
+            self.registry_.admission_of(self.newcomer.ref, OUR_TRIBE)["admission_id"],
+            self.carol["record"]["admission_id"],
+        )
         self.assertEqual(self.legs(sent)["carol@host-c"], ("entregado", None))
 
     def test_a_refusal_by_the_other_side_is_tried_again(self) -> None:
@@ -2020,6 +2097,7 @@ class PublishedRemovalTests(World):
         stranger = self.serve(
             bindings=[], membership=SimpleNamespace(records=lambda: self.published)
         )
+        self.host(stranger)
         self.world.fetch(stranger)
         self.assertIsNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
         # A configured route to a member's address counts like its own hint.
@@ -2073,7 +2151,7 @@ class PublishedRemovalTests(World):
         self.assertEqual(self.legs(sent)["bob@host-b"], ("entregado", None))
         self.assertEqual(
             self.legs(sent)["carol@host-c"],
-            ("enviado", "recipient_removal_published"),
+            self.ENDED,
         )
 
     def test_a_peer_that_breaks_the_reading_does_not_hide_the_others(self) -> None:

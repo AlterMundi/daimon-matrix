@@ -292,19 +292,24 @@ host therefore does not send to a member while another member of that tribe, as
 this host has it, publishes the removal of the admission that is active here.
 The removal counts however it is signed: the host cannot rule it out.
 
+- What is sent to that member ends as `fallo`, with `recipient_removal_published`,
+  in sight of whoever sent it. It is not held and does not go out later: once it
+  is settled, whoever wrote it sends it again. The other recipients get theirs.
 - This **suspension** is computed at each attempt from the last whole reading of
   each peer. It is never a decision that is kept, and there is nothing to undo:
   it ends when the removal is adopted or is no longer published. The reading is
-  kept, so neither a peer that stops answering nor a restart takes a removal
-  back. A peer is the same one whatever endpoint each tribe gives it; if it
-  moves, what it said holds until it is read where it is now.
-- It changes no member and no record. Messages already written wait in the
-  outbox with `recipient_removal_published`, and go out if it ends. If the
-  removal is adopted they end as `recipient_removed`. A message leaves when its
-  recipient is a member at that moment: a member whose removal and new admission
-  are adopted together still gets it. When it is the other side that
-  answers `recipient_not_member`, the message is tried again: it may not have
-  adopted an admission yet.
+  kept with the beings known to answer there, so neither a peer that stops
+  answering, nor a restart, nor a reading that no longer names them takes a
+  removal back. A peer is the same one whatever endpoint each tribe gives it. If
+  it moves, what it said holds until it was read in every place where it answers
+  now.
+- It changes no member and no record.
+- A message leaves when its recipient is a member at that moment. After a removal
+  is adopted it ends as `recipient_removed`. What one publication brings is
+  adopted whole before anything is sent, so a member whose removal and new
+  admission are published together still gets what was waiting. When it is the
+  other side that answers `recipient_not_member`, the message is tried again: it
+  may not have adopted an admission yet.
 - A host that starts sends nothing to a tribe until it has tried to read each of
   its peers once (`peers_not_read_yet`). A peer that does not answer does not
   hold it any longer than that.
