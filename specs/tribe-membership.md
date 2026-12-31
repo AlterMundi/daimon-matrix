@@ -288,12 +288,13 @@ relayed through the Refactor conversation):
   addresses too, so a peer that reads one of its hosts can verify mail from the
   others without configuring them. The host that serves an address stays its
   one publisher (§6.3): another host only relays the statement, unchanged,
-  while its last reading of the serving host, at that address's configured
-  route, confirmed it. It never relays what it learned from a copy or has on
-  file, stops when the serving host does not answer, and never relays another
-  being's address. A copy never replaces a confirmed statement, nor the
+  while the last reading of that address's present route gave it. The route may
+  be configured or come from a signed admission; when it moves or ends, or the
+  serving host does not answer, the relay stops. It never relays what it
+  learned from a copy or has on file, nor another being's address. A copy never replaces a confirmed statement, nor the
   address the host itself serves.
-- Knowing whose an address is does not say where it answers. A `/we` send, or
+- Knowing whose an address is does not say where it answers. A `/we` message
+  of the mailbox channel (a reply to a `/we` message, for instance), or
   `route_within_being`, to an address without a route is refused whole
   (`route_target_unreachable`) before any envelope is written; with the route,
   the same send reaches every sibling.

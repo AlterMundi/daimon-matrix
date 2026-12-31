@@ -1932,11 +1932,6 @@ class HostedWeave:
             )
         except LedgerAuthoringExpired:
             raise ServiceError("messaging_authoring_authority_expired") from None
-        except ValueError as error:
-            if str(error) == "route_target_unreachable":
-                # A /we send names every sibling or none: nothing was sent.
-                raise ServiceError("messaging_route_target_unreachable") from None
-            raise ServiceError("messaging_rejected") from None
         except Exception:
             raise ServiceError("messaging_rejected") from None
 

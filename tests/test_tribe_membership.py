@@ -20,6 +20,7 @@ import unittest
 import uuid
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from daimon_core.canonical import b64url
 from daimon_core.identity import ed25519_public
@@ -949,10 +950,10 @@ class DeliveryToBeingTests(World):
         stale = self.serve(bindings=[old])
         self.assertEqual(hosts[b].fetch(stale), 0)
         self.assertEqual(hosts[b].mailbox_key(a), self.founder.public(1))
-        # Its host is not reached: nothing to relay, mail still verifies.
-        reached, endpoints[a] = endpoints[a], "http://127.0.0.1:1" + INTAKE_PATH
-        hosts[b]._confirmed.add(a)
-        self.assertEqual(hosts[b].fetch(endpoints[a]), 0)
+        # Its host does not answer: nothing to relay, mail still verifies.
+        reached = endpoints[a]
+        with patch.object(hosts[b], "_read", return_value={}):
+            self.assertEqual(hosts[b].fetch(reached), 0)
         self.assertNotIn(
             a,
             [
@@ -961,13 +962,53 @@ class DeliveryToBeingTests(World):
             ],
         )
         self.assertEqual(hosts[b].mailbox_key(a), self.founder.public(1))
-        endpoints[a] = reached
         hosts[b].fetch(reached)
-        self.assertIn(a, hosts[b]._confirmed)
+        self.assertTrue(hosts[b].confirmed(a))
         # Its host answers and no longer states it: withdrawn as well.
         endpoints[a] = self.serve(bindings=[])
         hosts[b].fetch(endpoints[a])
-        self.assertNotIn(a, hosts[b]._confirmed)
+        self.assertFalse(hosts[b].confirmed(a))
+
+    def test_relay_ends_with_the_route_that_confirmed_it(self) -> None:
+        """Moved, gone or back: a statement is relayed only through its route."""
+        a, b, _c = (f"founder@host-{name}" for name in "abc")
+        previous, current = self.founder.binding(a, 0), self.founder.binding(a, 1)
+        _, hosts, _ = self.sibling_hosts(previous)
+        home = hosts[b]
+        old_key, new_key = self.founder.public(0), self.founder.public(1)
+
+        def relayed() -> list[dict[str, Any]]:
+            return [
+                row
+                for row in home.own_bindings(self.founder.ref)
+                if row["binding"]["address"] == a
+            ]
+
+        first = self.serve(bindings=[previous])
+        second = self.serve(bindings=[current])
+        routes: dict[str, str] = {a: first}
+        home.route = routes.get
+        home.fetch(first)
+        self.assertEqual(relayed(), [previous])
+        # The only route ends and nobody reads the endpoint again.
+        del routes[a]
+        self.assertEqual(relayed(), [])
+        self.assertEqual(home.mailbox_key(a), old_key)
+        # Without a confirmed statement a sibling's copy may teach the new one,
+        # which is still not relayed, not even if the old route comes back.
+        self.assertEqual(home.fetch(second), 1)
+        self.assertEqual(home.mailbox_key(a), new_key)
+        self.assertEqual(relayed(), [])
+        routes[a] = first
+        self.assertEqual(relayed(), [])
+        # A route elsewhere counts from the reading of that endpoint.
+        routes[a] = third = self.serve(bindings=[current])
+        self.assertEqual(relayed(), [])
+        home.fetch(third)
+        self.assertEqual(relayed(), [current])
+        # The old endpoint is now a copy: it neither replaces nor withdraws.
+        self.assertEqual(home.fetch(first), 0)
+        self.assertEqual(relayed(), [current])
 
     def test_we_send_needs_a_route_to_every_sibling(self) -> None:
         self.build(

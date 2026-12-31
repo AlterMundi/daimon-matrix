@@ -1096,10 +1096,10 @@ class LaneDirectory:
         self._signed: dict[str, dict[str, Any]] = {}
         # The address this host serves: only its own body states it here.
         self.served: str | None = None
-        # Where each address is configured to answer. A statement read there is
-        # confirmed by its serving host; the same one read elsewhere is a copy.
+        # Where each address answers now; a route may appear, move or end.
         self.route: Callable[[str], str | None] = lambda address: None
-        self._confirmed: set[str] = set()
+        # The endpoint whose last reading gave each statement held (`confirmed`).
+        self._read_at: dict[str, str] = {}
         self._adopted: dict[str, Any] = {}
         # Manifest digests of co-signer authorities this host's application
         # supplies, keyed by being: anchored by a steward-signed policy.
@@ -1357,10 +1357,9 @@ class LaneDirectory:
         """Read a peer host's published bindings; returns how many were accepted.
 
         The serving host is the authority for its address: while its statement
-        is confirmed, a copy relayed by another host never replaces it. Each
-        reading confirms it again or withdraws it, so an unanswered or changed
-        host stops being relayed (`own_bindings`); what was learned still
-        verifies mail.
+        is `confirmed`, a copy relayed by another host never replaces it. What
+        an endpoint gave is what its last reading gave, nothing if it did not
+        answer; what was learned still verifies mail.
         """
         published = self._read(endpoint, timeout)
         records = published.get("membership", [])
@@ -1374,23 +1373,28 @@ class LaneDirectory:
             with contextlib.suppress(MailboxError):
                 self.adopt(publication, source=endpoint)
         accepted = 0
-        confirmed = set()
+        read_at = {a: at for a, at in self._read_at.items() if at != endpoint}
         for binding in listed[:256] if isinstance(listed, list) else []:
             body = binding.get("binding") if isinstance(binding, Mapping) else None
             address = body.get("address") if isinstance(body, Mapping) else None
             if not isinstance(address, str) or address == self.served:
                 continue
-            direct = self.route(address) == endpoint
-            if not direct and address in self._confirmed:
+            if self.route(address) != endpoint and self.confirmed(address):
                 continue
             if self.add(binding):
                 accepted += 1
-                if direct:
-                    confirmed.add(address)
-        self._confirmed = {
-            address for address in self._confirmed if self.route(address) != endpoint
-        } | confirmed
+                read_at[address] = endpoint
+        self._read_at = read_at
         return accepted
+
+    def confirmed(self, address: str) -> bool:
+        """Whether the last reading of the address's present route gave it.
+
+        Asked each time and never stored, so no change of route (moved, gone,
+        or back) has to remember to withdraw anything.
+        """
+        endpoint = self.route(address)
+        return endpoint is not None and self._read_at.get(address) == endpoint
 
     def _read(self, endpoint: str, timeout: float) -> dict[str, Any]:
         """One host's publication, or an empty one when it does not answer."""
@@ -1467,13 +1471,13 @@ class LaneDirectory:
 
         A being on several hosts publishes all its addresses at each of them,
         so a peer that reads one of its hosts can verify mail from the others.
-        Only what the serving host itself confirmed at the last reading is
-        relayed: a copy of a copy could keep a replaced statement going round.
+        Only a `confirmed` statement is relayed: a copy of a copy could keep a
+        replaced one going round.
         """
         return [
             self._signed[address]
             for address in self.addresses_of(being_ref)
-            if address in self._confirmed
+            if self.confirmed(address)
         ]
 
     def active_bodies(self, being_ref: str) -> list[str]:
