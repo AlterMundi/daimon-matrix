@@ -1574,6 +1574,73 @@ def _group_authority_successor(
     return ref, verified
 
 
+def _resign_tribe_publication(
+    runtime: HostedRuntime,
+    root: Path,
+    application: Mapping[str, Any],
+    metadata: Path,
+    publication: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Sign an unchanged v4 application under the runtime's present epoch.
+
+    The caller verified the document and its publication within the runtime's own
+    history and holds the application lock with the unit stopped. The successor
+    must compose exactly as the daemon will load it before it is selected; the
+    previous generation stays in place.
+    """
+
+    application_sha256 = config_digest(application)
+    revision = _runtime_epoch(runtime).manifest.value["revision"]
+    result = {
+        "schema": APPLICATION_SCHEMA_V4,
+        "application_sha256": application_sha256,
+        "manifest_revision": revision,
+        "installation": {"reissued": False},
+    }
+    try:
+        read_publication(runtime, root)
+    except MessagingConfigError:
+        pass
+    else:
+        return {
+            "status": "current",
+            "generation": publication["body"]["generation"],
+            **result,
+        }
+    generation = "generation-" + secrets.token_hex(16)
+    destination = root / generation
+    destination.mkdir(mode=0o700)
+    # A failed candidate is retained for diagnosis, never selected.
+    _write(destination, "application.json", canonical_bytes(application))
+    _write(
+        destination,
+        "binding.json",
+        canonical_bytes(create_binding(runtime, application)),
+    )
+    _write(destination, "client.json", protected_read(metadata / "client.json"))
+    _close_mailbox(_compose(runtime, root, application, metadata_root=destination))
+    _sync(destination)
+    temporary = "publication-" + secrets.token_hex(16) + ".json"
+    _write(
+        root,
+        temporary,
+        _publication(runtime, application, generation, application_sha256),
+    )
+    _sync(root)
+    # Check again immediately before the sole visibility transition.
+    if read_document(root / "publication.json") != publication:
+        raise MessagingConfigError("messaging_republish_conflict")
+    os.replace(root / temporary, root / "publication.json")
+    try:
+        _sync(root)
+    except OSError:
+        raise MessagingConfigError("messaging_published_durability_uncertain") from None
+    selected, selected_metadata = read_publication(runtime, root)
+    if selected != application or selected_metadata.name != generation:
+        raise MessagingConfigError("messaging_republish_conflict")
+    return {"status": "republished", "generation": generation, **result}
+
+
 def republish(
     runtime: HostedRuntime,
     app_directory: Path | str,
@@ -1606,6 +1673,10 @@ def republish(
     this same embodiment signing key really issued at the epoch it names. An
     unverified file on disk is not a predecessor.
 
+    A v4 tribe application pins no authority: the same document is signed again
+    under the present epoch. It is served with closed visibility, so it takes
+    neither an installation nor a foreign successor.
+
     Idempotent: when the published application already pins the present epoch the
     call reports the current digest and appends no generation.
     """
@@ -1633,6 +1704,17 @@ def republish(
         predecessor_sha256 = config_digest(previous)
         if publication["body"]["application_sha256"] != predecessor_sha256:
             raise MessagingConfigError("messaging_republish_conflict")
+
+        if previous["schema"] == APPLICATION_SCHEMA_V4:
+            if (
+                installation is not None
+                or peer_being_refs
+                or group_peer_successor is not None
+            ):
+                raise MessagingConfigError("messaging_republish_conflict")
+            return _resign_tribe_publication(
+                runtime, root, previous, metadata, publication
+            )
 
         successor = copy.deepcopy(previous)
         replaced = [

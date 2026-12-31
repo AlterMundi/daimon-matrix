@@ -5128,6 +5128,77 @@ class NewBeingTribeApplicationTests(unittest.TestCase):
         # Not a member until a founder-pair admission is adopted from a peer.
         self.assertFalse(directory.is_member(own_ref, self.tribe_ref))
 
+    def test_an_enrollment_leaves_a_v4_application_to_sign_again(self):
+        """The document pins the epoch it was signed under, not its content."""
+        from daimon_matrix.operator_messaging import _close_mailbox, republish
+        from tests.test_republish_after_advance import advance_manifest
+
+        target = self.root / "enrolled"
+        prepare(self.fresh(), target, self.specification(), secret_sources={})
+        before, _ = read_publication(self.runtime, target)
+        self.assertEqual(republish(self.fresh(), target)["status"], "current")
+        names = sorted(path.name for path in target.iterdir())
+
+        advanced = advance_manifest(self.runtime, name="second")
+        own = advanced.service.ledger.authority
+        ordinary = self.runtime.service.relationships
+        known = ordinary.authority_resolver
+
+        def resolver(ref):
+            return own if ref == own.manifest.being_ref else known(ref)
+
+        ordinary.store.authority_resolver = resolver
+        later = replace(
+            advanced,
+            service=replace(
+                advanced.service,
+                relationships=replace(ordinary, authority_resolver=resolver),
+            ),
+        )
+        with self.assertRaises(ValueError):
+            read_publication(later, target)
+        with (
+            patch(
+                "daimon_matrix.operator_messaging._compose",
+                side_effect=ValueError("does not load"),
+            ),
+            self.assertRaises(ValueError),
+        ):
+            republish(later, target)
+        with self.assertRaises(ValueError):  # nothing was selected
+            read_publication(later, target)
+        for extra in (
+            {"installation": target / "none.json"},
+            {"peer_being_refs": [self.co_signer.ref]},
+        ):
+            with self.assertRaises(ValueError):
+                republish(later, target, **extra)
+
+        result = republish(later, target)
+        self.assertEqual(result["status"], "republished")
+        self.assertEqual(result["application_sha256"], config_digest(before))
+        after, metadata = read_publication(later, target)
+        self.assertEqual(after, before)
+        self.assertEqual(metadata.name, result["generation"])
+        self.assertTrue(set(names) <= {path.name for path in target.iterdir()})
+        self.assertEqual(republish(later, target)["status"], "current")
+        view = load_application(later, target)
+        self.addCleanup(_close_mailbox, view)
+        self.assertEqual(view.mailbox.listen, ("127.0.0.1", 48795))
+
+    def test_a_v4_publication_the_body_never_signed_is_not_signed_again(self):
+        from daimon_matrix.operator_messaging import republish
+        from tests.test_republish_after_advance import advance_manifest
+
+        target = self.root / "forged"
+        prepare(self.fresh(), target, self.specification(), secret_sources={})
+        path = target / "application.json"
+        document = json.loads(path.read_bytes())
+        document["mailbox"]["listen"]["port"] = 48799
+        path.write_bytes(canonical_bytes(document))
+        with self.assertRaises(ValueError):
+            republish(advance_manifest(self.runtime, name="second"), target)
+
     def test_run_serves_a_v4_application_with_closed_visibility(self):
         """The native `run` entrypoint serves v4 without an installation.
 
