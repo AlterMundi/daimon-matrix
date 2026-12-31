@@ -312,7 +312,8 @@ rule it out.
   is adopted it ends as `recipient_removed`. What one publication brings is
   adopted whole before anything is sent and before an audience is taken, so a
   member whose removal and new admission are published together still gets what
-  was waiting, and no new message misses them. When it is the
+  was waiting, and no new message misses them. Whether the sender is a member and
+  who receives come from that same roster. When it is the
   other side that answers `recipient_not_member`, the message is tried again: it
   may not have adopted an admission yet.
 - A host that starts sends nothing to a tribe until it has tried to read each of

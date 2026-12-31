@@ -1712,7 +1712,8 @@ class LaneDirectory:
                 "endpoint": endpoint,
                 "read_at_ms": reading["read_at_ms"],
                 "still_read": reading["since"] is None
-                and (self.expected is None or endpoint in self.expected()),
+                if self.expected is None
+                else endpoint in self.expected(),
             }
             for endpoint, reading in sorted(self._readings.items())
             if removal in reading["removals"]
@@ -2321,15 +2322,25 @@ class MailboxChannel:
             # to the whole tribe because the caller named no destination.
             destination = self._reply_destination(response_to, thread_id, destination)
         we = destination is not None and destination.get("kind") == "we"
+        # Who speaks and who hears come from one roster: never someone who left
+        # speaking to someone who came in with that same removal.
         with self._settled():
-            speaks = (
-                self.membership is None
-                or self.tribe_ref is None
-                or self.membership.is_member(self.author["being_ref"], self.tribe_ref)
+            if (
+                not we
+                and self.membership is not None
+                and self.tribe_ref is not None
+                and not self.membership.is_member(
+                    self.author["being_ref"], self.tribe_ref
+                )
+            ):
+                # A removed being stops speaking for the tribe at once.
+                raise MailboxError("sender_not_member")
+            targets = list(self.siblings()) if we else self.recipients(destination)
+            legacy_beings = (
+                []
+                if we or self.legacy is None
+                else list(self.legacy_targets(destination))
             )
-        if not we and not speaks:
-            # A removed being stops speaking for the tribe at once.
-            raise MailboxError("sender_not_member")
         payload = text_payload(
             text,
             destination=destination,
@@ -2337,12 +2348,7 @@ class MailboxChannel:
             attachments=attachments,
         )
         in_reply_to = None if response_to is None else response_to[1]
-        with self._settled():
-            targets = list(self.siblings()) if we else self.recipients(destination)
         addresses = sorted(set(targets) - {self.mailbox.address})
-        legacy_beings = (
-            [] if we or self.legacy is None else self.legacy_targets(destination)
-        )
         if not addresses and not legacy_beings:
             raise MailboxError("no_recipients")
         if we and not all(self.routed(address) for address in addresses):
