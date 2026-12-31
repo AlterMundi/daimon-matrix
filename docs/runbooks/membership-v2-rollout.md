@@ -159,9 +159,11 @@ specification). A lost key, or one that someone else has, is retired at once and
 the admissions are reviewed afterwards.
 
 1. `python -m daimon_matrix.steward_passkey retire --key <descriptor of an active
-   key> --retire <key to retire> --records <publication of a current host>
-   --tribe-ref <tribe> --issued-at-ms <now>` prepares one signing request with
-   the retirement, the removals and the other key changes that key had signed.
+   key> --retire <key to retire> --pinned <key in membership.steward>
+   --publication <bindings of a current host of the co-signer> --tribe-ref
+   <tribe> --issued-at-ms <now>` prepares one signing request with the
+   retirement, the removals and the other key changes that key had signed. It
+   first names what is pending already, and goes on: the retirement never waits.
    It names the admissions, which it does not include: add `--with-admissions`
    once the steward has looked at them. If they do not fit in one request it
    refuses, and `--key-only` signs the retirement alone; the removals then go to
@@ -174,6 +176,17 @@ the admissions are reviewed afterwards.
    admission (`MembershipRegistry.adopt_all` on its membership store, writer held
    and unit stopped; there is no operator command for it). The others, also
    those that were off, take them when they read it.
+4. `python -m daimon_matrix.steward_passkey check --pinned <key in
+   membership.steward> --publication <its bindings, read again>` ends with 0
+   when any host can adopt all of it. Otherwise it names each pending record and
+   who signs it again (`co_signer`: an active CompAII body, with no act of the
+   steward; `steward`: an active key). The retirement is done only when it ends
+   with 0. Until then, say that those decisions are pending: a host that was off
+   may keep a removed member.
+
+The publication must be of a host of the co-signer, which is the one that
+publishes the co-signer's authority. A host that was off settles once it has
+read one.
 
 ## Receipts to retain (per body)
 

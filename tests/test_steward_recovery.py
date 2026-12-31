@@ -245,7 +245,17 @@ class CredentialSetTests(Fixture):
 
         phone = write("phone.json", self.steward.published())
         laptop = write("laptop.json", self.second.published())
-        published = write("bindings.json", {"membership": source.records()})
+
+        def publish() -> str:
+            return write(
+                "bindings.json",
+                {
+                    "membership": source.records(),
+                    "authorities": [self.founder.publication()],
+                },
+            )
+
+        published = publish()
 
         def run(*argv: str) -> tuple[int, str, str]:
             out, err = io.StringIO(), io.StringIO()
@@ -256,7 +266,8 @@ class CredentialSetTests(Fixture):
         def retire(*extra: str, key: str = phone) -> tuple[int, str, str]:
             return run(
                 *("retire", "--key", key, "--retire", laptop),
-                *("--records", published, "--tribe-ref", OUR_TRIBE),
+                *("--pinned", phone, "--publication", published),
+                *("--tribe-ref", OUR_TRIBE),
                 *("--issued-at-ms", str(NOW + 5), *extra),
             )
 
@@ -291,14 +302,27 @@ class CredentialSetTests(Fixture):
         self.assertEqual([k.kid for k in source.steward_keys()], [self.steward.kid])
         self.assertFalse(source.is_member(self.bob.ref, OUR_TRIBE))
         self.assertTrue(source.is_member(carol.ref, OUR_TRIBE))
+        # Until the admissions are signed again too, it is not over.
+        publish()
+        check = ("check", "--pinned", phone, "--publication", published)
+        code, _, named = run(*check)
+        self.assertEqual(code, 1)
+        self.assertIn(f"admission:{uuid.UUID(int=3)}: steward must sign", named)
+        self.assertIn("2 of 6 records are pending, not propagated", named)
         # A new host is told which admissions still need the steward.
         fresh = MembershipRegistry(
             None, steward=self.steward.published(), author_keys=source.author_keys
         )
         self.assertEqual(
-            fresh.inactive_signatures([], source.records()),
+            fresh.arrival([], source.records())[0],
             {f"admission:{uuid.UUID(int=n)}": ["steward"] for n in (1, 3)},
         )
+        for index, being in ((1, self.bob), (3, carol)):
+            body = self.admission(being, index)
+            source.adopt(self.co(signed(self.steward, self.phone, body)))
+        publish()
+        self.assertEqual(run(*check)[0], 0)
+        self.assertIn("6 records can be adopted by any host", run(*check)[2])
 
     def test_credential_record_shape_is_closed(self) -> None:
         body = self.add(self.second)

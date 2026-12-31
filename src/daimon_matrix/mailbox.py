@@ -1061,6 +1061,21 @@ class Outbox:
         }
 
 
+def active_body_keys(authority: Any) -> dict[str, bytes]:
+    """Embodiment id -> signing key of each active body of one authority epoch."""
+    keys: dict[str, bytes] = {}
+    for row in authority.manifest.value["embodiments"]:
+        if row.get("status") != "active":
+            continue
+        credential = authority.credentials.get(row["embodiment_credential_id"])
+        try:
+            public = credential["body"]["signing_key"]["public"]
+            keys[row["embodiment_id"]] = unb64url(public, length=32)
+        except (KeyError, TypeError, ValueError):
+            continue
+    return keys
+
+
 class LaneDirectory:
     """Directory over a verified tribe lane plus signed address bindings.
 
@@ -1377,9 +1392,14 @@ class LaneDirectory:
         if self.membership is not None and isinstance(records, list):
             self.membership.adopt_all(records, source=endpoint)
         # Authorities next: a binding signed by a newly adopted body then counts.
+        advanced = False
         for publication in authorities[:16] if isinstance(authorities, list) else []:
             with contextlib.suppress(MailboxError):
-                self.adopt(publication, source=endpoint)
+                if self.adopt(publication, source=endpoint) is not None:
+                    advanced = True
+        # A record signed by a body this host only met now verifies at once.
+        if advanced and self.membership is not None and isinstance(records, list):
+            self.membership.adopt_all(records, source=endpoint)
         accepted = 0
         read_at = {a: at for a, at in self._read_at.items() if at != endpoint}
         for binding in listed[:256] if isinstance(listed, list) else []:
@@ -1432,17 +1452,7 @@ class LaneDirectory:
             authority = self._current(being_ref)
         except Exception:
             return {}
-        keys: dict[str, bytes] = {}
-        for row in authority.manifest.value["embodiments"]:
-            if row.get("status") != "active":
-                continue
-            credential = authority.credentials.get(row["embodiment_credential_id"])
-            try:
-                public = credential["body"]["signing_key"]["public"]
-                keys[row["embodiment_id"]] = unb64url(public, length=32)
-            except (KeyError, TypeError, ValueError):
-                continue
-        return keys
+        return active_body_keys(authority)
 
     def address_being(self, address: str) -> str | None:
         found = self._bindings.get(address)
@@ -2499,9 +2509,9 @@ def compose_mailbox(
         records = list(membership.get("records", []))  # type: ignore[union-attr]
         # Named before anything is adopted, all kinds at once: whoever signed
         # them signs the same texts again with an active key or body (§2.2).
-        inactive = registry.inactive_signatures(policies, records)
-        if inactive:
-            raise SignatureInactive(inactive)
+        pending, _ = registry.arrival(policies, records)
+        if pending:
+            raise SignatureInactive(pending)
         try:
             registry.pin(policies)
         except MembershipError as error:

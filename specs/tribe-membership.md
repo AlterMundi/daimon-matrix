@@ -86,7 +86,14 @@ addition of a steward key (§3.2).
   has it.
 - Both copies are the same record, and the one that holds today spreads by
   itself (§4).
-- `prepare` checks every record it packs with the adoption verifier. If the
+- **One rule covers every combination of retirements.** What a current host
+  publishes can be adopted whole by a host that starts from the pinned key, with
+  the co-signer's present authority, and every signer in it is active. A host
+  that was off at any earlier point then adopts it whole too, with the same
+  roster. Until that holds, the decisions affected are pending, not propagated.
+  `python -m daimon_matrix.steward_passkey check` answers it from the
+  publication of a current host and names each pending record with its signer.
+- `prepare` asks the same check about every record it packs. If the
   only defect of any of them is that a signer is not active for this host, it
   publishes no application and names each one with that signer
   (`messaging_signature_inactive: <record id> (co_signer)`, `(steward)` or
@@ -252,7 +259,8 @@ host reads a peer's publication it:
    place of the one held only when a host that arrives today would refuse the
    one held and accept the new one; otherwise nothing changes. Replacing a proof
    changes no member, no removal and no key, and its receipt keeps the
-   signatures it replaced (`replaces`);
+   signatures it replaced (`replaces`). When step 2 brings a newer authority,
+   the records are read again with it at once;
 2. adopts the authority of a being it never saw when the published history
    contains an epoch whose manifest hash is pinned by an active admission
    (`anchor` recorded in the adoption receipt); later revisions keep using the

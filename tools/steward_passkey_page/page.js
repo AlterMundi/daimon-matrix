@@ -270,7 +270,7 @@ function renderRequest(request, verified) {
   for (const doc of docs.filter((d) => d.schema === REMOVAL)) {
     const card = element("div", "doc");
     card.append(element("h3", "", "Sale de la tribu"));
-    card.append(element("p", "address", homes.get(doc.body.admission_id) || label(doc.body.being_ref)));
+    card.append(element("p", "address", homes.get(doc.body.admission_id) || "un miembro (" + doc.body.being_ref.slice(-6) + ")"));
     if (earlier(doc)) card.append(element("p", "quiet", earlier(doc)));
     container.append(card);
   }

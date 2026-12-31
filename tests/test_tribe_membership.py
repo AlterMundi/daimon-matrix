@@ -25,7 +25,10 @@ from unittest.mock import patch
 
 from daimon_core.canonical import b64url, domain_bytes
 from daimon_core.identity import ed25519_public
-from daimon_matrix.authority_epochs import create_embodiment_retirement
+from daimon_matrix.authority_epochs import (
+    create_embodiment_enrollment,
+    create_embodiment_retirement,
+)
 from daimon_matrix.identity import (
     create_embodiment_credential,
     create_incarnation_authorization,
@@ -76,6 +79,7 @@ class Being:
     def __init__(self, name: str, bodies: tuple[str, ...]) -> None:
         roots = [seed(f"{name}-root-{i}") for i in range(3)]
         recovery = [seed(f"{name}-recovery-{i}") for i in range(3)]
+        self.name = name
         self.genesis = create_synthetic_genesis_in_process(
             roots, 2, recovery, 2, created_at_ms=NOW - 1_000, nonce=seed(name)
         )
@@ -85,40 +89,10 @@ class Being:
         incarnations: dict[str, Any] = {}
         rows = []
         for label in bodies:
-            signing = seed(f"{name}-{label}-signing")
-            embodiment_id = f"embodiment:{name}-{label}"
-            credential = create_embodiment_credential(
-                state,
-                roots,
-                signing,
-                x25519_public(seed(f"{name}-{label}-encryption")),
-                embodiment_id=embodiment_id,
-                body_ref=f"cluster:{label}:{name}",
-                purposes=["dm.we", "messages"],
-                valid_from_ms=NOW - 100,
-                valid_until_ms=NOW + 100_000,
-                transport_principals=[transport(f"{name}-{label}", f"{name}@{label}")],
-            )
-            incarnation = create_incarnation_authorization(
-                credential,
-                signing,
-                incarnation_id=f"incarnation:{name}-{label}:0",
-                incarnation_sequence=0,
-                started_at_ms=NOW - 10,
-            )
+            credential, incarnation, row = self._body(state, roots, label)
             credentials[credential["artifact_id"]] = credential
             incarnations[incarnation["artifact_id"]] = incarnation
-            self.seeds[embodiment_id] = signing
-            rows.append(
-                {
-                    "body_ref": f"cluster:{label}:{name}",
-                    "embodiment_credential_id": credential["artifact_id"],
-                    "embodiment_id": embodiment_id,
-                    "incarnation_authorization_id": incarnation["artifact_id"],
-                    "incarnation_id": f"incarnation:{name}-{label}:0",
-                    "status": "active",
-                }
-            )
+            rows.append(row)
         rows.sort(key=lambda row: (row["embodiment_id"], row["incarnation_id"]))
         manifest = BeingManifest.from_value(
             {
@@ -136,6 +110,77 @@ class Being:
         self._roots = roots
         self._controls = [self.genesis]
         self._history: list[dict[str, Any]] = []
+
+    def _body(self, state: Any, roots: list[bytes], label: str) -> tuple[Any, Any, Any]:
+        name = self.name
+        signing = seed(f"{name}-{label}-signing")
+        embodiment_id = f"embodiment:{name}-{label}"
+        credential = create_embodiment_credential(
+            state,
+            roots,
+            signing,
+            x25519_public(seed(f"{name}-{label}-encryption")),
+            embodiment_id=embodiment_id,
+            body_ref=f"cluster:{label}:{name}",
+            purposes=["dm.we", "messages"],
+            valid_from_ms=NOW - 100,
+            valid_until_ms=NOW + 100_000,
+            transport_principals=[
+                transport(f"{name}-{label}", f"{name}@{label}")
+                | {"scheme": "dm-peer-v1"}
+            ],
+        )
+        incarnation = create_incarnation_authorization(
+            credential,
+            signing,
+            incarnation_id=f"incarnation:{name}-{label}:0",
+            incarnation_sequence=0,
+            started_at_ms=NOW - 10,
+        )
+        self.seeds[embodiment_id] = signing
+        row = {
+            "body_ref": f"cluster:{label}:{name}",
+            "embodiment_credential_id": credential["artifact_id"],
+            "embodiment_id": embodiment_id,
+            "incarnation_authorization_id": incarnation["artifact_id"],
+            "incarnation_id": f"incarnation:{name}-{label}:0",
+            "status": "active",
+        }
+        return credential, incarnation, row
+
+    def enroll(self, label: str) -> None:
+        """Add one body with an enrollment signed by the being's roots."""
+        before = self.authority
+        previous = self.publication()["document"]
+        del previous["schema"]
+        credential, incarnation, row = self._body(before.state, self._roots, label)
+        value = copy.deepcopy(dict(before.manifest.value))
+        value["revision"] += 1
+        value["embodiments"].append(row)
+        value["embodiments"].sort(
+            key=lambda each: (each["embodiment_id"], each["incarnation_id"])
+        )
+        self.authority = RootAuthority(
+            BeingManifest.from_value(value),
+            before.state,
+            {**before.credentials, credential["artifact_id"]: credential},
+            {**before.incarnations, incarnation["artifact_id"]: incarnation},
+        )
+        transition = create_embodiment_enrollment(
+            before.manifest,
+            self.authority.manifest,
+            request_id="dm:embodiment-request:v1:" + b64url(seed(f"{label}-request")),
+            body_ref=row["body_ref"],
+            embodiment_id=row["embodiment_id"],
+            incarnation_id=row["incarnation_id"],
+            embodiment_credential_id=row["embodiment_credential_id"],
+            incarnation_authorization_id=row["incarnation_authorization_id"],
+            principal_id=credential["body"]["transport_principals"][0]["principal_id"],
+            root_seeds=self._roots,
+            issued_at_ms=NOW,
+        )
+        self._history.append({**previous, "successor": transition})
+        self.bodies = sorted(self.seeds)
 
     def retire(self, embodiment_id: str) -> None:
         """Retire one body with a revocation signed by the being's roots."""
@@ -635,7 +680,7 @@ class RetiredSignerTests(Fixture):
         keys = directory._active_keys(self.founder.ref)
         self.assertEqual(set(keys), {self.founder.bodies[1]})
         self.assertEqual(
-            registry.inactive_signatures([], self.records),
+            registry.arrival([], self.records)[0],
             {record_id: ["co_signer"] for record_id in self.ids},
         )
         self.assertEqual(registry.records(), [])  # naming adopts nothing
@@ -643,10 +688,10 @@ class RetiredSignerTests(Fixture):
         again = [co_sign_again(r, self.founder, 1) for r in self.records]
         # Only what is still missing is named, whatever depends on it.
         self.assertEqual(
-            registry.inactive_signatures([again[0]], [self.key, *again[2:]]),
+            registry.arrival([again[0]], [self.key, *again[2:]])[0],
             {self.ids[1]: ["co_signer"]},
         )
-        self.assertEqual(registry.inactive_signatures([], again), {})
+        self.assertEqual(registry.arrival([], again)[0], {})
         self.assertEqual(registry.adopt_all(again)[1], [])
         self.assertEqual(len(self.homes(registry)), 2)
 
@@ -660,9 +705,9 @@ class RetiredSignerTests(Fixture):
             self.founder.bodies[1],
             self.founder.signer(0),
         )
-        self.assertEqual(registry.inactive_signatures([wrong], []), {})
+        self.assertEqual(registry.arrival([wrong], [])[0], {})
         self.assertEqual(
-            list(registry.inactive_signatures([self.policy], [forged])), [self.ids[0]]
+            list(registry.arrival([self.policy], [forged])[0]), [self.ids[0]]
         )
 
     def test_what_another_co_signature_would_not_fix_is_not_named(self) -> None:
@@ -682,20 +727,20 @@ class RetiredSignerTests(Fixture):
         )
         # Two admissions of one member: refused with any co-signature, until
         # the removal between them is carried too.
-        self.assertEqual(registry.inactive_signatures([policy], [first, second]), {})
+        self.assertEqual(registry.arrival([policy], [first, second])[0], {})
         again = co_sign_again(second, self.founder, 1)
-        [name] = registry.inactive_signatures([policy], [first, removal, second])
+        [name] = registry.arrival([policy], [first, removal, second])[0]
         self.assertEqual(name, "admission:" + second["record"]["admission_id"])
         # An admission whose steward key addition is missing, likewise.
         late = self.records[3]
-        self.assertEqual(registry.inactive_signatures([policy], [late]), {})
+        self.assertEqual(registry.arrival([policy], [late])[0], {})
         self.assertEqual(
-            list(registry.inactive_signatures([policy], [key, late])), [self.ids[3]]
+            list(registry.arrival([policy], [key, late])[0]), [self.ids[3]]
         )
         # The key was added already: a second addition stays refused.
         registry.pin([policy])
         self.assertIsNotNone(registry.adopt(key))
-        self.assertEqual(registry.inactive_signatures([], [self.key]), {})
+        self.assertEqual(registry.arrival([], [self.key])[0], {})
         self.assertEqual(registry.adopt_all([first, removal, again])[1], [])
         self.assertEqual(self.homes(registry), {self.member.ref: "bob@host-b"})
 
@@ -758,7 +803,7 @@ class RetiredSignerTests(Fixture):
         self.assertEqual(
             set(current._active_keys(self.founder.ref)), {self.founder.bodies[1]}
         )
-        self.assertEqual(current_registry.inactive_signatures([], self.records), {})
+        self.assertEqual(current_registry.arrival([], self.records)[0], {})
         late, late_registry = self.host("late")
         again = [co_sign_again(r, self.founder, 1) for r in self.records]
         self.assertEqual(late_registry.adopt_all(again)[1], [])
@@ -874,12 +919,13 @@ class RetiredSignerTests(Fixture):
                 {steward_kid(self.steward_public), steward_kid(third_public)},
             )
 
-    def test_a_removal_spreads_though_the_addition_of_its_key_lost_its_proof(
-        self,
-    ) -> None:
-        # The policy and the admission are co-signed by the body that stays; the
-        # second key's addition, by the one that retires. The second key then
-        # retires the pinned one and signs its removal again.
+    def spread(self, *, knew_key: bool, new_body: bool) -> None:
+        """A removal reaches a host that was off, once `arrival` finds nothing.
+
+        The policy and the admission are co-signed by the body that stays; the
+        second key's addition, by the one that retires. The second key then
+        retires the pinned one and signs its removal again.
+        """
         policy = co_sign_again(self.policy, self.founder, 1)
         admission = co_sign_again(self.records[2], self.founder, 1)
         removal = sign_removal(
@@ -897,33 +943,95 @@ class RetiredSignerTests(Fixture):
             return with_steward(body, {"kid": kid, "signature": signature})
 
         hosts = {name: self.host(name) for name in ("source", "stale", "off")}
-        for _, registry in hosts.values():
-            self.assertEqual(registry.adopt_all([policy, self.key, admission])[1], [])
+        for name, (_, registry) in hosts.items():
+            keys = [self.key] if knew_key or name != "off" else []
+            self.assertEqual(registry.adopt_all([policy, *keys, admission])[1], [])
         for name in ("source", "stale"):
             self.assertIsNotNone(hosts[name][1].adopt(removal))
         self.founder.retire(self.founder.bodies[0])
-        for directory, _ in hosts.values():
-            directory.adopt(self.founder.publication(), source="peer")
+        signer = 1
+        if new_body:  # one that the host that was off never met
+            self.founder.enroll("omega")
+            signer = self.founder.bodies.index("embodiment:founder-omega")
+        for name in ("source", "stale"):
+            hosts[name][0].adopt(self.founder.publication(), source="peer")
         retire = by_second(self.key_change("retire", self.steward_public))
         again = by_second(removal["record"])
         source = hosts["source"][1]
         receipts, refusals = source.adopt_all([retire, again], source="attach")
         self.assertEqual((len(receipts), refusals), (2, []))
-        self.assertIn(again, source.records())
         self.assertIsNotNone(hosts["stale"][1].adopt(retire))
+
+        def undelivered() -> dict[str, list[str]]:
+            empty = MembershipRegistry(
+                None, steward=self.steward_public, author_keys=source.author_keys
+            )
+            pending, refused = empty.arrival([], source.records())
+            self.assertEqual(refused, {})
+            return pending
+
+        entered = MembershipRegistry._record_id(admission["record"])
+        self.assertEqual(
+            undelivered(), {self.ids[1]: ["co_signer"], entered: ["steward"]}
+        )
+        body = by_second(admission["record"])
+        self.assertIsNotNone(source.adopt(co_sign_again(body, self.founder, signer)))
+        self.assertIsNotNone(
+            source.adopt(co_sign_again(self.key, self.founder, signer))
+        )
+        self.assertEqual(undelivered(), {})
+        url = self.serve(membership=source, authorities=[self.founder.publication()])
         off, registry = hosts["off"]
-        off.fetch(self.serve(membership=source))
+        off.fetch(url)
         self.assertEqual(self.homes(registry), {})
+        self.assertEqual(registry.records(), source.records())
         off.close()
         registry.close()
         off, registry = self.host("off")
         off.fetch(self.serve(membership=hosts["stale"][1]))
         self.assertEqual(self.homes(registry), {})
-        self.assertIn(again, registry.records())
+        self.assertEqual(registry.records(), source.records())
         self.assertEqual(
             [key.kid for key in registry.steward_keys()],
             [steward_kid(self.second_public)],
         )
+
+    def test_a_removal_reaches_a_host_that_knew_the_key_that_signs_it(self) -> None:
+        self.spread(knew_key=True, new_body=False)
+
+    def test_a_removal_reaches_a_host_that_never_met_that_key(self) -> None:
+        self.spread(knew_key=False, new_body=False)
+
+    def test_a_removal_reaches_a_host_that_never_met_the_co_signing_body(self) -> None:
+        self.spread(knew_key=False, new_body=True)
+
+    def test_a_key_added_by_a_retired_pinned_key_is_pending(self) -> None:
+        # A host may have met the retirement and missed another key's addition.
+        third = ed25519_public(seed("steward-third"))
+        _, source = self.host("source")
+        _, partial = self.host("partial")
+        added = self.by_steward(self.key_change("add", third))
+        body = self.key_change("retire", self.steward_public)
+        signature = b64url(self.second(domain_bytes(body["schema"], body)))
+        kid = steward_kid(self.second_public)
+        retire = with_steward(body, {"kid": kid, "signature": signature})
+        for registry, changes in ((source, [added]), (partial, [])):
+            self.assertEqual(
+                registry.adopt_all([self.policy, self.key, *changes])[1], []
+            )
+            self.assertIsNotNone(registry.adopt(retire))
+        self.assertEqual(
+            partial.adopt_all(source.records())[1], ["membership_steward_unsigned"]
+        )
+        _, empty = self.host("empty")
+        name = "credential:add:" + steward_kid(third)
+        self.assertEqual(empty.arrival([], source.records()), ({name: ["steward"]}, {}))
+        body = added["record"]
+        signature = b64url(self.second(domain_bytes(body["schema"], body)))
+        again = with_steward(body, {"kid": kid, "signature": signature})
+        self.assertIsNotNone(source.adopt(again))
+        self.assertEqual(empty.arrival([], source.records()), ({}, {}))
+        self.assertEqual(partial.adopt_all(source.records())[1], [])
 
     def test_a_key_does_not_vouch_for_its_own_addition(self) -> None:
         directory, registry = self.host("current")
@@ -950,8 +1058,8 @@ class RetiredSignerTests(Fixture):
             for old in self.records
             for r in (old, co_sign_again(old, self.founder, 1))
         ]
-        self.assertEqual(registry.inactive_signatures([], both), {})
-        self.assertEqual(registry.inactive_signatures([], both[::-1]), {})
+        self.assertEqual(registry.arrival([], both)[0], {})
+        self.assertEqual(registry.arrival([], both[::-1])[0], {})
         self.assertEqual(registry.adopt_all(both)[1], [])
 
     def test_a_retired_key_whose_addition_is_signed_again_stays_retired(self) -> None:

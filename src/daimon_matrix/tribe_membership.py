@@ -269,8 +269,7 @@ def signed_by_steward_key(
     """The texts that lose their proof for a new host when a steward key retires.
 
     `credentials` are the changes of other keys that `kid` signed, `removals` and
-    `admissions` the records. An addition signed by the pinned key is not listed:
-    every host starts from that key.
+    `admissions` the records.
     """
     found: dict[str, list[dict[str, Any]]] = {
         "credentials": [],
@@ -285,11 +284,11 @@ def signed_by_steward_key(
             found["removals"].append(body)
         elif body["schema"] == ADMISSION_SCHEMA:
             found["admissions"].append(body)
-        elif body["schema"] == CREDENTIAL_SCHEMA:
-            own = steward_key(body["credential"]).kid == kid
-            pinned = body["action"] == "add" and body["steward_kid"] == kid
-            if not own and not pinned:
-                found["credentials"].append(body)
+        elif (
+            body["schema"] == CREDENTIAL_SCHEMA
+            and steward_key(body["credential"]).kid != kid
+        ):
+            found["credentials"].append(body)
     return found
 
 
@@ -610,79 +609,101 @@ class MembershipRegistry:
                 named.add(body["co_signer_being_ref"])
         return named
 
-    def inactive_signatures(
+    def arrival(
         self, policies: list[Mapping[str, Any]], records: list[Mapping[str, Any]]
-    ) -> dict[str, list[str]]:
-        """Records whose only defect is a signer not active here, with the signers.
+    ) -> tuple[dict[str, list[str]], dict[str, str]]:
+        """What a host that starts from here could not adopt: (pending, refused).
 
-        The signer is `steward` (a key retired since) or `co_signer` (a body that
-        is not active). The same text can be signed again with an active one
-        (§2.2). Each record goes through adoption itself, on a copy in memory
-        that sets just this defect aside: one that would be refused anyway is
-        not named, and the ones that depend on another are named together with
-        it. Nothing is adopted here.
+        The one check of `prepare`, and of `check` and `retire` in
+        `daimon_matrix.steward_passkey` (§2.2). On an empty registry it answers
+        for a host that starts from the pinned key. When both are empty, a host
+        that was off at any earlier point can adopt all of it too, with the same
+        roster: every signer is active today, so it is never one that such a host
+        already saw retire, and the chain of keys starts at the pinned key or at
+        the co-signer.
+
+        `pending` names the records whose only defect is a signer not active any
+        more (`steward`, `co_signer`): the same text can be signed again.
+        `refused` names the others, with the code. Each record goes through
+        adoption itself, on a copy in memory that sets the first defect aside, so
+        everything pending is named at once. Nothing is adopted here.
         """
         probe = _SignatureProbe(
             None, steward=self.steward.published(), author_keys=self.author_keys
         )
         for held in self.records():
             probe._remember(held, held["record"])
-        found: dict[str, list[str]] = {}
+        refused: dict[str, str] = {}
         # What `pin` and then `adopt_all` would read.
-        pending = sorted([*policies, *records[:MAX_RECORDS]], key=_rank)
-        while pending:
+        offered = sorted([*policies, *records[:MAX_RECORDS]], key=_rank)
+        waiting = offered
+        while waiting:
             retry = []
-            for record in pending:
+            refused = {}
+            for record in waiting:
                 try:
-                    adopted = probe.adopt(record)
-                except MembershipError:
+                    probe.adopt(record)
+                except MembershipError as error:
                     retry.append(record)
-                    probe.noted()
-                    continue
-                signers = probe.noted()
-                if adopted is None:
-                    continue
-                record_id = adopted["receipt"]["record_id"]
-                if signers:
-                    found[record_id] = list(signers)
-                else:
-                    # Another proof of the same record, one that holds.
-                    found.pop(record_id, None)
-            if len(retry) == len(pending):
+                    refused[self._name(record)] = error.code
+            if len(retry) == len(waiting):
                 break
-            pending = retry
-        return found
+            waiting = retry
+        pending: dict[str, list[str]] = {}
+        holds: set[str] = set()
+        for record in offered:
+            name = self._name(record)
+            if name in self._raw or name not in probe._raw:
+                continue
+            try:
+                signers = probe._not_active(record)
+            except MembershipError:
+                continue
+            if signers:
+                pending.setdefault(name, list(signers))
+            else:
+                holds.add(name)  # Perhaps next to another proof that does not.
+        return {k: v for k, v in pending.items() if k not in holds}, refused
 
-    def _holds_today(self, record: Mapping[str, Any]) -> bool:
-        """Whether a host that arrives today could accept this proof of a record.
+    def _name(self, record: Any) -> str:
+        try:
+            return self._record_id(_shape(record)[0])
+        except MembershipError:
+            return "unreadable record"
+
+    def _not_active(self, record: Mapping[str, Any]) -> tuple[str, ...]:
+        """The signers of this proof that are not active; raises if it is invalid.
 
         The adoption verifier answers, with the policies held here and the keys
-        such a host would have when it reads the record (policies, then key
-        changes, then the rest). Only this proof is judged: a defect in another
-        record this one depends on is that record's.
+        active here. Only this proof is judged: a defect in another record this
+        one depends on is that record's.
         """
         body, _ = _shape(record)
-        arriving = MembershipRegistry(
+        judge = _SignatureProbe(
             None, steward=self.steward.published(), author_keys=self.author_keys
         )
-        arriving._policies = dict(self._policies)
+        judge._policies = dict(self._policies)
         if body["schema"] != POLICY_SCHEMA:
-            keys = dict(self._active_keys)
-            if body["schema"] == CREDENTIAL_SCHEMA:
-                target = steward_key(body["credential"])
-                if body["action"] == "add":
-                    # Read before any retirement; a key never vouches for itself.
-                    keys[self.kid] = self.steward
-                    keys.pop(target.kid, None)
-                else:
-                    keys[target.kid] = target
-            arriving._active_keys = keys
-            arriving._known_keys = dict(keys)
+            # A policy is read before any key change: only the pinned key signs it.
+            judge._active_keys = dict(self._active_keys)
+            judge._known_keys = dict(self._known_keys)
+        if body["schema"] == CREDENTIAL_SCHEMA:
+            target = steward_key(body["credential"])
+            if body["action"] == "add":
+                # A key never vouches for itself: alone, it needs the co-signer.
+                judge._active_keys.pop(target.kid, None)
+                judge._known_keys.pop(target.kid, None)
+            else:
+                judge._active_keys[target.kid] = target
+        judge._verify(record)
+        return judge.inactive
+
+    def _holds_today(self, record: Mapping[str, Any]) -> bool:
+        """Whether this proof of a record is valid and by active signers alone."""
         try:
-            arriving._verify(record)
+            return not self._not_active(record)
         except MembershipError:
             return False
-        return True
 
     # -- verification -------------------------------------------------
 
@@ -1059,11 +1080,6 @@ class _SignatureProbe(MembershipRegistry):
     """Adoption in memory that notes a signer that is not active and goes on."""
 
     inactive: tuple[str, ...] = ()
-
-    def noted(self) -> tuple[str, ...]:
-        """The signers noted since the last call."""
-        noted, self.inactive = self.inactive, ()
-        return noted
 
     def _steward_key(
         self, entry: Mapping[str, Any], at_adoption: bool
