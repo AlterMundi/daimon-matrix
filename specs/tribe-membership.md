@@ -66,6 +66,32 @@ authority (`{document, history}`, the same publication peers serve).
 - Without it, a policy naming a co-signer the host does not trust is refused
   (`membership_admission_unsigned`), and the application does not compose.
 
+### 2.2 A co-signer body that retires
+
+Three records carry a co-signature: the policy, the admission and the joint
+addition of a steward key (§3.2).
+
+- A co-signature counts while the body that made it is active for whoever
+  verifies it **for the first time**. A host that already adopted the record
+  keeps it, also after a restart.
+- For a host that comes later, another active body of the same being gives the
+  co-signature again, over the same text and the same steward signature. The
+  steward signs nothing again: neither the text nor the decision changes.
+- Both copies carry the same text under the same record id, with different
+  signatures. A host keeps the one it adopted first. It refuses the other one
+  when it reads it from a peer (§4), which changes nothing and asks nobody for
+  an action.
+- `prepare` checks every policy, admission and steward key it packs with the
+  adoption verifier. If the only defect of any of them is that the body that
+  co-signed it is not active for this host, it publishes no application and
+  names each one (`messaging_co_signature_inactive: ` and the record ids). It
+  never co-signs: that is an act of the co-signer's body.
+
+This way in exists while the co-signer has at least one active body. With none,
+nobody new enters until it has one again. That is resolved by the being's own
+authority chain, signed by its root holders
+([additional-embodiment rebirth](../docs/dm078-fresh-host-rebirth.md)), not here.
+
 ## 3. Signed records
 
 All records are `{"record": body, "signatures": {...}}`. Each signature
@@ -383,10 +409,18 @@ runtime writer with the unit stopped and:
 
 A **new being** has no v3 application to rebuild: its v4 application is
 prepared directly by the ordinary `prepare` operation (no `archive`, no
-`records`, no transport secret files), with `co_signers` when it does not
-yet trust the tribe's co-signer (§2.1), and served by its admitted native
-daemon. It learns the members, their authorities and bindings from peers'
-publications (§4).
+transport secret files), with `co_signers` when it does not yet trust the
+tribe's co-signer (§2.1), and served by its admitted native daemon. It learns
+the members, their authorities and bindings from peers' publications (§4), so
+it needs no `records`, with one exception: when a body that co-signed any
+current record has retired, peers still publish that body's signature, which a
+new host does not accept. The application then carries the policies and, in
+`records`, all the other records a current host has adopted, removals
+included, co-signed again where needed (§2.2) and unchanged otherwise. None is
+left out: an admission needs the addition of the steward key that signed it,
+and a removal left out can be lost, because the host may later accept the
+admission from a peer and not its removal. If one of them does not verify, the
+application is refused and the being does not enter with a different roster.
 
 A v4 runtime never composes the legacy group, its roster, its reader gates or
 its relationship snapshot. A v3 application that carries a mailbox is refused

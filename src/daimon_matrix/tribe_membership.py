@@ -94,6 +94,10 @@ class MembershipError(ValueError):
         self.code = code
 
 
+class InactiveCoSignature(MembershipError):
+    """The co-signature is by a body that is not active for this host."""
+
+
 def _text(value: Any, maximum: int = 240) -> bool:
     return isinstance(value, str) and 0 < len(value) <= maximum
 
@@ -444,6 +448,14 @@ CREATE TABLE IF NOT EXISTS membership_adoption (
 """
 
 
+def _rank(record: Any) -> int:
+    """Dependency order of a record; unknown ones last."""
+    try:
+        return ORDER.index(record["record"]["schema"])
+    except (KeyError, TypeError, ValueError):
+        return len(ORDER)
+
+
 class MembershipRegistry:
     """Adopted tribe membership on this host, per tribe, with receipts.
 
@@ -541,6 +553,41 @@ class MembershipRegistry:
                 named.add(body["co_signer_being_ref"])
         return named
 
+    def inactive_co_signatures(
+        self, policies: list[Mapping[str, Any]], records: list[Mapping[str, Any]]
+    ) -> list[str]:
+        """Ids of records whose only defect is a co-signer body not active here.
+
+        Another active body of the same being can co-sign the same text again
+        (§2.2). Each record goes through adoption itself, on a copy in memory
+        that sets just this defect aside: one that would be refused anyway is
+        not named, and the ones that depend on another are named together with
+        it. Nothing is adopted here.
+        """
+        probe = _CoSignatureProbe(
+            None, steward=self.steward.published(), author_keys=self.author_keys
+        )
+        for held in self.records():
+            probe._remember(held, held["record"], "")
+        found: list[str] = []
+        # What `pin` and then `adopt_all` would read.
+        pending = sorted([*policies, *records[:MAX_RECORDS]], key=_rank)
+        while pending:
+            retry = []
+            for record in pending:
+                probe.inactive = False
+                try:
+                    adopted = probe.adopt(record)
+                except MembershipError:
+                    retry.append(record)
+                    continue
+                if adopted is not None and probe.inactive:
+                    found.append(adopted["receipt"]["record_id"])
+            if len(retry) == len(pending):
+                break
+            pending = retry
+        return found
+
     # -- verification -------------------------------------------------
 
     def _verify(
@@ -579,10 +626,25 @@ class MembershipRegistry:
         elif co is None:
             raise MembershipError("membership_admission_unsigned")
         elif at_adoption:
-            public = dict(self.author_keys(co_being)).get(co["embodiment_id"])
-            if not _verified(public, schema, body, co["signature"]):
-                raise MembershipError("membership_admission_unsigned")
+            self._verify_co_signature(
+                co_being, co, schema, body, "membership_admission_unsigned"
+            )
         return body, record_digest(record)
+
+    def _verify_co_signature(
+        self,
+        being_ref: str,
+        entry: Mapping[str, Any],
+        schema: str,
+        body: Mapping[str, Any],
+        code: str,
+    ) -> None:
+        active = dict(self.author_keys(being_ref))
+        public = active.get(entry["embodiment_id"])
+        if public is None and active:
+            raise InactiveCoSignature(code)
+        if not _verified(public, schema, body, entry["signature"]):
+            raise MembershipError(code)
 
     def _steward_key(
         self, entry: Mapping[str, Any], at_adoption: bool
@@ -627,9 +689,9 @@ class MembershipRegistry:
             if co_being is None:
                 raise MembershipError("membership_record_invalid")
             if at_adoption:
-                public = dict(self.author_keys(co_being)).get(co["embodiment_id"])
-                if not _verified(public, CREDENTIAL_SCHEMA, body, co["signature"]):
-                    raise MembershipError("membership_steward_unsigned")
+                self._verify_co_signature(
+                    co_being, co, CREDENTIAL_SCHEMA, body, "membership_steward_unsigned"
+                )
         if at_adoption:
             if body["action"] == "add" and target.kid in self._known_keys:
                 raise MembershipError("membership_record_conflict")
@@ -757,13 +819,7 @@ class MembershipRegistry:
         receipts: list[dict[str, Any]] = []
         refusals: list[str] = []
 
-        def rank(record: Any) -> int:
-            try:
-                return ORDER.index(record["record"]["schema"])
-            except (KeyError, TypeError, ValueError):
-                return len(ORDER)
-
-        pending = sorted(records[:MAX_RECORDS], key=rank)
+        pending = sorted(records[:MAX_RECORDS], key=_rank)
         while pending:
             # A record signed by a credential added in the same publication
             # verifies on the next pass; stop when a pass adopts nothing.
@@ -878,3 +934,15 @@ class MembershipRegistry:
                 "SELECT receipt FROM membership_adoption ORDER BY seq"
             ).fetchall()
         ]
+
+
+class _CoSignatureProbe(MembershipRegistry):
+    """Adoption in memory that notes an inactive co-signer body and goes on."""
+
+    inactive = False
+
+    def _verify_co_signature(self, *args: Any) -> None:
+        try:
+            super()._verify_co_signature(*args)
+        except InactiveCoSignature:
+            self.inactive = True

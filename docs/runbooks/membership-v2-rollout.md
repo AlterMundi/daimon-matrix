@@ -110,18 +110,39 @@ native daemon (writer held, unit stopped):
    `mailbox` (its `being@host`, listener, stores, echo, and a `routes` hint
    to at least one member host such as the founder's) and `membership`
    (`steward` public key, the tribe's `policies`, `store`). Leave
-   `records` out: the admissions arrive from peers' publications.
+   `records` out, since the admissions arrive from peers' publications,
+   unless a body that co-signed any of the tribe's current records has
+   retired. Peers still publish that body's signature and a new host does not
+   accept it. In that case (§2.2 and §7 of the specification):
+   - Carry all the records a current host has adopted, as its
+     `GET /dm-mailbox/v1/bindings` lists them under `membership`, also those
+     that need no new co-signature. Leave none out: admissions depend on the
+     steward key changes, and a removal left out can be lost, since the new
+     host may later accept from a peer the admission and not its removal.
+   - For each record the retired body had co-signed, an active body of the
+     co-signer signs the same text again (`co_sign` over the record with only
+     its steward signature; the steward signs nothing).
+   - Put the policies in `policies` and all the others in `records`.
+   - If `prepare` still refuses (`messaging_mailbox_rejected`), stop. Do not
+     drop records until it passes. One cause is a removal or an admission
+     signed with a steward key that was retired since.
 2. Prior trust in the co-signer (§2.1 of the specification): when the policy
    names a co-signer this runtime does not already trust, put that being's
    published authority (`{document, history}` as its
    `GET /dm-mailbox/v1/bindings` lists it under `authorities`) in
    `membership.co_signers`. It is accepted only for the being a
    steward-signed policy names, through its self-certifying chain; without it
-   the policy cannot be pinned (`messaging_mailbox_rejected`).
+   the policy cannot be pinned (`messaging_mailbox_rejected`). Take the
+   co-signer's present authority, with its retirements in `history`.
 3. `operator_messaging prepare --spec <spec> --app-dir <tribe>/application`
    (no `--secret-dir`: v4 has no transport secret files), or
    `operator_messaging.prepare(runtime, app_dir, spec, secret_sources={})`.
    A specification with an `archive` is refused: only the rebuild makes one.
+   `messaging_co_signature_inactive: <record ids>` means that the body that
+   co-signed those records is not active for this host: no application was
+   published. Have them co-signed again as in step 1 and prepare again. It
+   does not report other defects, such as a missing steward key addition
+   (`messaging_mailbox_rejected`), nor the records that peers will publish.
 4. Cluster `select_new_tribe_application(hosted, tribe_root,
    operation_id=<new uuid>)` writes the v3 selector for it; start the unit.
    A host without a Cluster admitted unit serves it with Matrix's native

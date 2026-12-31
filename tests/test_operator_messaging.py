@@ -5048,7 +5048,7 @@ class NewBeingTribeApplicationTests(unittest.TestCase):
         from tests.test_tribe_membership import Being
 
         # The co-signer is another being this runtime has never trusted.
-        self.co_signer = Being("cosigner", ("alpha",))
+        self.co_signer = Being("cosigner", ("alpha", "beta"))
         steward = hashlib.sha256(b"steward-new-being").digest()
         self.steward_public = ed25519_public(steward)
         self.tribe_ref = "dm:tribe:v1:new-being-fixture"
@@ -5217,6 +5217,86 @@ class NewBeingTribeApplicationTests(unittest.TestCase):
         path.write_bytes(canonical_bytes(document))
         with self.assertRaises(ValueError):
             republish(advance_manifest(self.runtime, name="second"), target)
+
+    def test_prepare_names_what_a_retired_co_signer_body_signed(self):
+        """§2.2: nothing is prepared until an active body signs the same text."""
+        from daimon_core.canonical import domain_bytes
+        from daimon_core.identity import ed25519_public
+        from daimon_matrix.mailbox import seed_signer
+        from daimon_matrix.messaging_config import MessagingConfigError
+        from daimon_matrix.operator_messaging import _close_mailbox
+        from daimon_matrix.tribe_membership import (
+            co_sign,
+            credential_body,
+            sign_admission,
+            steward_kid,
+            with_steward,
+        )
+        from tests.test_tribe_membership import Being, co_sign_again
+
+        alpha = (self.co_signer.bodies[0], self.co_signer.signer())
+        seed = hashlib.sha256(b"steward-new-being-second").digest()
+        second, second_public = seed_signer(seed), ed25519_public(seed)
+        body = credential_body(
+            tribe_ref=self.tribe_ref,
+            steward_kid=steward_kid(self.steward_public),
+            action="add",
+            credential=b64url(second_public),
+            issued_at_ms=self.fixture.now,
+        )
+        own = {
+            "kid": steward_kid(second_public),
+            "signature": b64url(second(domain_bytes(body["schema"], body))),
+        }
+        key = co_sign(with_steward(body, own), *alpha)
+        guest = Being("guest", ("alpha",))
+        admission = sign_admission(
+            tribe_ref=self.tribe_ref,
+            being_ref=guest.ref,
+            authority_manifest_hash=guest.authority.manifest.digest,
+            home="guest@host-g",
+            endpoint=None,
+            steward=second,
+            steward_public=second_public,
+            co_signer=alpha,
+            issued_at_ms=self.fixture.now,
+        )
+        signed = [self.policy, key, admission]
+        self.co_signer.retire(self.co_signer.bodies[0])
+        again = [co_sign_again(record, self.co_signer, 1) for record in signed]
+        names = [
+            f"policy:{self.tribe_ref}",
+            f"credential:add:{steward_kid(second_public)}",
+            f"admission:{admission['record']['admission_id']}",
+        ]
+
+        def attempt(name, policy, *records):
+            spec = self.specification()
+            spec["membership"].update(policies=[policy], records=list(records))
+            return prepare(self.fresh(), self.root / name, spec, secret_sources={})
+
+        for index, (packed, expected) in enumerate(
+            (
+                (signed, names),
+                ([again[0], *signed[1:]], names[1:]),
+                ([signed[0], *again[1:]], names[:1]),
+                ([*again[:2], signed[2]], names[2:]),
+            )
+        ):
+            with (
+                self.subTest(expected=expected),
+                self.assertRaises(MessagingConfigError) as refused,
+            ):
+                attempt(f"refused-{index}", *packed)
+            self.assertEqual(
+                str(refused.exception),
+                "messaging_co_signature_inactive: " + ", ".join(expected),
+            )
+            self.assertFalse((self.root / f"refused-{index}").exists())
+        self.assertEqual(attempt("late", *again)["status"], "configured")
+        view = load_application(self.fresh(), self.root / "late")
+        self.addCleanup(_close_mailbox, view)
+        self.assertTrue(view.mailbox.directory.is_member(guest.ref, self.tribe_ref))
 
     def test_run_serves_a_v4_application_with_closed_visibility(self):
         """The native `run` entrypoint serves v4 without an installation.
