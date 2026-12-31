@@ -1064,13 +1064,18 @@ class RetiredSignerTests(Fixture):
         self.assertEqual(self.homes(self.host("off")[1]), {})
 
     def test_a_reading_that_fails_is_never_an_empty_publication(self) -> None:
-        answers = {
-            "publication_unreadable": (200, b"[]", 2),
-            "publication_cut_short": (200, b'{"bindings":[]}', 400),
-            "publication_refused": (404, b"{}", 2),
-        }
+        unreadable = [b"[]", b"{", b"[" * 100_000] + [
+            b'{"bindings":[],"%s":%s}' % (name, value)
+            for name in (b"membership", b"authorities", b"bindings")
+            for value in (b"null", b"{}", b'""', b"0")
+        ]
+        answers = [
+            ("publication_cut_short", 200, b'{"bindings":[]}', 400),
+            ("publication_refused", 404, b"{}", 2),
+            *(("publication_unreadable", 200, raw, len(raw)) for raw in unreadable),
+        ]
         directory, _ = self.host("off")
-        for code, (status, raw, announced) in answers.items():
+        for code, status, raw, announced in answers:
 
             class Handler(http.server.BaseHTTPRequestHandler):
                 answer = (status, raw, announced)
@@ -1088,7 +1093,7 @@ class RetiredSignerTests(Fixture):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             url = f"http://127.0.0.1:{server.server_address[1]}{INTAKE_PATH}"
-            with self.subTest(code=code):
+            with self.subTest(code=code, raw=raw[:60]):
                 self.assertEqual(directory.fetch(url), 0)
                 self.assertEqual(directory.unread[url], code)
             server.shutdown()

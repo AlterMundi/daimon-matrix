@@ -331,9 +331,13 @@ class CredentialSetTests(Fixture):
             self.assertEqual(code, 1)
             self.assertIn("a host reads 100 at most", named)
         # A lost key is retired though the publication cannot be looked at.
-        published = write("bindings.json", {})
-        self.assertEqual(retire()[0], 2)
-        self.assertEqual(schemas(retire("--key-only")[1]), ["steward-credential/v1"])
+        for text in ("{}", '{"membership": ['):
+            published = write("bindings.json", {})
+            Path(published).write_text(text)
+            self.assertEqual(retire()[0], 2)
+            self.assertEqual(
+                schemas(retire("--key-only")[1]), ["steward-credential/v1"]
+            )
 
     def test_a_large_publication_is_read_whole_or_its_failure_named(self) -> None:
         # One batch signs 50 admissions of a member, each one removed; every

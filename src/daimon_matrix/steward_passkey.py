@@ -667,9 +667,12 @@ def _retirement_request(arguments: argparse.Namespace) -> dict[str, Any]:
     if signer.kid == retiring.kid:
         raise PasskeyError("steward_retire_needs_another_key")
     pinned = StewardKey.parse(_load(arguments.pinned))
-    publication = _load(arguments.publication)
     # What is pending already. It never holds back the retirement.
     try:
+        try:
+            publication = _load(arguments.publication)
+        except (OSError, ValueError) as error:
+            raise PasskeyError("steward_publication_invalid") from error
         _undelivered(pinned, publication)
     except PasskeyError as error:
         if not arguments.key_only:

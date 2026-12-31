@@ -1400,20 +1400,18 @@ class LaneDirectory:
         records = published.get("membership", [])
         authorities = published.get("authorities", [])
         listed = published.get("bindings", [])
-        if not isinstance(authorities, list):
-            authorities = []
         # The beings known already come first: a record may be signed by a body
         # of theirs this host never met, and adopting others before it (a steward
         # key's retirement) can put it out of reach. Then membership, since an
         # admission anchors the authority of a new member; then that authority,
         # so a binding signed by a newly adopted body counts.
         self._adopt_authorities(authorities, endpoint)
-        if self.membership is not None and isinstance(records, list):
+        if self.membership is not None:
             self.membership.adopt_all(records, source=endpoint)
         self._adopt_authorities(authorities, endpoint)
         accepted = 0
         read_at = {a: at for a, at in self._read_at.items() if at != endpoint}
-        for binding in listed[:256] if isinstance(listed, list) else []:
+        for binding in listed[:256]:
             body = binding.get("binding") if isinstance(binding, Mapping) else None
             address = body.get("address") if isinstance(body, Mapping) else None
             if not isinstance(address, str) or address == self.served:
@@ -1467,7 +1465,7 @@ class LaneDirectory:
             raise MailboxError("publication_cut_short")
         try:
             published = json.loads(raw)
-        except ValueError as error:
+        except (ValueError, RecursionError) as error:
             raise MailboxError("publication_unreadable") from error
         if not isinstance(published, dict):
             raise MailboxError("publication_unreadable")
@@ -1477,6 +1475,13 @@ class LaneDirectory:
                 if published.get("error") == "publication_too_large"
                 else "publication_refused"
             )
+        # A host may publish none of a collection by leaving it out, and says so
+        # with a list when it has one: anything else is not an empty one.
+        if not all(
+            isinstance(published.get(name, []), list)
+            for name in ("membership", "authorities", "bindings")
+        ):
+            raise MailboxError("publication_unreadable")
         return published
 
     def _active_keys(self, being_ref: str) -> dict[str, bytes]:
