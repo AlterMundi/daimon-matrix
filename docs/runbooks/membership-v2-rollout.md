@@ -194,7 +194,7 @@ the admissions are reviewed afterwards.
    on a host only when that host lists it. Until each one does, say that it is
    pending there and name the host: a host that was off may keep a removed
    member, also when `check` ended with 0. What that host sends to
-   the removed member fails while a member publishes the removal, and its
+   the removed member fails while an endpoint it reads publishes the removal, and its
    `scope.tribe` says so in `peer_readings` (§4.1 of the specification).
 
 ## Receipts to retain (per body)

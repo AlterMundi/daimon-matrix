@@ -1859,10 +1859,8 @@ class PublishedRemovalTests(World):
         status = self.world.peer_readings(OUR_TRIBE)
         [row] = status["suspended"]
         self.assertEqual(row["being_ref"], self.newcomer.ref)
-        [peer] = row["published_by"]
-        self.assertEqual(
-            (peer["endpoint"], peer["being_refs"]), (self.url, [self.member.ref])
-        )
+        [at] = row["published_at"]
+        self.assertEqual((at["endpoint"], at["still_read"]), (self.url, True))
         self.assertEqual(status["not_adopted_count"], 1)
         self.assertTrue(status["not_adopted"][0]["record_id"].startswith("removal:"))
 
@@ -1937,57 +1935,61 @@ class PublishedRemovalTests(World):
         self.reopened()
         self.assertIsNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
 
-    def test_who_publishes_is_kept_with_what_it_published(self) -> None:
-        """Another endpoint said whose address it is, before or after."""
+    def test_it_does_not_matter_who_answers_nor_when_it_is_known(self) -> None:
+        """A route of the owner, whose signed address another endpoint relays."""
         second = self.serve(
             bindings=[], membership=SimpleNamespace(records=lambda: self.published)
         )
         relay = self.serve(bindings=[self.member.binding("bob@host-z", 0)])
-        route = {"bob@host-z": second}.get
-        self.published[:] = [self.removal(signed=False)]
-        for order in ((second, relay), (relay, second)):
-            with self.subTest(relayed_first=order[0] == relay):
-                self.world.route = route
-                self.host(second, relay)
-                with self.silent(self.url):
-                    for endpoint in (*order, second):
-                        self.world.fetch(endpoint)
-                    self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
-                self.reopened()
-                self.world.route = route
-                host = self.host(second, relay)
-                with self.silent():
-                    host.refresh()
-                self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
-                # Read again, and still without the address that names it.
-                self.world.fetch(second)
-                self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
-        # Without the removal it ends, whoever it was.
-        self.published.clear()
-        self.world.fetch(second)
-        self.assertIsNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
+        removal = self.removal(signed=False)
 
-    def test_another_tribe_or_a_move_does_not_hide_who_publishes(self) -> None:
-        clean: list[Any] = []
+        def restart(*silent: str) -> None:
+            self.reopened()
+            self.world.route = {"bob@host-z": second}.get
+            host = self.host(second, relay)
+            with self.silent(self.url, *silent):
+                host.refresh()
+
+        # The removal, a restart, and then whose address it is.
+        self.published[:] = [removal]
+        restart(relay)
+        self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
+        restart(second)
+        self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
+        # Whose address it is, a restart, and then the removal.
+        self.published.clear()
+        restart()
+        self.assertIsNone(self.world.held("carol@host-c"))
+        self.published[:] = [removal]
+        restart(relay)
+        self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
+        restart(second, relay)
+        sent = self.send(self.channel, "noticia")
+        self.assertEqual(self.legs(sent)["carol@host-c"], self.ENDED)
+        self.assertEqual(self.carol_got(), 0)
+
+    def test_an_endpoint_no_longer_read_counts_until_all_were_read_after(
+        self,
+    ) -> None:
+        moved_to = self.serve(bindings=[], membership=SimpleNamespace(records=list))
+        others: list[Any] = []
         elsewhere = self.serve(
-            bindings=[], membership=SimpleNamespace(records=lambda: clean)
+            bindings=[], membership=SimpleNamespace(records=lambda: others)
         )
-        self.published[:] = [self.removal(signed=False)]
-        self.world.fetch(self.url)
-        # The same home, with another endpoint, in a second tribe.
+        # The same home has another endpoint in a second tribe: both are read.
         self.registry_.pin([self.other_policy])
         self.registry_.adopt(
             self.admit(self.member, "bob@host-b", tribe=OTHER_TRIBE, endpoint=elsewhere)
         )
-        host = self.host()
-        self.assertEqual(set(host.peer_endpoints()), {self.url, elsewhere})
+        host = self.host(moved_to)
+        self.assertEqual(set(host.peer_endpoints()), {self.url, elsewhere, moved_to})
+        host.refresh()  # all of them clean
+        self.published[:] = [self.removal(signed=False)]
         host.refresh()
-        self.assertIsNotNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
-        # In the first tribe it moves. What it said there holds until it is read
-        # where it is now; the endpoint of the other tribe does not answer for it.
-        moved_to = self.serve(bindings=[], membership=SimpleNamespace(records=list))
+        self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
+        # It moves to an endpoint that was read clean before the removal.
         [old] = [r for r in self.registry_.members(OUR_TRIBE) if r["endpoint"]]
-        clean[:] = [
+        others[:] = [
             sign_removal(
                 tribe_ref=OUR_TRIBE,
                 admission_id=old["admission_id"],
@@ -2003,51 +2005,83 @@ class PublishedRemovalTests(World):
             host.refresh()
         self.assertEqual(set(host.peer_endpoints()), {moved_to, elsewhere})
         self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
+        [row] = self.world.peer_readings(OUR_TRIBE)["suspended"]
+        self.assertEqual(
+            [(at["endpoint"], at["still_read"]) for at in row["published_at"]],
+            [(self.url, False)],
+        )
         self.reopened()
         host = self.host()
         with self.silent(moved_to):
             host.refresh()
         self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
         host.refresh()
+        self.assertIsNone(self.world.held("carol@host-c"))
+        self.reopened()
         self.assertIsNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
 
-    def test_reading_one_host_of_a_being_keeps_what_its_other_host_said(self) -> None:
-        clean: list[Any] = []
-        other = self.serve(
-            bindings=[], membership=SimpleNamespace(records=lambda: clean)
-        )
-        # The founder's second host, known by a configured route alone.
-        route = {"founder@host-b": self.url, "founder@host-a": other}.get
+    def test_a_route_taken_away_does_not_release_anything_by_itself(self) -> None:
         self.published[:] = [self.removal(signed=False)]
-        self.world.route = route
-        self.world.fetch(self.url)
-        world = self.reopened()
-        world.route = route
-        world.expected = lambda: [self.url, other]
-        world.add(self.founder.binding("founder@host-a", 0))
-        # Its signed address is unknown again, and only the first host answers.
-        self.assertIn(self.founder.ref, world._beings_at(other))
-        world.fetch(other)
-        self.assertIsNotNone(world.suspension(self.newcomer.ref, OUR_TRIBE))
-        # The host is not one of its hosts any more, and it was read elsewhere.
-        world.route = {"founder@host-a": other}.get
-        world.expected = lambda: [other]
-        [row] = [
-            r for r in self.registry_.members(OUR_TRIBE) if r["endpoint"] == self.url
-        ]
-        self.registry_.adopt(
-            sign_removal(
-                tribe_ref=OUR_TRIBE,
-                admission_id=row["admission_id"],
-                being_ref=row["being_ref"],
-                signer=self.steward,
-                signer_public=self.steward_public,
-                issued_at_ms=NOW,
-            )
+        extra = self.serve(
+            bindings=[], membership=SimpleNamespace(records=lambda: self.published)
         )
-        world.fetch(other)
-        self.assertIsNone(world.suspension(self.newcomer.ref, OUR_TRIBE))
-        self.assertEqual(set(world._readings), {other})
+        with self.silent(self.url):
+            self.host(extra).refresh()
+        self.published.clear()
+        self.reopened()
+        host = self.host()
+        with self.silent():
+            host.refresh()
+        self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
+        host.refresh()
+        self.assertIsNone(self.world.held("carol@host-c"))
+
+    def test_a_message_that_ended_is_not_revived_by_another_pass(self) -> None:
+        outbox = self.channel.outbox
+        self.published[:] = [self.removal(signed=False)]
+        # One pass is sending when the removal is read and another pass runs.
+        sent = self.waiting()
+        real, shown = outbox.transport, []
+
+        def slow(to: str, wire: Any, payload: bytes) -> Any:
+            if to != "carol@host-c":
+                return real(to, wire, payload)
+            self.world.fetch(self.url)
+            other = threading.Thread(target=outbox.deliver_due)
+            other.start()
+            other.join(10)
+            shown.append(self.legs(sent)[to][0])
+            raise OSError
+
+        with patch.object(outbox, "transport", side_effect=slow):
+            outbox.deliver_due()
+        # The other pass left it alone: it was not shown as ended yet.
+        self.assertEqual(shown, ["enviado"])
+        outbox._due.clear()
+        outbox.deliver_due()
+        self.assertEqual(self.legs(sent)["carol@host-c"], self.ENDED)
+        # One pass has listed the message when another one ends it.
+        self.published.clear()
+        self.world.fetch(self.url)
+        sent = self.waiting()
+        read, passes = outbox._store.read, []
+
+        def listing(sql: str, *args: Any) -> Any:
+            rows = read(sql, *args)
+            if "ORDER BY rowid" in sql and not passes:
+                passes.append(None)
+                self.published[:] = [self.removal(signed=False)]
+                self.world.fetch(self.url)
+                outbox.deliver_due()
+                self.published.clear()
+                self.world.fetch(self.url)
+                outbox._due.clear()
+            return rows
+
+        with patch.object(outbox._store, "read", side_effect=listing):
+            outbox.deliver_due()
+        self.assertEqual(self.legs(sent)["carol@host-c"], self.ENDED)
+        self.assertEqual(self.carol_got(), 0)
 
     def test_a_member_that_moves_still_gets_what_was_waiting(self) -> None:
         sent = self.waiting()
@@ -2092,18 +2126,17 @@ class PublishedRemovalTests(World):
         self.channel.outbox.deliver_due()
         self.assertEqual(set(self.legs(sent).values()), {("entregado", None)})
 
-    def test_only_a_member_of_the_tribe_suspends(self) -> None:
+    def test_a_removal_counts_in_its_own_tribe_alone(self) -> None:
         self.published[:] = [self.removal(signed=False)]
-        stranger = self.serve(
-            bindings=[], membership=SimpleNamespace(records=lambda: self.published)
-        )
-        self.host(stranger)
-        self.world.fetch(stranger)
-        self.assertIsNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
-        # A configured route to a member's address counts like its own hint.
-        self.world.route = {"bob@host-b": stranger}.get
-        self.assertIsNotNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
-        self.assertIsNone(self.world.suspension(self.newcomer.ref, OTHER_TRIBE))
+        self.registry_.pin([self.other_policy])
+        for being, home in (
+            (self.founder, "founder@host-a"),
+            (self.newcomer, "carol@host-c"),
+        ):
+            self.registry_.adopt(self.admit(being, home, tribe=OTHER_TRIBE))
+        self.world.fetch(self.url)
+        self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
+        self.assertIsNone(self.world.held("carol@host-c", OTHER_TRIBE))
 
     def test_a_removal_counts_wherever_it_is_and_however_it_is_signed(self) -> None:
         body = self.removal(signed=False)["record"]
