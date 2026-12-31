@@ -266,7 +266,7 @@ class CredentialSetTests(Fixture):
         code, output, named = retire()
         self.assertEqual(code, 0, named)
         self.assertEqual(schemas(output), ["steward-credential/v1", "removal/v1"])
-        self.assertIn("member3@host-3: NOT signed again", named)
+        self.assertIn(f"member3@host-3 ({OUR_TRIBE}): NOT signed again", named)
         self.assertIn("removals: " + str(uuid.UUID(int=1)), named)
         self.assertEqual(len(schemas(retire("--with-admissions")[1])), 4)
         self.assertEqual(schemas(retire("--key-only")[1]), ["steward-credential/v1"])

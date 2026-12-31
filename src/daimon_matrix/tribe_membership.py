@@ -595,7 +595,10 @@ class MembershipRegistry:
         for record in policies:
             body, signatures = _shape(record)
             steward = signatures.get("steward")
-            key = None if steward is None else self._active_keys.get(steward["kid"])
+            # The pinned key also counts once retired: policies are read before
+            # any key change, and a host restarts with the same application.
+            keys = {self.kid: self.steward, **self._active_keys}
+            key = None if steward is None else keys.get(steward["kid"])
             if (
                 body["schema"] != POLICY_SCHEMA
                 or body["steward_kid"] != self.kid
@@ -637,35 +640,44 @@ class MembershipRegistry:
                     probe.noted()
                     continue
                 signers = probe.noted()
-                if adopted is not None and signers:
-                    found[adopted["receipt"]["record_id"]] = list(signers)
+                if adopted is None:
+                    continue
+                record_id = adopted["receipt"]["record_id"]
+                if signers:
+                    found[record_id] = list(signers)
+                else:
+                    # Another proof of the same record, one that holds.
+                    found.pop(record_id, None)
             if len(retry) == len(pending):
                 break
             pending = retry
         return found
 
     def _holds_today(self, record: Mapping[str, Any]) -> bool:
-        """Whether a host that arrives today would accept this proof of a record.
+        """Whether a host that arrives today could accept this proof of a record.
 
-        Asked of the adoption verifier on an empty registry that reads this
-        host's policies and steward key changes, with `record` in the place of
-        the copy held.
+        The adoption verifier answers, with the policies held here and the keys
+        such a host would have when it reads the record (policies, then key
+        changes, then the rest). Only this proof is judged: a defect in another
+        record this one depends on is that record's.
         """
         body, _ = _shape(record)
-        record_id = self._record_id(body)
         arriving = MembershipRegistry(
             None, steward=self.steward.published(), author_keys=self.author_keys
         )
-        base = {
-            self._record_id(held["record"]): held
-            for held in self.records()
-            if held["record"]["schema"] in (POLICY_SCHEMA, CREDENTIAL_SCHEMA)
-        }
-        if record_id in base:
-            base[record_id] = dict(record)
-            arriving.adopt_all(list(base.values()))
-            return record_id in arriving._raw
-        arriving.adopt_all(list(base.values()))
+        arriving._policies = dict(self._policies)
+        if body["schema"] != POLICY_SCHEMA:
+            keys = dict(self._active_keys)
+            if body["schema"] == CREDENTIAL_SCHEMA:
+                target = steward_key(body["credential"])
+                if body["action"] == "add":
+                    # Read before any retirement; a key never vouches for itself.
+                    keys[self.kid] = self.steward
+                    keys.pop(target.kid, None)
+                else:
+                    keys[target.kid] = target
+            arriving._active_keys = keys
+            arriving._known_keys = dict(keys)
         try:
             arriving._verify(record)
         except MembershipError:

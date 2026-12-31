@@ -658,7 +658,7 @@ def _retirement_request(arguments: argparse.Namespace) -> dict[str, Any]:
                 else f"{body['admission_id']} {body.get('home') or body['being_ref']}"
             )
             state = "signed again here" if kind in included else "NOT signed again"
-            sys.stderr.write(f"{kind}: {name}: {state}\n")
+            sys.stderr.write(f"{kind}: {name} ({body['tribe_ref']}): {state}\n")
     if len(documents) > MAX_BATCH:
         sys.stderr.write(
             f"{len(documents)} documents, {MAX_BATCH} at most in one request;"

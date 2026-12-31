@@ -874,6 +874,86 @@ class RetiredSignerTests(Fixture):
                 {steward_kid(self.steward_public), steward_kid(third_public)},
             )
 
+    def test_a_removal_spreads_though_the_addition_of_its_key_lost_its_proof(
+        self,
+    ) -> None:
+        # The policy and the admission are co-signed by the body that stays; the
+        # second key's addition, by the one that retires. The second key then
+        # retires the pinned one and signs its removal again.
+        policy = co_sign_again(self.policy, self.founder, 1)
+        admission = co_sign_again(self.records[2], self.founder, 1)
+        removal = sign_removal(
+            tribe_ref=OUR_TRIBE,
+            admission_id=admission["record"]["admission_id"],
+            being_ref=self.member.ref,
+            signer=self.steward,
+            signer_public=self.steward_public,
+            issued_at_ms=NOW,
+        )
+
+        def by_second(body: dict[str, Any]) -> dict[str, Any]:
+            signature = b64url(self.second(domain_bytes(body["schema"], body)))
+            kid = steward_kid(self.second_public)
+            return with_steward(body, {"kid": kid, "signature": signature})
+
+        hosts = {name: self.host(name) for name in ("source", "stale", "off")}
+        for _, registry in hosts.values():
+            self.assertEqual(registry.adopt_all([policy, self.key, admission])[1], [])
+        for name in ("source", "stale"):
+            self.assertIsNotNone(hosts[name][1].adopt(removal))
+        self.founder.retire(self.founder.bodies[0])
+        for directory, _ in hosts.values():
+            directory.adopt(self.founder.publication(), source="peer")
+        retire = by_second(self.key_change("retire", self.steward_public))
+        again = by_second(removal["record"])
+        source = hosts["source"][1]
+        receipts, refusals = source.adopt_all([retire, again], source="attach")
+        self.assertEqual((len(receipts), refusals), (2, []))
+        self.assertIn(again, source.records())
+        self.assertIsNotNone(hosts["stale"][1].adopt(retire))
+        off, registry = hosts["off"]
+        off.fetch(self.serve(membership=source))
+        self.assertEqual(self.homes(registry), {})
+        off.close()
+        registry.close()
+        off, registry = self.host("off")
+        off.fetch(self.serve(membership=hosts["stale"][1]))
+        self.assertEqual(self.homes(registry), {})
+        self.assertIn(again, registry.records())
+        self.assertEqual(
+            [key.kid for key in registry.steward_keys()],
+            [steward_kid(self.second_public)],
+        )
+
+    def test_a_key_does_not_vouch_for_its_own_addition(self) -> None:
+        directory, registry = self.host("current")
+        self.assertEqual(registry.adopt_all([self.policy, self.key])[1], [])
+        self.founder.retire(self.founder.bodies[0])
+        directory.adopt(self.founder.publication(), source="peer")
+        alone = with_steward(self.key["record"], self.key["signatures"]["steward"])
+        self.assertIsNone(registry.adopt(alone))
+        self.assertIn(self.key, registry.records())
+        by_first = self.by_steward(self.key["record"])
+        self.assertIsNotNone(registry.adopt(by_first))
+        # The policy is read before any key change: only the pinned key signs it.
+        self.assertIsNotNone(
+            registry.adopt(co_sign_again(self.policy, self.founder, 1))
+        )
+        _, late = self.host("late")
+        self.assertEqual(late.adopt_all(registry.records())[1], [])
+
+    def test_a_record_carried_with_both_proofs_is_not_named(self) -> None:
+        self.founder.retire(self.founder.bodies[0])
+        _, registry = self.host("late")
+        both = [
+            r
+            for old in self.records
+            for r in (old, co_sign_again(old, self.founder, 1))
+        ]
+        self.assertEqual(registry.inactive_signatures([], both), {})
+        self.assertEqual(registry.inactive_signatures([], both[::-1]), {})
+        self.assertEqual(registry.adopt_all(both)[1], [])
+
     def test_a_retired_key_whose_addition_is_signed_again_stays_retired(self) -> None:
         _, registry = self.host("current")
         self.assertEqual(registry.adopt_all([self.policy, self.key])[1], [])
