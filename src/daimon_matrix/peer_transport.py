@@ -35,6 +35,14 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import (
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from cryptography.hazmat.primitives.hpke import AEAD, KDF, KEM, Suite
 
+from .authority_delivery import (
+    CHAIN_CONTENT_TYPE,
+    MAX_CHAIN_BYTES,
+    AuthorityChainError,
+    chain_document,
+    receive_chain,
+)
+from .authority_epochs import RootHistoryAuthority
 from .canonical import CanonicalError, b64url, canonical_bytes, unb64url
 from .identity import VerificationError, key_id, verify_embodiment_credential
 from .native_egress import (
@@ -198,6 +206,22 @@ class PeerTransportAmbiguous(PeerTransportError):
     """The remote effect may have completed before the response was lost."""
 
 
+class PeerAuthoritySuperseded(PeerTransportError):
+    """The caller proved that it is or was a body, under an earlier manifest."""
+
+    def __init__(self, chain: bytes) -> None:
+        super().__init__()
+        self.chain = chain
+
+
+class PeerAuthorityOutcome(PeerTransportError):
+    """What this body learned about itself from a chain that a sibling returned."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__()
+        self.code = code
+
+
 class PeerCustody(Protocol):
     def sign(self, key_id_value: str, preimage: bytes) -> bytes: ...
 
@@ -253,6 +277,7 @@ Clock = Callable[[], int]
 PeerHandler = Callable[[Mapping[str, Any]], Mapping[str, Any]]
 RoundTrip = Callable[[bytes], bytes]
 TargetResolver = Callable[[str], RecipientTarget]
+AuthorityReceiver = Callable[[bytes], str]
 RoundTripFactory = Callable[[str, float], RoundTrip]
 _RESPONSE_NAMESPACE: Final = uuid.UUID("58ada7dc-a3d3-4019-8979-bd8712b59965")
 _REQUEST_NAMESPACE: Final = uuid.UUID("34013d25-dd27-4a45-9cad-78a09bf661dc")
@@ -1183,6 +1208,137 @@ def seal_peer_payload(
         raise PeerTransportError() from exception
 
 
+def _verify_envelope_signature(
+    value: Mapping[str, Any],
+    authority: RootAuthority,
+    sender: Mapping[str, str],
+    *,
+    at_ms: int,
+) -> None:
+    signature = _closed(value["signature"], {"alg", "kid", "role", "value"})
+    if (
+        signature["alg"] != "Ed25519"
+        or signature["kid"] != sender["signing_kid"]
+        or signature["role"] != "peer-transport"
+    ):
+        raise PeerTransportError()
+    unsigned = {
+        key: copy.deepcopy(item) for key, item in value.items() if key != "signature"
+    }
+    sender_credential = authority.credentials[sender["credential_id"]]
+    sender_body = verify_embodiment_credential(
+        sender_credential, authority.state, at_ms=at_ms
+    )
+    Ed25519PublicKey.from_public_bytes(
+        unb64url(sender_body["signing_key"]["public"], length=32)
+    ).verify(
+        unb64url(cast(str, signature["value"]), length=64),
+        SIGNATURE_DOMAIN + canonical_bytes(unsigned),
+    )
+
+
+_ENVELOPE_FIELDS: Final = frozenset(
+    {
+        "being_ref",
+        "content_type",
+        "correlation_id",
+        "envelope_id",
+        "expires_at_ms",
+        "issued_at_ms",
+        "manifest_hash",
+        "payload",
+        "profile",
+        "recipient",
+        "reply_to",
+        "schema",
+        "sender",
+        "signature",
+        "wrapped_cek",
+    }
+)
+
+
+class AuthorityChainSource:
+    """Answers only callers that prove they are or were a body of this being."""
+
+    def __init__(
+        self, history: RootHistoryAuthority, bundle: Mapping[str, Any]
+    ) -> None:
+        self.history = history
+        self.bundle = bundle
+
+    def for_envelope(
+        self, raw: bytes, *, local_origin: Mapping[str, Any], at_ms: int
+    ) -> bytes | None:
+        """The chain for one refused envelope, or None to refuse it in silence.
+
+        The envelope signature is checked first, with the key that the named
+        earlier manifest gives to its sender. That manifest must be one this
+        body holds as history, where the sender was active, and the envelope
+        must be fresh and addressed to this body.
+        """
+        try:
+            observed_at = _uint(at_ms)
+            value = _closed(_parse(raw), set(_ENVELOPE_FIELDS))
+            issued = _uint(value["issued_at_ms"])
+            expires = _uint(value["expires_at_ms"])
+            index = next(
+                (
+                    position
+                    for position, epoch in enumerate(self.history.historical)
+                    if epoch.manifest.digest == value["manifest_hash"]
+                ),
+                None,
+            )
+            if (
+                index is None
+                or value["schema"] != SCHEMA
+                or value["profile"] != PROFILE
+                or value["being_ref"] != self.history.state.being_ref
+                or value["content_type"] not in REQUEST_CONTENT_TYPES
+                or value["reply_to"] is not None
+                or not issued <= observed_at < expires
+                or expires - issued > MAX_TTL_MS
+            ):
+                return None
+            epoch = self.history.historical[index]
+            sender = _sender(value["sender"])
+            origin = {
+                field: sender[field]
+                for field in (
+                    "body_ref",
+                    "embodiment_id",
+                    "incarnation_id",
+                    "principal_id",
+                )
+            }
+            if _origin_descriptor(epoch, origin, at_ms=issued) != sender:
+                return None
+            _verify_envelope_signature(value, epoch, sender, at_ms=issued)
+            credential_id = next(
+                row["embodiment_credential_id"]
+                for row in epoch.manifest.value["embodiments"]
+                if row["embodiment_id"] == local_origin["embodiment_id"]
+                and row["status"] == "active"
+            )
+            if _recipient(value["recipient"]) != recipient_descriptor(
+                RecipientTarget(epoch, credential_id), at_ms=issued
+            ):
+                return None
+            return chain_document(self.bundle, index)
+        except (
+            CanonicalError,
+            InvalidSignature,
+            KeyError,
+            StopIteration,
+            TypeError,
+            ValueError,
+            VerificationError,
+            WeaveProtocolError,
+        ):
+            return None
+
+
 def open_peer_payload(
     raw: bytes,
     *,
@@ -1197,23 +1353,7 @@ def open_peer_payload(
         observed_at = _uint(at_ms)
         value = _closed(
             _parse(raw),
-            {
-                "being_ref",
-                "content_type",
-                "correlation_id",
-                "envelope_id",
-                "expires_at_ms",
-                "issued_at_ms",
-                "manifest_hash",
-                "payload",
-                "profile",
-                "recipient",
-                "reply_to",
-                "schema",
-                "sender",
-                "signature",
-                "wrapped_cek",
-            },
+            set(_ENVELOPE_FIELDS),
         )
         issued = _uint(value["issued_at_ms"])
         expires = _uint(value["expires_at_ms"])
@@ -1248,28 +1388,7 @@ def open_peer_payload(
         expected_recipient = recipient_descriptor(local_target, at_ms=observed_at)
         if recipient != expected_recipient:
             raise PeerTransportError()
-        signature = _closed(value["signature"], {"alg", "kid", "role", "value"})
-        if (
-            signature["alg"] != "Ed25519"
-            or signature["kid"] != sender["signing_kid"]
-            or signature["role"] != "peer-transport"
-        ):
-            raise PeerTransportError()
-        unsigned = {
-            key: copy.deepcopy(item)
-            for key, item in value.items()
-            if key != "signature"
-        }
-        sender_credential = authority.credentials[sender["credential_id"]]
-        sender_body = verify_embodiment_credential(
-            sender_credential, authority.state, at_ms=issued
-        )
-        Ed25519PublicKey.from_public_bytes(
-            unb64url(sender_body["signing_key"]["public"], length=32)
-        ).verify(
-            unb64url(cast(str, signature["value"]), length=64),
-            SIGNATURE_DOMAIN + canonical_bytes(unsigned),
-        )
+        _verify_envelope_signature(value, authority, sender, at_ms=issued)
         protected = _protected(value)
         wrapped = _closed(value["wrapped_cek"], {"ciphertext", "enc"})
         cek = custody.unwrap(
@@ -1330,7 +1449,9 @@ class PeerDispatcher:
         clock: Clock,
         egress: MandatoryEgressController,
         egress_catalog_id: str,
+        authority_chain: AuthorityChainSource | None = None,
     ) -> None:
+        self.authority_chain = authority_chain
         self.authority = authority
         self.local_origin = copy.deepcopy(dict(local_origin))
         self.local_target = local_target
@@ -1375,13 +1496,25 @@ class PeerDispatcher:
         return binding.authority_head == self.authority.state.head
 
     def dispatch(self, raw: bytes) -> bytes:
-        opened = open_peer_payload(
-            raw,
-            authority=self.authority,
-            local_target=self.local_target,
-            custody=self.custody,
-            at_ms=_uint(self.clock()),
-        )
+        try:
+            opened = open_peer_payload(
+                raw,
+                authority=self.authority,
+                local_target=self.local_target,
+                custody=self.custody,
+                at_ms=_uint(self.clock()),
+            )
+        except PeerTransportError as refusal:
+            chain = (
+                None
+                if self.authority_chain is None
+                else self.authority_chain.for_envelope(
+                    raw, local_origin=self.local_origin, at_ms=_uint(self.clock())
+                )
+            )
+            if chain is None:
+                raise
+            raise PeerAuthoritySuperseded(chain) from refusal
         if opened.reply_to is not None:
             raise PeerTransportError()
         configured = self.handlers.get(opened.content_type)
@@ -1497,7 +1630,9 @@ class PeerClient:
         endpoint_identity: str = "in-process://peer/dm-peer/v1",
         target_resolver: TargetResolver | None = None,
         egress_prebound: bool = False,
+        authority_receiver: AuthorityReceiver | None = None,
     ) -> None:
+        self.authority_receiver = authority_receiver
         self.authority = authority
         self.local_origin = copy.deepcopy(dict(local_origin))
         self.local_target = local_target
@@ -1686,6 +1821,12 @@ class PeerClient:
                 raw_request,
                 self.round_trip,
             )
+        except PeerAuthoritySuperseded as refusal:
+            if self.authority_receiver is None:
+                raise
+            raise PeerAuthorityOutcome(
+                self.authority_receiver(refusal.chain)
+            ) from refusal
         except (PeerTransportError, NativeEgressError):
             raise
         except (ConnectionError, OSError, TimeoutError) as exception:
@@ -1732,6 +1873,7 @@ class PeerClientContext:
             endpoint, timeout_seconds=timeout
         )
     )
+    state_root: Path | None = None
 
     def __post_init__(self) -> None:
         self.outbox.bind_egress(
@@ -1760,6 +1902,16 @@ class PeerClientContext:
             )
         except (PeerTransportError, ValueError, KeyError, TypeError):
             return False
+
+    def receive_authority(self, chain: bytes) -> str:
+        """Verify a sibling's chain against this body's own bundle and retain it."""
+        assert self.state_root is not None
+        try:
+            return receive_chain(self.state_root, chain)
+        except AuthorityChainError as exception:
+            return exception.code
+        except OSError:
+            return "authority_update_not_retained"
 
     def target(self, embodiment_id: str) -> RecipientTarget:
         embodiment_id = _text(embodiment_id)
@@ -1791,6 +1943,9 @@ class PeerClientContext:
             endpoint_identity=endpoint,
             target_resolver=self.target,
             egress_prebound=True,
+            authority_receiver=(
+                None if self.state_root is None else self.receive_authority
+            ),
         )
 
     def configured(self, embodiment_id: str) -> tuple[RecipientTarget, PeerClient]:
@@ -1852,9 +2007,17 @@ def http_peer_round_trip(url: str, *, timeout_seconds: float) -> RoundTrip:
                 # bytes: it refused to frame, open or dispatch the envelope, so
                 # the remote effect cannot have completed. Resending identical
                 # bytes cannot change that answer, which makes this a rejection
-                # rather than an undetermined outcome. The decision reads no
-                # body: a rejecting peer owes no explanation to an
-                # unauthenticated caller, and none is needed to classify.
+                # rather than an undetermined outcome. That classification reads
+                # no body: a rejecting peer owes no explanation to a caller that
+                # does not prove who it is. Only a caller whose signature proves
+                # that it is or was a body gets the public authority chain, and
+                # it is still a rejection; the chain is untrusted until verified.
+                if (
+                    response.status == 400
+                    and response.headers.get("Content-Type") == CHAIN_CONTENT_TYPE
+                    and 1 <= len(body) <= MAX_CHAIN_BYTES
+                ):
+                    raise PeerAuthoritySuperseded(body)
                 raise PeerTransportError()
             lengths = response.headers.get_all("Content-Length", failobj=[])
             try:
@@ -1922,8 +2085,11 @@ def protocol_handlers(
 __all__ = [
     "CONTENT_TYPES",
     "MAX_ENVELOPE_BYTES",
+    "AuthorityChainSource",
     "KeystorePeerCustody",
     "OpenedPeerPayload",
+    "PeerAuthorityOutcome",
+    "PeerAuthoritySuperseded",
     "PeerClaim",
     "PeerClient",
     "PeerClientContext",

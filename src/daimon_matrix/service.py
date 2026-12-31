@@ -66,6 +66,7 @@ from .memory_projection import MemoryProjectionError, current_memory_projection
 from .messaging import GroupMessaging, MessagingChannel, MessagingDelivery
 from .native_egress import READER_CONTROL_SCHEMA, NativeEgressError
 from .peer_transport import (
+    PeerAuthorityOutcome,
     PeerClientContext,
     PeerTransportAmbiguous,
     PeerTransportBusy,
@@ -1069,6 +1070,18 @@ class HostedWeave:
                 server=self.origin,
                 completed_at_ms=self.clock(),
                 error={"code": "peer_outcome_ambiguous", "retryable": True},
+            )
+        except PeerAuthorityOutcome as exception:
+            response = create_response(
+                capability,
+                request_id=request_id,
+                request_digest=digest,
+                server=self.origin,
+                completed_at_ms=self.clock(),
+                error={
+                    "code": exception.code,
+                    "retryable": exception.code == "authority_update_pending",
+                },
             )
         except PeerTransportError:
             response = create_response(

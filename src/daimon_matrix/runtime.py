@@ -48,6 +48,7 @@ from .operator_capabilities import (
     verify_operator_capability_binding,
 )
 from .peer_transport import (
+    AuthorityChainSource,
     KeystorePeerCustody,
     PeerClient,
     PeerClientContext,
@@ -1633,6 +1634,11 @@ def load_runtime(
                 clock=clock,
                 egress=visibility,
                 egress_catalog_id="runtime-peer-responses",
+                authority_chain=(
+                    AuthorityChainSource(authority, bundle)
+                    if isinstance(authority, RootHistoryAuthority)
+                    else None
+                ),
             )
             peer_outbox = PeerOutbox(
                 _safe_file(
@@ -1651,6 +1657,7 @@ def load_runtime(
                 egress=visibility,
                 egress_catalog_id="runtime-peer-requests",
                 endpoints=peer_endpoints,
+                state_root=root,
             )
         except (OSError, TypeError, ValueError) as exception:
             raise RuntimeError("runtime_peer_transport_rejected") from exception

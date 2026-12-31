@@ -141,3 +141,60 @@ old manifest/control head is history, never an active rollback selector.
 Schema and deterministic positive/negative retirement vectors accompany the
 existing DM-079 evidence. Live receiver uptake remains an explicit observed
 deployment result, separate from preparation or signature creation.
+
+## A body that was away
+
+The exact manifest is part of every peer envelope, so a body that missed a
+retirement or an enrollment is refused by every sibling that knows it. The
+refusal of a caller that proves nothing stays empty. A caller whose envelope
+signature verifies under an earlier manifest that the receiver keeps as history,
+where that caller was active, is refused with the public signed chain:
+
+- HTTP 400, `Content-Type: application/vnd.daimon.authority-chain+jcs`;
+- a canonical `dm.we.authority-chain/v1` document: the current public authority
+  and the history suffix that starts at the manifest the caller named.
+
+The envelope signature is checked before anything is decided. The chain holds no
+private key and travels without encryption of its own: its integrity is the
+holders' signatures inside it. A caller that is ahead of its sibling gets the
+empty refusal; the sibling catches up in its own exchange. A chain above 3 MiB
+is not sent and the refusal stays empty.
+
+The caller verifies the chain against its own bundle: it starts at exactly its
+current manifest and control head, extends its control artifacts, and every
+transition signature holds. The refused call then answers one fixed code:
+
+| code | meaning |
+| --- | --- |
+| `authority_update_pending` | valid; retained as `authority-update.json`. Retry once, with a new request id, after the body restarts |
+| `embodiment_retired` | the holders retired this body; retained as evidence and never applied |
+| `authority_chain_rejected` | not linked or not signed; nothing changed |
+| `authority_update_needs_endpoint` | it enrolls a body and carries no address for it; nothing changed. The owner's enrollment rollout installs it |
+| `authority_update_not_retained` | valid, but the private file could not be written |
+| `peer_transport_rejected` | the empty refusal, as before |
+
+Siblings can be behind each other, so the order in which chains arrive decides
+nothing. A verified retirement stays, and is the answer to every later delivery.
+A retained update is replaced only by this body's retirement or by a chain that
+verifiably extends it. Deliveries to one body are compared and retained one at a
+time.
+
+The body's own supervisor applies a retained update while the runtime is stopped:
+
+```sh
+python -m daimon_matrix.operator_runtime_upgrade authority-update-status --source ROOT
+python -m daimon_matrix.operator_runtime_upgrade apply-authority-update \
+  --source ROOT --password-fd FD --externally-quiesced
+```
+
+It verifies the chain again and publishes one atomic successor with the same
+checks, receipts and interrupted-stop recovery as an automatic profile renewal.
+Keys, origin, journals and local grants stay as they are; authority, history,
+the peer list and the custody control head follow the chain. A chain that cannot
+be applied is discarded, and the next exchange brings it again. A stop before the
+exchange leaves a staging that the next application removes; `unacknowledged`
+means only that the live tree is the staged successor and lacks its receipt.
+
+A body that is cut off cannot know that it was retired, and keeps working until
+it reaches a sibling. That is the stated limit: what it wrote meanwhile stays on
+its disk.
