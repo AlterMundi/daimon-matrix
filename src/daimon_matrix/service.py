@@ -1701,6 +1701,7 @@ class HostedWeave:
                 return TribeMembership(
                     registry=delivery.membership,
                     bodies=getattr(directory, "active_bodies", lambda being: ()),
+                    readings=getattr(directory, "peer_readings", None),
                 )
         return None
 

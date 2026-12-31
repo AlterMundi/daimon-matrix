@@ -141,6 +141,8 @@ class TribeMembership:
 
     registry: MembershipRegistryView
     bodies: Callable[[str], Sequence[str]]
+    # What the last readings of the peers leave open (§4.1); never the roster.
+    readings: Callable[[str], Mapping[str, Any]] | None = None
 
 
 BodyReader = Callable[[str, str, str, int], Mapping[str, Any]]
@@ -767,6 +769,11 @@ class ScopeResolver:
             # Membership never grants a resource; shared resources stay with
             # their own grants (DM-082 cards and grants), read separately.
             "resources": "not-granted-by-membership",
+            **(
+                {}
+                if membership.readings is None
+                else {"peer_readings": dict(membership.readings(tribe_ref))}
+            ),
             "evaluated_at_ms": at_ms,
         }
 

@@ -151,6 +151,14 @@ native daemon (writer held, unit stopped):
    (`anchor: policy`) and, after the first refresh, the adopted admissions
    (`anchor: admission` on the founder side for the new being's authority).
 
+## Changing the home or endpoint of a member
+
+An admission is never edited: the change is a removal and a new admission. Have
+both signed in the same request and give them to one current host together, so
+that every host adopts them in one reading. Adopted apart, the being is not a
+member between the two: a message that is retried then ends as
+`recipient_removed`, and does not come back with the new admission.
+
 ## Retiring a steward key
 
 Sign again what the key had signed, then retire it: a host that arrives later,
@@ -185,7 +193,9 @@ the admissions are reviewed afterwards.
 5. Read `GET /dm-mailbox/v1/bindings` of every member host. A removal is in force
    on a host only when that host lists it. Until each one does, say that it is
    pending there and name the host: a host that was off may keep a removed
-   member, also when `check` ended with 0.
+   member, also when `check` ended with 0. What that host sends to
+   the removed member fails while an endpoint it reads publishes the removal, and its
+   `scope.tribe` says so in `peer_readings` (§4.1 of the specification).
 
 ## Receipts to retain (per body)
 

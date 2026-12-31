@@ -285,6 +285,47 @@ tribe while it holds an adopted admission in that tribe with no adopted
 removal. The legacy group application and its relationship snapshot MUST NOT
 be read for this question.
 
+### 4.1 A removal that this host could not adopt
+
+Whoever publishes a removal cannot certify that every other host adopts it. What
+a host sends to a member therefore fails while an endpoint it reads publishes the
+removal of the admission that is active here. Whoever answers there does not
+matter: a host reads only the endpoints of the admissions it adopted and those
+its owner configured. The removal counts however it is signed: the host cannot
+rule it out.
+
+- The message ends as `fallo`, with `recipient_removal_published`, in sight of
+  whoever sent it. It is not held and does not go out later: once it is settled,
+  whoever wrote it sends it again. The other recipients get theirs.
+- This **suspension** is computed at each attempt from the last whole reading of
+  each endpoint. It is never a decision that is kept, and there is nothing to
+  undo: it ends when the removal is adopted, or when a later whole reading of the
+  same endpoint no longer brings it.
+- A host keeps on disk, for each endpoint, the removals of its last whole reading
+  and its date, and nothing about who answers. Neither a restart nor an endpoint
+  that does not answer takes a removal back.
+- When an endpoint is no longer read (its member moved, or the route was taken
+  away), what it said holds until every endpoint read now was read whole after
+  that moment.
+- It changes no member and no record.
+- A message leaves when its recipient is a member at that moment. After a removal
+  is adopted it ends as `recipient_removed`. What one publication brings is
+  adopted whole before anything is sent, so a member whose removal and new
+  admission are published together still gets what was waiting. When it is the
+  other side that answers `recipient_not_member`, the message is tried again: it
+  may not have adopted an admission yet.
+- A host that starts sends nothing to a tribe until it has tried to read each of
+  its peers once (`peers_not_read_yet`). A peer that does not answer does not
+  hold it any longer than that.
+- Messages inside the being (`/we`) do not depend on the roster and never wait.
+- `scope.tribe` shows it in `peer_readings`: who is suspended, why, which endpoint
+  publishes it and when it was read (`suspended`); the records that were not adopted, with the code
+  (`not_adopted`, at most 32, and `not_adopted_count`); the peers that could not
+  be read (`unread`) and those not tried yet (`not_read_yet`).
+
+A host that cannot read any peer learns of no removal, and what **arrives** from
+a suspended member is still accepted.
+
 ## 5. Several tribes
 
 A being MAY be a member of several tribes (original b0e4e448). Every check,
