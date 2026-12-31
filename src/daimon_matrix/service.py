@@ -320,6 +320,7 @@ _ROUTE_REFUSALS = frozenset(
         "route_not_tribe_message",
         "route_payload_pruned",
         "route_target_unknown",
+        "route_target_unreachable",
         "unknown_message",
     }
 )
@@ -1837,6 +1838,8 @@ class HostedWeave:
             if str(error) in _REPLY_AUDIENCE_REFUSALS:
                 # The parent's audience could not be kept exactly: nothing sent.
                 raise ServiceError("messaging_reply_audience_unresolved") from None
+            if str(error) == "route_target_unreachable":
+                raise ServiceError("messaging_route_target_unreachable") from None
             raise ServiceError("messaging_rejected") from None
         except Exception:
             raise ServiceError("messaging_rejected") from None
@@ -1929,6 +1932,11 @@ class HostedWeave:
             )
         except LedgerAuthoringExpired:
             raise ServiceError("messaging_authoring_authority_expired") from None
+        except ValueError as error:
+            if str(error) == "route_target_unreachable":
+                # A /we send names every sibling or none: nothing was sent.
+                raise ServiceError("messaging_route_target_unreachable") from None
+            raise ServiceError("messaging_rejected") from None
         except Exception:
             raise ServiceError("messaging_rejected") from None
 

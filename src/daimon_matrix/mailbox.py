@@ -1096,6 +1096,10 @@ class LaneDirectory:
         self._signed: dict[str, dict[str, Any]] = {}
         # The address this host serves: only its own body states it here.
         self.served: str | None = None
+        # Where each address is configured to answer. A statement read there is
+        # confirmed by its serving host; the same one read elsewhere is a copy.
+        self.route: Callable[[str], str | None] = lambda address: None
+        self._confirmed: set[str] = set()
         self._adopted: dict[str, Any] = {}
         # Manifest digests of co-signer authorities this host's application
         # supplies, keyed by being: anchored by a steward-signed policy.
@@ -1350,10 +1354,49 @@ class LaneDirectory:
         return False
 
     def fetch(self, endpoint: str, *, timeout: float = 10.0) -> int:
-        """Read a peer host's published bindings; returns how many were accepted."""
+        """Read a peer host's published bindings; returns how many were accepted.
+
+        The serving host is the authority for its address: while its statement
+        is confirmed, a copy relayed by another host never replaces it. Each
+        reading confirms it again or withdraws it, so an unanswered or changed
+        host stops being relayed (`own_bindings`); what was learned still
+        verifies mail.
+        """
+        published = self._read(endpoint, timeout)
+        records = published.get("membership", [])
+        authorities = published.get("authorities", [])
+        listed = published.get("bindings", [])
+        # Membership first: an admission anchors the authority of a new member.
+        if self.membership is not None and isinstance(records, list):
+            self.membership.adopt_all(records, source=endpoint)
+        # Authorities next: a binding signed by a newly adopted body then counts.
+        for publication in authorities[:16] if isinstance(authorities, list) else []:
+            with contextlib.suppress(MailboxError):
+                self.adopt(publication, source=endpoint)
+        accepted = 0
+        confirmed = set()
+        for binding in listed[:256] if isinstance(listed, list) else []:
+            body = binding.get("binding") if isinstance(binding, Mapping) else None
+            address = body.get("address") if isinstance(body, Mapping) else None
+            if not isinstance(address, str) or address == self.served:
+                continue
+            direct = self.route(address) == endpoint
+            if not direct and address in self._confirmed:
+                continue
+            if self.add(binding):
+                accepted += 1
+                if direct:
+                    confirmed.add(address)
+        self._confirmed = {
+            address for address in self._confirmed if self.route(address) != endpoint
+        } | confirmed
+        return accepted
+
+    def _read(self, endpoint: str, timeout: float) -> dict[str, Any]:
+        """One host's publication, or an empty one when it does not answer."""
         parts = urlsplit(endpoint)
         if parts.scheme not in ("http", "https") or not parts.hostname:
-            return 0
+            return {}
         kind = (
             http.client.HTTPSConnection
             if parts.scheme == "https"
@@ -1363,39 +1406,14 @@ class LaneDirectory:
         try:
             connection.request("GET", BINDINGS_PATH)
             response = connection.getresponse()
-            raw = response.read(1024 * 1024)
-        except OSError:
-            return 0
+            published = json.loads(response.read(1024 * 1024))
+        except (OSError, http.client.HTTPException, ValueError):
+            return {}
         finally:
             connection.close()
-        try:
-            published = json.loads(raw) if response.status == 200 else {}
-            listed = published.get("bindings", [])
-            authorities = published.get("authorities", [])
-            records = published.get("membership", [])
-        except (ValueError, AttributeError):
-            return 0
-        # Membership first: an admission anchors the authority of a new member.
-        if self.membership is not None and isinstance(records, list):
-            self.membership.adopt_all(records, source=endpoint)
-        # Authorities next: a binding signed by a newly adopted body then counts.
-        for publication in authorities[:16] if isinstance(authorities, list) else []:
-            with contextlib.suppress(MailboxError):
-                self.adopt(publication, source=endpoint)
-        # A peer may relay an older statement of the address served here.
-        return sum(
-            1
-            for binding in listed[:256]
-            if not self._states_served(binding) and self.add(binding)
-        )
-
-    def _states_served(self, binding: Any) -> bool:
-        body = binding.get("binding") if isinstance(binding, Mapping) else None
-        return (
-            self.served is not None
-            and isinstance(body, Mapping)
-            and body.get("address") == self.served
-        )
+        if response.status != 200 or not isinstance(published, dict):
+            return {}
+        return published
 
     def _active_keys(self, being_ref: str) -> dict[str, bytes]:
         try:
@@ -1445,12 +1463,18 @@ class LaneDirectory:
         )
 
     def own_bindings(self, being_ref: str) -> list[dict[str, Any]]:
-        """The signed statements of `addresses_of`, exactly as they were signed.
+        """Statements of `addresses_of` to relay, exactly as they were signed.
 
         A being on several hosts publishes all its addresses at each of them,
         so a peer that reads one of its hosts can verify mail from the others.
+        Only what the serving host itself confirmed at the last reading is
+        relayed: a copy of a copy could keep a replaced statement going round.
         """
-        return [self._signed[address] for address in self.addresses_of(being_ref)]
+        return [
+            self._signed[address]
+            for address in self.addresses_of(being_ref)
+            if address in self._confirmed
+        ]
 
     def active_bodies(self, being_ref: str) -> list[str]:
         """Active embodiment ids of a being's authority this host trusts."""
@@ -1552,8 +1576,12 @@ class MailboxChannel:
         membership: Any = None,
         archive: Any = None,
         name_of: Callable[[str], str | None] | None = None,
+        routed: Callable[[str], bool] | None = None,
     ) -> None:
         self.mailbox = mailbox
+        # Whether this host knows where an address answers. Knowing who an
+        # address belongs to (its signed binding) is not knowing that.
+        self.routed = routed or (lambda address: True)
         # The owner's own name of a being, for the echo to say to whom it went.
         self.name_of = name_of or (lambda being_ref: None)
         # The tribe this channel speaks for; the application's own tribe is
@@ -1702,6 +1730,8 @@ class MailboxChannel:
         if to in self.siblings():
             if payload is None:
                 raise MailboxError("route_payload_pruned")
+            if not self.routed(to):
+                raise MailboxError("route_target_unreachable")
             routed = canonical_bytes(
                 {
                     "schema": ROUTED_SCHEMA,
@@ -1949,6 +1979,10 @@ class MailboxChannel:
         )
         if not addresses and not legacy_beings:
             raise MailboxError("no_recipients")
+        if we and not all(self.routed(address) for address in addresses):
+            # Refused whole, before any envelope: a leg without a route would
+            # stay pending forever. With the route, the same send goes to all.
+            raise MailboxError("route_target_unreachable")
         scope = "we" if we else "direct" if destination is not None else "tribe"
         tribe_ref = (
             None if we or self.tribe_ref == self.default_tribe_ref else self.tribe_ref
@@ -2483,6 +2517,7 @@ def compose_mailbox(
             found = registry.endpoints().get(address)
         return found
 
+    directory.route = route
     listen = (config["listen"]["host"], int(config["listen"]["port"]))
     mailbox = Mailbox(
         root / config["store"],
@@ -2545,6 +2580,7 @@ def compose_mailbox(
         legacy_targets=legacy_targets,
         tribe_ref=tribe_ref,
         recipients_for=recipients_for,
+        routed=lambda address: route(address) is not None,
         membership=registry,
         archive=archive,
         name_of=None if labels is None else _echo_name(labels),

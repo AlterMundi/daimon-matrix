@@ -284,11 +284,19 @@ relayed through the Refactor conversation):
   signed bindings, as published at `/dm-mailbox/v1/bindings`). Host
   configuration does not add a sibling; the former `mailbox.we` list is still
   accepted in existing applications and ignored.
-- A being with bodies on several hosts publishes, at each host, the signed
-  bindings of all its own addresses it can verify, so a peer that reads one of
-  its hosts can verify mail from the others without configuring them. They stay
-  the statements the serving bodies signed; a host only relays them, never
-  another being's, and never lets a relayed one replace the address it serves.
+- A being with bodies on several hosts publishes, at each host, its other
+  addresses too, so a peer that reads one of its hosts can verify mail from the
+  others without configuring them. The host that serves an address stays its
+  one publisher (§6.3): another host only relays the statement, unchanged,
+  while its last reading of the serving host, at that address's configured
+  route, confirmed it. It never relays what it learned from a copy or has on
+  file, stops when the serving host does not answer, and never relays another
+  being's address. A copy never replaces a confirmed statement, nor the
+  address the host itself serves.
+- Knowing whose an address is does not say where it answers. A `/we` send, or
+  `route_within_being`, to an address without a route is refused whole
+  (`route_target_unreachable`) before any envelope is written; with the route,
+  the same send reaches every sibling.
 - `route_within_being` is reachable through the messaging reply grant: daemon
   `messaging.reply` with `schema: "dm.mailbox.route-request/v1"`
   (`channel_id`, `message_id`, `to`), the MCP tool `messaging_route` and

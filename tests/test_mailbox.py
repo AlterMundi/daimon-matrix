@@ -1418,6 +1418,11 @@ class ComposeTests(unittest.TestCase):
                 clock=lambda: 1,
             )
             try:
+                # Where an address answers is known apart from whose it is.
+                own = "http://127.0.0.1:1/dm-mailbox/v1/intake"
+                self.assertEqual(host.directory.route("bob@host-b"), own)
+                self.assertTrue(channel.routed("bob@host-b"))
+                self.assertFalse(channel.routed("bob@host-c"))
                 self.assertEqual(channel.recipients(None), ["bob@host-b"])
                 self.assertEqual(
                     channel.recipients({"kind": "being", "being_ref": ALICE}), []
