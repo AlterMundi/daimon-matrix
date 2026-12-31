@@ -483,9 +483,25 @@ class JournalEchoTests(unittest.TestCase):
                         "text": "hola tribu",
                     }
                 )
+                for to in ({"to": "Bob"}, {}):
+                    echo(
+                        {
+                            "send_id": str(uuid.uuid4()),
+                            "scope": "direct",
+                            "text": "hola",
+                            **to,
+                        }
+                    )
             finally:
                 server.close()
-            self.assertEqual(len(commands), 2)
+            self.assertEqual(len(commands), 6)
+            self.assertEqual(
+                [
+                    json.loads(c.removeprefix("matrix publication commit "))["text"]
+                    for c in (commands[2], commands[4])
+                ],
+                ["Mensaje directo a Bob\n\nhola", "Mensaje directo\n\nhola"],
+            )
             self.assertTrue(commands[0].startswith("matrix publication commit "))
             published = json.loads(
                 commands[0].removeprefix("matrix publication commit ")
@@ -939,6 +955,32 @@ class ChannelTests(unittest.TestCase):
                 return found
             threading.Event().wait(0.05)
         return channel.inspect(client_id="c", send_id=send_id)["echo"]
+
+    def test_the_echo_of_a_direct_send_says_to_whom_it_went(self) -> None:
+        alice = self.channels["alice@host-a"]
+        echoed: list[dict[str, Any]] = []
+        alice.echo = lambda record: echoed.append(dict(record))
+        names = {BOB: "Bob"}
+        alice.name_of = names.get
+
+        def send(destination: Any) -> dict[str, Any]:
+            send_id = str(uuid.uuid4())
+            alice.send(
+                client_id="c",
+                send_id=send_id,
+                thread_id=str(uuid.uuid4()),
+                text="hola",
+                destination=destination,
+            )
+            self.wait_echo(alice, send_id, "published")
+            return echoed[-1]
+
+        direct = {"kind": "being", "being_ref": BOB}
+        self.assertEqual(send(direct)["to"], "Bob")
+        self.assertNotIn("to", send(None))
+        # A being that the owner did not name: nothing is made up.
+        names.clear()
+        self.assertNotIn("to", send(direct))
 
     def test_echo_is_durable_retried_and_alerted(self) -> None:
         import sqlite3
