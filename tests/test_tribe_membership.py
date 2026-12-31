@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import http.server
 import json
@@ -2030,9 +2031,18 @@ class PublishedRemovalTests(World):
         self.published.clear()
         self.reopened()
         host = self.host()
+        [row] = self.world.peer_readings(OUR_TRIBE)["suspended"]
+        self.assertEqual([at["still_read"] for at in row["published_at"]], [False])
         with self.silent():
             host.refresh()
         self.assertEqual(self.world.held("carol@host-c"), self.ENDED[1])
+        # The route comes back: it is read again, also before it answers.
+        self.reopened()
+        self.host(extra)
+        [row] = self.world.peer_readings(OUR_TRIBE)["suspended"]
+        self.assertEqual([at["still_read"] for at in row["published_at"]], [True])
+        self.reopened()
+        host = self.host()
         host.refresh()
         self.assertIsNone(self.world.held("carol@host-c"))
 
@@ -2108,6 +2118,76 @@ class PublishedRemovalTests(World):
             self.carol["record"]["admission_id"],
         )
         self.assertEqual(self.legs(sent)["carol@host-c"], ("entregado", None))
+
+    def test_a_send_never_misses_a_member_that_is_moving(self) -> None:
+        self.published[:] = [
+            self.removal(signed=True),
+            self.admit(self.newcomer, "carol@host-c"),
+        ]
+        adopt, sends, sent = self.registry_.adopt, [], []
+
+        def adopting(record: Any, **kwargs: Any) -> Any:
+            receipt = adopt(record, **kwargs)
+            if receipt is not None and not sends:  # the removal, just adopted
+                self.assertNotIn(self.newcomer.ref, self.registry_.homes(OUR_TRIBE))
+                sends.append(
+                    threading.Thread(
+                        target=lambda: sent.append(self.send(self.channel, "noticia"))
+                    )
+                )
+                sends[0].start()
+                sends[0].join(0.3)
+            return receipt
+
+        with patch.object(self.registry_, "adopt", side_effect=adopting):
+            self.world.fetch(self.url)
+        sends[0].join(10)
+        self.assertEqual(
+            self.legs(sent[0]),
+            {
+                "bob@host-b": ("entregado", None),
+                "carol@host-c": ("entregado", None),
+            },
+        )
+
+    def test_who_left_never_speaks_to_who_came_in_with_that_removal(self) -> None:
+        [mine] = [
+            row
+            for row in self.registry_.members(OUR_TRIBE)
+            if row["being_ref"] == self.founder.ref
+        ]
+        self.published[:] = [
+            sign_removal(
+                tribe_ref=OUR_TRIBE,
+                admission_id=mine["admission_id"],
+                being_ref=self.founder.ref,
+                signer=self.steward,
+                signer_public=self.steward_public,
+                issued_at_ms=NOW,
+            ),
+            self.admit(Being("dave", ("delta",)), "dave@host-d"),
+        ]
+        settled, fetched = self.channel._settled, []
+
+        @contextlib.contextmanager
+        def then_it_changes() -> Any:
+            with settled():
+                yield
+            if not fetched:  # as soon as the roster is let go
+                fetched.append(
+                    threading.Thread(target=self.world.fetch, args=(self.url,))
+                )
+                fetched[0].start()
+                fetched[0].join(10)
+
+        with patch.object(self.channel, "_settled", side_effect=then_it_changes):
+            sent = self.send(self.channel, "noticia")
+        homes = self.registry_.homes(OUR_TRIBE)
+        self.assertNotIn(self.founder.ref, homes)
+        self.assertIn("dave@host-d", homes.values())
+        self.assertEqual(set(self.legs(sent)), {"bob@host-b", "carol@host-c"})
+        with self.assertRaisesRegex(MailboxError, "sender_not_member"):
+            self.send(self.channel, "otra")
 
     def test_a_refusal_by_the_other_side_is_tried_again(self) -> None:
         """It may not have adopted an admission yet: only a removal is final."""

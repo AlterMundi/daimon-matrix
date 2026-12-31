@@ -1684,6 +1684,10 @@ class LaneDirectory:
             raise MailboxError("publication_unreadable")
         return published
 
+    def settled(self) -> contextlib.AbstractContextManager[Any]:
+        """The roster with every publication adopted whole or not at all."""
+        return self._settling
+
     def suspension(self, being_ref: str, tribe_ref: str) -> dict[str, Any] | None:
         """Why what is sent to this member now fails, or None (§4.1).
 
@@ -1707,7 +1711,9 @@ class LaneDirectory:
             {
                 "endpoint": endpoint,
                 "read_at_ms": reading["read_at_ms"],
-                "still_read": reading["since"] is None,
+                "still_read": reading["since"] is None
+                if self.expected is None
+                else endpoint in self.expected(),
             }
             for endpoint, reading in sorted(self._readings.items())
             if removal in reading["removals"]
@@ -2227,6 +2233,12 @@ class MailboxChannel:
             raise MailboxError("unknown_message")
         return dict(self._row(found)["message"])
 
+    def _settled(self) -> contextlib.AbstractContextManager[Any]:
+        """Hold off while a publication is adopted: an audience is never taken
+        between a removal and the admission published with it."""
+        settled = getattr(self.mailbox.directory, "settled", None)
+        return contextlib.nullcontext() if settled is None else settled()
+
     def _reply_destination(
         self,
         response_to: tuple[Any, str],
@@ -2310,14 +2322,25 @@ class MailboxChannel:
             # to the whole tribe because the caller named no destination.
             destination = self._reply_destination(response_to, thread_id, destination)
         we = destination is not None and destination.get("kind") == "we"
-        if (
-            not we
-            and self.membership is not None
-            and self.tribe_ref is not None
-            and not self.membership.is_member(self.author["being_ref"], self.tribe_ref)
-        ):
-            # A removed being stops speaking for the tribe at once.
-            raise MailboxError("sender_not_member")
+        # Who speaks and who hears come from one roster: never someone who left
+        # speaking to someone who came in with that same removal.
+        with self._settled():
+            if (
+                not we
+                and self.membership is not None
+                and self.tribe_ref is not None
+                and not self.membership.is_member(
+                    self.author["being_ref"], self.tribe_ref
+                )
+            ):
+                # A removed being stops speaking for the tribe at once.
+                raise MailboxError("sender_not_member")
+            targets = list(self.siblings()) if we else self.recipients(destination)
+            legacy_beings = (
+                []
+                if we or self.legacy is None
+                else list(self.legacy_targets(destination))
+            )
         payload = text_payload(
             text,
             destination=destination,
@@ -2325,11 +2348,7 @@ class MailboxChannel:
             attachments=attachments,
         )
         in_reply_to = None if response_to is None else response_to[1]
-        targets = list(self.siblings()) if we else self.recipients(destination)
         addresses = sorted(set(targets) - {self.mailbox.address})
-        legacy_beings = (
-            [] if we or self.legacy is None else self.legacy_targets(destination)
-        )
         if not addresses and not legacy_beings:
             raise MailboxError("no_recipients")
         if we and not all(self.routed(address) for address in addresses):
