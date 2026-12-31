@@ -91,6 +91,8 @@ ADOPTION_SCHEMA = "dm.mailbox.authority-adoption/v1"
 AUTHORITY_REFRESH_ROUNDS = 6
 # Records not adopted that a host's status names; it gives the count of all.
 STATUS_RECORDS = 32
+# A message whose recipient this host has adopted the removal of.
+RECIPIENT_REMOVED = "recipient_removed"
 # Refusals that a retry of the identical envelope can never change.
 TERMINAL_REFUSALS = frozenset(
     {
@@ -103,7 +105,6 @@ TERMINAL_REFUSALS = frozenset(
         "conflicting_message",
         "we_foreign_being",
         "routed_original_unverified",
-        "recipient_not_member",
     }
 )
 
@@ -118,6 +119,10 @@ CREATE TABLE IF NOT EXISTS authority_adoption (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   being_ref TEXT NOT NULL,
   receipt BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS membership_reading (
+  endpoint TEXT PRIMARY KEY,
+  reading BLOB NOT NULL
 );
 """
 
@@ -996,7 +1001,7 @@ class Outbox:
                 continue
             wire = _decode(envelope)
             held = self._held(recipient, wire["envelope"])
-            if held is not None and held not in TERMINAL_REFUSALS:
+            if held is not None and held != RECIPIENT_REMOVED:
                 # Not an attempt: asked again next time, so it ends by itself.
                 with self._store.transaction() as db:
                     db.execute(
@@ -1030,7 +1035,9 @@ class Outbox:
                     if isinstance(error, MailboxError)
                     else type(error).__name__
                 )
-                terminal = code in TERMINAL_REFUSALS
+                # Removed as this host has it. The same answer from the other
+                # side may only say that it has yet to adopt an admission.
+                terminal = code in TERMINAL_REFUSALS or held == RECIPIENT_REMOVED
                 state = "fallo" if terminal else "enviado"
                 with self._store.transaction() as db:
                     db.execute(
@@ -1186,8 +1193,9 @@ class LaneDirectory:
         # Why the last reading of an endpoint gave nothing, by endpoint.
         self.unread: dict[str, str] = {}
         # What each endpoint's last whole reading said of membership: the
-        # removals it publishes and what this host could not adopt. In memory
-        # only; `suspension` is computed from it each time.
+        # removals it publishes, which beings answered there, and what this host
+        # could not adopt. `suspension` is computed from it each time. The
+        # reading is kept in `store`: a restart does not unlearn a removal.
         self._readings: dict[str, dict[str, Any]] = {}
         # Endpoints tried since this host started, and those it means to read.
         self._tried: set[str] = set()
@@ -1211,6 +1219,16 @@ class LaneDirectory:
                     found, active = self._successor(_decode(raw))
                     if found == being and active is not None:
                         self._adopted[being] = active
+            for endpoint, raw in self._store.read(
+                "SELECT endpoint, reading FROM membership_reading"
+            ):
+                kept = _decode(raw)
+                self._readings[endpoint] = {
+                    "beings": kept["beings"],
+                    "removals": {tuple(row) for row in kept["removals"]},
+                    "read_at_ms": kept["read_at_ms"],
+                    "refused": [],
+                }
         for binding in bindings:
             self.add(binding)
 
@@ -1463,13 +1481,14 @@ class LaneDirectory:
 
     def _fetch(self, endpoint: str, timeout: float) -> int:
         published: dict[str, Any] = {}
-        reading: dict[str, Any] = {"refused": []}
+        reading: dict[str, Any] = {"refused": [], "beings": self._beings_at(endpoint)}
         try:
             published = self._read(endpoint, timeout)
             # Before anything is adopted: no send finds a removal half read.
             reading["removals"] = _removals(published.get("membership", []))
             reading["read_at_ms"] = self.clock()
             self._readings[endpoint] = reading
+            self._keep(endpoint, reading)
             self.unread.pop(endpoint, None)
         except MailboxError as error:
             self.unread[endpoint] = error.code
@@ -1498,7 +1517,78 @@ class LaneDirectory:
                 accepted += 1
                 read_at[address] = endpoint
         self._read_at = read_at
+        if "removals" in reading:
+            # Again, with whom this reading let this host recognize.
+            reading["beings"] = self._beings_at(endpoint)
+            self._keep(endpoint, reading)
         return accepted
+
+    def _beings_at(self, endpoint: str) -> list[str]:
+        """Beings that answer at `endpoint`: by admission, or by routed address."""
+        if self.membership is None:
+            return []
+        hosts = self.membership.hosts()
+        homes = {home: being for being, home, _ in hosts}
+        homes.update(
+            (address, found["being_ref"])
+            for address, found in list(self._bindings.items())
+        )
+        return sorted(
+            {being for being, _, at in hosts if at == endpoint}
+            | {being for home, being in homes.items() if self.route(home) == endpoint}
+        )
+
+    def _answers(self, being: str, endpoint: str) -> bool:
+        """Whether this being is still to be read at this endpoint."""
+        if being in self._beings_at(endpoint):
+            return True
+        # A configured route whose signed address was not read since the restart
+        # names nobody yet: it is not gone, unless an admission says whose it is.
+        hints = {at for _, _, at in self.membership.hosts()}
+        return endpoint in self.expected() and endpoint not in hints
+
+    def _keep(self, endpoint: str, reading: Mapping[str, Any]) -> None:
+        """Keep a whole reading, and drop those it takes the place of.
+
+        A reading never takes the place of one at another endpoint where the
+        same being still answers. A peer that moved is no longer read where it
+        was: what it said there holds until it has been read where it is now.
+        """
+        read = set(reading["beings"])
+        admitted = (
+            set()
+            if self.membership is None
+            else {being for being, _, _ in self.membership.hosts()}
+        )
+        moved = [
+            other
+            for other, held in list(self._readings.items())
+            if other != endpoint
+            and (held["beings"] or other not in self.expected())
+            and not any(
+                self._answers(being, other) or (being in admitted and being not in read)
+                for being in held["beings"]
+            )
+        ]
+        for other in moved:
+            self._readings.pop(other, None)
+        if self._store is None:
+            return
+        with self._store.transaction() as db:
+            db.executemany(
+                "DELETE FROM membership_reading WHERE endpoint=?",
+                [(other,) for other in (endpoint, *moved)],
+            )
+            if reading["removals"]:
+                kept = {
+                    "beings": reading["beings"],
+                    "removals": sorted(list(row) for row in reading["removals"]),
+                    "read_at_ms": reading["read_at_ms"],
+                }
+                db.execute(
+                    "INSERT INTO membership_reading (endpoint, reading) VALUES (?, ?)",
+                    (endpoint, canonical_bytes(kept)),
+                )
 
     def _adopt_authorities(self, publications: list[Any], endpoint: str) -> None:
         for publication in publications[:16]:
@@ -1561,27 +1651,16 @@ class LaneDirectory:
         return published
 
     def _published_by(self, endpoint: str, tribe_ref: str) -> list[str]:
-        """Members of the tribe, as this host has it, that answer at `endpoint`."""
-        homes = self.membership.homes(tribe_ref)
-        hints = self.membership.endpoints()
-        at = {home: being for being, home in homes.items()}
-        for address, found in list(self._bindings.items()):
-            if found["being_ref"] in homes:
-                at.setdefault(address, found["being_ref"])
-        return sorted(
-            {
-                being
-                for address, being in at.items()
-                if endpoint in (self.route(address), hints.get(address))
-            }
-        )
+        """Members of the tribe, as this host has it, whose reading that was."""
+        beings = {*self._readings[endpoint]["beings"], *self._beings_at(endpoint)}
+        return sorted(beings & set(self.membership.homes(tribe_ref)))
 
     def suspension(self, being_ref: str, tribe_ref: str) -> dict[str, Any] | None:
         """Why nothing is sent to this member now, or None (§4.1).
 
         A member of the tribe publishes the removal of the very admission this
         host still has as active: it could not adopt that removal, and cannot
-        rule it out. Computed from the last readings and never stored, so it
+        rule it out. Computed from the last readings, never decided once, so it
         ends when the removal is adopted or no longer published. The roster
         does not change.
         """
@@ -1627,7 +1706,7 @@ class LaneDirectory:
             )
         if beings and not beings & set(homes):
             # Removed after the message was written.
-            return "recipient_not_member"
+            return RECIPIENT_REMOVED
         if any(self.suspension(being, tribe) is not None for being in beings):
             return "recipient_removal_published"
         # A host that just started does not know yet what its peers publish.
@@ -2577,8 +2656,10 @@ class MailboxHost:
         found = list(self.peers)
         membership = None if self.directory is None else self.directory.membership
         if membership is not None:
-            for address, endpoint in sorted(membership.endpoints().items()):
-                if address != self.mailbox.address and endpoint not in found:
+            for _, address, endpoint in membership.hosts():
+                if address == self.mailbox.address or endpoint is None:
+                    continue
+                if endpoint not in found:
                     found.append(endpoint)
         return found
 

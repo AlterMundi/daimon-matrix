@@ -1056,6 +1056,15 @@ class MembershipRegistry:
                 if isinstance(b["endpoint"], str)
             }
 
+    def hosts(self) -> list[tuple[str, str, str | None]]:
+        """(being_ref, home, endpoint) of every active admission.
+
+        A being admitted to several tribes may give each a different endpoint.
+        """
+        with self._lock:
+            rows = {(b["being_ref"], b["home"], b["endpoint"]) for b in self._active()}
+        return sorted(rows, key=lambda row: (row[1], row[2] or "", row[0]))
+
     def steward_keys(self) -> list[StewardKey]:
         """The steward's active keys (pinned first, then additions by kid)."""
         with self._lock:

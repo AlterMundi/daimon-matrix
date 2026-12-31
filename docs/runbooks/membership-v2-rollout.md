@@ -151,6 +151,14 @@ native daemon (writer held, unit stopped):
    (`anchor: policy`) and, after the first refresh, the adopted admissions
    (`anchor: admission` on the founder side for the new being's authority).
 
+## Changing the home or endpoint of a member
+
+An admission is never edited: the change is a removal and a new admission. Have
+both signed in the same request and give them to one current host together, so
+that every host adopts them in one reading. Between the two, the being is not a
+member: a message that is retried then ends as `recipient_removed`, and does not
+come back with the new admission.
+
 ## Retiring a steward key
 
 Sign again what the key had signed, then retire it: a host that arrives later,
