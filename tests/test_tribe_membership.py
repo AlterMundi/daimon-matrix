@@ -21,6 +21,7 @@ import threading
 import unittest
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
@@ -1769,6 +1770,187 @@ class DeliveryToBeingTests(World):
         with self.assertRaises(MailboxError) as refused:
             self.mailboxes["founder@host-b"].intake(own, bogus)
         self.assertEqual(refused.exception.code, "routed_original_unverified")
+
+
+class PublishedRemovalTests(World):
+    """§4.1: nothing goes to whom a peer shows removed, until it is settled."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.published: list[Any] = []
+        self.url = self.serve(
+            bindings=[], membership=SimpleNamespace(records=lambda: self.published)
+        )
+        self.carol = self.admit(self.newcomer, "carol@host-c")
+        self.build(
+            [
+                self.admit(self.founder, "founder@host-a"),
+                self.admit(self.member, "bob@host-b", endpoint=self.url),
+                self.carol,
+            ],
+            [self.policy],
+        )
+        self.registry_ = self.world.membership
+        self.roster = self.registry_.homes(OUR_TRIBE)
+        self.channel = self.channels["founder@host-a"]
+
+    def removal(self, *, signed: bool) -> dict[str, Any]:
+        other = seed("a-key-this-host-does-not-know")
+        return sign_removal(
+            tribe_ref=OUR_TRIBE,
+            admission_id=self.carol["record"]["admission_id"],
+            being_ref=self.newcomer.ref,
+            signer=self.steward if signed else seed_signer(other),
+            signer_public=self.steward_public if signed else ed25519_public(other),
+            issued_at_ms=NOW,
+        )
+
+    def legs(self, sent: dict[str, Any]) -> dict[str, tuple[str, Any]]:
+        found = self.channel.inspect(client_id="c", send_id=sent["send_id"])
+        return {
+            leg["recipient"]: (leg["state"], leg["last_error"])
+            for leg in found["recipients"]
+        }
+
+    def test_a_removal_not_adopted_holds_that_member_and_ends_by_itself(self) -> None:
+        held = ("enviado", "recipient_removal_published")
+        self.published[:] = [self.removal(signed=False)]
+        self.world.fetch(self.url)
+        sent = self.send(self.channel, "noticia")
+        self.assertEqual(
+            self.legs(sent),
+            {"bob@host-b": ("entregado", None), "carol@host-c": held},
+        )
+        self.assertEqual(self.mailboxes["carol@host-c"].messages(), [])
+        self.assertEqual(self.registry_.homes(OUR_TRIBE), self.roster)
+        status = self.world.peer_readings(OUR_TRIBE)
+        [row] = status["suspended"]
+        self.assertEqual(row["being_ref"], self.newcomer.ref)
+        [peer] = row["published_by"]
+        self.assertEqual(
+            (peer["endpoint"], peer["being_refs"]), (self.url, [self.member.ref])
+        )
+        self.assertEqual(status["not_adopted_count"], 1)
+        self.assertTrue(status["not_adopted"][0]["record_id"].startswith("removal:"))
+
+        # A peer that stops answering has not taken its removal back.
+        with patch.object(self.world, "_read", side_effect=MailboxError("x")):
+            self.world.fetch(self.url)
+        self.channel.outbox.deliver_due()
+        self.assertEqual(self.legs(sent)["carol@host-c"], held)
+        self.assertEqual(
+            self.world.peer_readings(OUR_TRIBE)["unread"],
+            [{"endpoint": self.url, "code": "x"}],
+        )
+
+        # It is no longer published: the same message goes out.
+        self.published.clear()
+        self.world.fetch(self.url)
+        self.channel.outbox.deliver_due()
+        self.assertEqual(self.legs(sent)["carol@host-c"], ("entregado", None))
+        self.assertEqual(self.world.peer_readings(OUR_TRIBE)["suspended"], [])
+
+    def test_a_held_message_never_leaves_once_the_removal_is_adopted(self) -> None:
+        self.published[:] = [self.removal(signed=False)]
+        self.world.fetch(self.url)
+        sent = self.send(self.channel, "noticia")
+        self.published[:] = [self.removal(signed=True)]
+        self.world.fetch(self.url)
+        self.assertNotIn(self.newcomer.ref, self.registry_.homes(OUR_TRIBE))
+        self.assertEqual(self.world.peer_readings(OUR_TRIBE)["suspended"], [])
+        self.channel.outbox.deliver_due()
+        self.assertEqual(
+            self.legs(sent)["carol@host-c"], ("fallo", "recipient_not_member")
+        )
+        self.assertEqual(self.mailboxes["carol@host-c"].messages(), [])
+
+    def test_only_a_member_of_the_tribe_suspends(self) -> None:
+        self.published[:] = [self.removal(signed=False)]
+        stranger = self.serve(
+            bindings=[], membership=SimpleNamespace(records=lambda: self.published)
+        )
+        self.world.fetch(stranger)
+        self.assertIsNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
+        # A configured route to a member's address counts like its own hint.
+        self.world.route = {"bob@host-b": stranger}.get
+        self.assertIsNotNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
+        self.assertIsNone(self.world.suspension(self.newcomer.ref, OTHER_TRIBE))
+
+    def test_a_removal_counts_wherever_it_is_and_however_it_is_signed(self) -> None:
+        body = self.removal(signed=False)["record"]
+        filler: list[Any] = [None, {}, {"record": []}] * 1366  # past MAX_RECORDS
+        self.published[:] = [
+            *filler,
+            {"record": {**body, "schema": "dm.tribe.removal/v2", "note": 1}},
+        ]
+        self.world.fetch(self.url)
+        self.assertIsNotNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
+        status = self.world.peer_readings(OUR_TRIBE)
+        self.assertEqual(len(status["not_adopted"]), 32)
+        self.assertIn(
+            "membership_publication_too_long",
+            [row["code"] for row in status["not_adopted"]],
+        )
+        # A removal of another admission says nothing of the one held here.
+        self.published[:] = [{"record": {**body, "admission_id": str(uuid.uuid4())}}]
+        self.world.fetch(self.url)
+        self.assertIsNone(self.world.suspension(self.newcomer.ref, OUR_TRIBE))
+
+    def test_a_host_that_starts_reads_its_peers_before_it_sends(self) -> None:
+        self.published[:] = [self.removal(signed=False)]
+        host = MailboxHost(
+            ("127.0.0.1", 0),
+            self.mailboxes["founder@host-a"],
+            self.channel.outbox,
+            directory=self.world,
+        )
+        self.world.expected = host.peer_endpoints
+        sent = self.send(self.channel, "noticia")
+        waiting = ("enviado", "peers_not_read_yet")
+        self.assertEqual(set(self.legs(sent).values()), {waiting})
+        # The being's own bodies do not depend on the roster.
+        ours = self.channel.send(
+            client_id="c",
+            send_id=str(uuid.uuid4()),
+            thread_id=str(uuid.uuid4()),
+            text="para mi",
+            destination={"kind": "we"},
+        )
+        self.assertEqual(ours["state"], "entregado")
+        host.refresh()
+        self.channel.outbox.deliver_due()
+        self.assertEqual(self.legs(sent)["bob@host-b"], ("entregado", None))
+        self.assertEqual(
+            self.legs(sent)["carol@host-c"],
+            ("enviado", "recipient_removal_published"),
+        )
+
+    def test_a_peer_that_breaks_the_reading_does_not_hide_the_others(self) -> None:
+        self.published[:] = [self.removal(signed=False)]
+        host = MailboxHost(
+            ("127.0.0.1", 0),
+            self.mailboxes["founder@host-a"],
+            self.channel.outbox,
+            directory=self.world,
+            peers=("http://broken.invalid",),
+        )
+        self.world.expected = host.peer_endpoints
+        real = self.world._read
+
+        def read(endpoint: str, timeout: float) -> dict[str, Any]:
+            if "broken" in endpoint:
+                raise RuntimeError("unforeseen")
+            return real(endpoint, timeout)
+
+        with patch.object(self.world, "_read", side_effect=read):
+            host.refresh()
+        status = self.world.peer_readings(OUR_TRIBE)
+        self.assertEqual(
+            status["unread"],
+            [{"endpoint": "http://broken.invalid", "code": "RuntimeError"}],
+        )
+        self.assertEqual(status["not_read_yet"], [])
+        self.assertEqual(len(status["suspended"]), 1)
 
 
 class SeveralTribesTests(World):

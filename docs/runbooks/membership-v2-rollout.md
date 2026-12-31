@@ -185,7 +185,9 @@ the admissions are reviewed afterwards.
 5. Read `GET /dm-mailbox/v1/bindings` of every member host. A removal is in force
    on a host only when that host lists it. Until each one does, say that it is
    pending there and name the host: a host that was off may keep a removed
-   member, also when `check` ended with 0.
+   member, also when `check` ended with 0. That host sends nothing to the
+   removed member while it reads a member that publishes the removal, and its
+   `scope.tribe` says so in `peer_readings` (§4.1 of the specification).
 
 ## Receipts to retain (per body)
 

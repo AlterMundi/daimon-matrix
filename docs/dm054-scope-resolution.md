@@ -321,7 +321,10 @@ must itself be a member (`tribe_membership_not_active` otherwise). Membership
 grants no resource: the document says `resources:"not-granted-by-membership"`;
 shared resources keep their own DM-082 cards and grants. `scope.resolve` for
 `/tribe` expands each member to the active bodies of the authority this host
-trusts for it; a member whose authority has not been adopted yet is a retryable
+trusts for it. `peer_readings` says what the last readings of the peers leave
+open, such as a member nothing is sent to because a peer publishes its removal
+(`specs/tribe-membership.md` §4.1); it never changes the members. A member whose
+authority has not been adopted yet is a retryable
 `tribe_member_authority_required`, never a shorter roster. The legacy group
 application and its relationship snapshot are not read on these hosts.
 

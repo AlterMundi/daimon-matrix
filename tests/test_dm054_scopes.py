@@ -7,6 +7,7 @@ import threading
 import unittest
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import patch
@@ -1603,6 +1604,14 @@ class MembershipTribeScopeTests(ScopeFixture):
         tribe = resolver.tribe(tribe_ref=self.TRIBE, membership=view)
         self.assertEqual(tribe["schema"], "dm.tribe.membership-resolution/v1")
         self.assertEqual(tribe["membership_source"], "dm.tribe.admission/v1")
+        # What the peers' readings leave open is shown next to the same members.
+        shown = resolver.tribe(
+            tribe_ref=self.TRIBE,
+            membership=replace(view, readings=lambda _: {"suspended": [other]}),
+        )
+        self.assertEqual(shown["peer_readings"], {"suspended": [other]})
+        self.assertEqual(shown["members"], tribe["members"])
+        self.assertNotIn("peer_readings", tribe)
         self.assertEqual(
             {row["principal_id"]: row["membership_ref"] for row in tribe["members"]},
             admissions,

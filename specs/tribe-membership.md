@@ -285,6 +285,32 @@ tribe while it holds an adopted admission in that tribe with no adopted
 removal. The legacy group application and its relationship snapshot MUST NOT
 be read for this question.
 
+### 4.1 A removal that this host could not adopt
+
+Whoever publishes a removal cannot certify that every other host adopts it. A
+host therefore does not send to a member while another member of that tribe, as
+this host has it, publishes the removal of the admission that is active here.
+The removal counts however it is signed: the host cannot rule it out.
+
+- This **suspension** is computed at each attempt from the last whole reading of
+  each peer. It is never stored and there is nothing to undo: it ends when the
+  removal is adopted or is no longer published. A peer that stops answering has
+  not taken its removal back.
+- It changes no member and no record. Messages already written wait in the
+  outbox with `recipient_removal_published`, and go out if it ends. If the
+  removal is adopted they end as `recipient_not_member` and never leave.
+- A host that starts sends nothing to a tribe until it has tried to read each of
+  its peers once (`peers_not_read_yet`). A peer that does not answer does not
+  hold it any longer than that.
+- Messages inside the being (`/we`) do not depend on the roster and never wait.
+- `scope.tribe` shows it in `peer_readings`: who is suspended, why and which peer
+  publishes it (`suspended`); the records that were not adopted, with the code
+  (`not_adopted`, at most 32, and `not_adopted_count`); the peers that could not
+  be read (`unread`) and those not tried yet (`not_read_yet`).
+
+A host that cannot read any peer learns of no removal, and what **arrives** from
+a suspended member is still accepted.
+
 ## 5. Several tribes
 
 A being MAY be a member of several tribes (original b0e4e448). Every check,

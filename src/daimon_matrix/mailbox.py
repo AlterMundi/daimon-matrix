@@ -89,6 +89,8 @@ BINDINGS_PATH = "/dm-mailbox/v1/bindings"
 ADOPTION_SCHEMA = "dm.mailbox.authority-adoption/v1"
 # Rounds of the retry loop between refreshes asked for by an unknown author.
 AUTHORITY_REFRESH_ROUNDS = 6
+# Records not adopted that a host's status names; it gives the count of all.
+STATUS_RECORDS = 32
 # Refusals that a retry of the identical envelope can never change.
 TERMINAL_REFUSALS = frozenset(
     {
@@ -101,6 +103,7 @@ TERMINAL_REFUSALS = frozenset(
         "conflicting_message",
         "we_foreign_being",
         "routed_original_unverified",
+        "recipient_not_member",
     }
 )
 
@@ -985,13 +988,35 @@ class Outbox:
             " WHERE state='enviado' ORDER BY rowid"
         )
         results: list[dict[str, Any]] = []
+        tried = 0
         for message_id, recipient, envelope, payload, attempts in rows:
-            if len(results) >= limit:
+            if tried >= limit:
                 break
             if self._due.get(message_id, 0.0) > now:
                 continue
             wire = _decode(envelope)
+            held = self._held(recipient, wire["envelope"])
+            if held is not None and held not in TERMINAL_REFUSALS:
+                # Not an attempt: asked again next time, so it ends by itself.
+                with self._store.transaction() as db:
+                    db.execute(
+                        "UPDATE outbox SET last_error=? WHERE message_id=?"
+                        " AND last_error IS NOT ?",
+                        (held, message_id, held),
+                    )
+                results.append(
+                    {
+                        "message_id": message_id,
+                        "state": "enviado",
+                        "retrying": True,
+                        "error": held,
+                    }
+                )
+                continue
+            tried += 1
             try:
+                if held is not None:
+                    raise MailboxError(held)
                 receipt = dict(self.transport(recipient, wire, payload))
                 if not verify_receipt(
                     receipt,
@@ -1037,6 +1062,14 @@ class Outbox:
             )
         return results
 
+    def _held(self, recipient: str, envelope: Mapping[str, Any]) -> str | None:
+        """Why a message to the tribe or a member must not leave now, if so."""
+        held = getattr(self.directory, "held", None)
+        if held is None or envelope.get("scope") == "we":
+            return None
+        code = held(recipient, envelope.get("tribe_ref"))
+        return None if code is None else str(code)
+
     def recipients_of(self, send_id: str) -> list[str]:
         """Recipients of one logical send (envelope ids derive from it)."""
         found = []
@@ -1059,7 +1092,7 @@ class Outbox:
             "message_id": message_id,
             "state": state,
             "attempts": attempts,
-            "retrying": state == "enviado" and attempts > 0,
+            "retrying": state == "enviado" and (attempts > 0 or error is not None),
             "last_error": error,
             "receipt": _decode(receipt) if receipt else None,
         }
@@ -1078,6 +1111,31 @@ def active_body_keys(authority: Any) -> dict[str, bytes]:
         except (KeyError, TypeError, ValueError):
             continue
     return keys
+
+
+def _removals(records: list[Any]) -> set[tuple[str, str, str]]:
+    """The (tribe, being, admission) a publication removes, however signed.
+
+    Every record counts, also one this host cannot read whole or verify: that
+    is exactly the removal it must not miss.
+    """
+    found: set[tuple[str, str, str]] = set()
+    for record in records:
+        body = record.get("record") if isinstance(record, dict) else None
+        if not isinstance(body, dict) or not str(body.get("schema")).startswith(
+            "dm.tribe.removal/"
+        ):
+            continue
+        tribe, being, admission = (
+            body.get(name) for name in ("tribe_ref", "being_ref", "admission_id")
+        )
+        if (
+            isinstance(tribe, str)
+            and isinstance(being, str)
+            and isinstance(admission, str)
+        ):
+            found.add((tribe, being, admission))
+    return found
 
 
 class LaneDirectory:
@@ -1127,6 +1185,13 @@ class LaneDirectory:
         self.route: Callable[[str], str | None] = lambda address: None
         # Why the last reading of an endpoint gave nothing, by endpoint.
         self.unread: dict[str, str] = {}
+        # What each endpoint's last whole reading said of membership: the
+        # removals it publishes and what this host could not adopt. In memory
+        # only; `suspension` is computed from it each time.
+        self._readings: dict[str, dict[str, Any]] = {}
+        # Endpoints tried since this host started, and those it means to read.
+        self._tried: set[str] = set()
+        self.expected: Callable[[], list[str]] = list
         # The endpoint whose last reading gave each statement held (`confirmed`).
         self._read_at: dict[str, str] = {}
         self._adopted: dict[str, Any] = {}
@@ -1391,9 +1456,20 @@ class LaneDirectory:
         answer; what was learned still verifies mail. A reading that fails is
         never an empty publication: `unread` keeps its code until one succeeds.
         """
+        try:
+            return self._fetch(endpoint, timeout)
+        finally:
+            self._tried.add(endpoint)
+
+    def _fetch(self, endpoint: str, timeout: float) -> int:
         published: dict[str, Any] = {}
+        reading: dict[str, Any] = {"refused": []}
         try:
             published = self._read(endpoint, timeout)
+            # Before anything is adopted: no send finds a removal half read.
+            reading["removals"] = _removals(published.get("membership", []))
+            reading["read_at_ms"] = self.clock()
+            self._readings[endpoint] = reading
             self.unread.pop(endpoint, None)
         except MailboxError as error:
             self.unread[endpoint] = error.code
@@ -1407,7 +1483,7 @@ class LaneDirectory:
         # so a binding signed by a newly adopted body counts.
         self._adopt_authorities(authorities, endpoint)
         if self.membership is not None:
-            self.membership.adopt_all(records, source=endpoint)
+            _, reading["refused"] = self.membership.adopt_each(records, source=endpoint)
         self._adopt_authorities(authorities, endpoint)
         accepted = 0
         read_at = {a: at for a, at in self._read_at.items() if at != endpoint}
@@ -1483,6 +1559,103 @@ class LaneDirectory:
         ):
             raise MailboxError("publication_unreadable")
         return published
+
+    def _published_by(self, endpoint: str, tribe_ref: str) -> list[str]:
+        """Members of the tribe, as this host has it, that answer at `endpoint`."""
+        homes = self.membership.homes(tribe_ref)
+        hints = self.membership.endpoints()
+        at = {home: being for being, home in homes.items()}
+        for address, found in list(self._bindings.items()):
+            if found["being_ref"] in homes:
+                at.setdefault(address, found["being_ref"])
+        return sorted(
+            {
+                being
+                for address, being in at.items()
+                if endpoint in (self.route(address), hints.get(address))
+            }
+        )
+
+    def suspension(self, being_ref: str, tribe_ref: str) -> dict[str, Any] | None:
+        """Why nothing is sent to this member now, or None (§4.1).
+
+        A member of the tribe publishes the removal of the very admission this
+        host still has as active: it could not adopt that removal, and cannot
+        rule it out. Computed from the last readings and never stored, so it
+        ends when the removal is adopted or no longer published. The roster
+        does not change.
+        """
+        if self.membership is None:
+            return None
+        admission = self.membership.admission_of(being_ref, tribe_ref)
+        if admission is None:
+            return None
+        removal = (tribe_ref, being_ref, admission["admission_id"])
+        peers = [
+            {
+                "endpoint": endpoint,
+                "being_refs": beings,
+                "read_at_ms": reading["read_at_ms"],
+            }
+            for endpoint, reading in sorted(self._readings.items())
+            if removal in reading["removals"]
+            and (beings := self._published_by(endpoint, tribe_ref))
+        ]
+        if not peers:
+            return None
+        return {
+            "being_ref": being_ref,
+            "admission_id": admission["admission_id"],
+            "reason": "recipient_removal_published",
+            "published_by": peers,
+        }
+
+    def _not_tried(self) -> list[str]:
+        return [e for e in self.expected() if e not in self._tried]
+
+    def held(self, address: str, tribe_ref: str | None = None) -> str | None:
+        """Why a message for a tribe must not go to this address now, or None."""
+        if self.membership is None:
+            return None
+        tribe = tribe_ref or self.tribe_ref
+        homes = self.membership.homes(tribe)
+        beings = {being for being, home in homes.items() if home == address}
+        if not beings:
+            bound = self.address_being(address)
+            beings = (
+                self.membership.beings_at(address, tribe) if bound is None else {bound}
+            )
+        if beings and not beings & set(homes):
+            # Removed after the message was written.
+            return "recipient_not_member"
+        if any(self.suspension(being, tribe) is not None for being in beings):
+            return "recipient_removal_published"
+        # A host that just started does not know yet what its peers publish.
+        return "peers_not_read_yet" if self._not_tried() else None
+
+    def peer_readings(self, tribe_ref: str) -> dict[str, Any]:
+        """What the last readings leave open, for the host's own status."""
+        if self.membership is None:
+            return {}
+        refused = [
+            {"endpoint": endpoint, "record_id": name, "code": code}
+            for endpoint, reading in sorted(self._readings.items())
+            for name, code in reading["refused"]
+        ]
+        found = (
+            self.suspension(row["being_ref"], tribe_ref)
+            for row in self.membership.members(tribe_ref)
+        )
+        return {
+            "suspended": [row for row in found if row is not None],
+            "not_adopted": refused[:STATUS_RECORDS],
+            "not_adopted_count": len(refused),
+            "unread": [
+                {"endpoint": endpoint, "code": code}
+                for endpoint, code in sorted(self.unread.items())
+            ],
+            "not_read_yet": self._not_tried(),
+        }
 
     def _active_keys(self, being_ref: str) -> dict[str, bytes]:
         try:
@@ -2418,10 +2591,18 @@ class MailboxHost:
 
     def refresh(self) -> None:
         """Read peer hosts' publications (membership, authorities, bindings)."""
-        if self.directory is not None:
-            for endpoint in self.peer_endpoints():
+        if self.directory is None:
+            return
+        read: set[str] = set()
+        # A reading can admit a member with an endpoint of its own: read it too.
+        while left := [e for e in self.peer_endpoints() if e not in read]:
+            for endpoint in left:
+                read.add(endpoint)
                 before = self.directory.unread.get(endpoint)
-                self.directory.fetch(endpoint)
+                try:
+                    self.directory.fetch(endpoint)
+                except Exception as error:  # one peer never hides the others
+                    self.directory.unread[endpoint] = type(error).__name__
                 code = self.directory.unread.get(endpoint)
                 if code is not None and code != before:
                     print(f"{endpoint} was not read: {code}", file=sys.stderr)
@@ -2443,9 +2624,13 @@ class MailboxHost:
             daemon=True,
         )
 
+        if self.directory is not None:
+            self.directory.expected = self.peer_endpoints
+
         def retry() -> None:
             rounds = 0
-            while not stopping.wait(self.interval_seconds):
+            # The first round at once: nothing goes to a tribe before it.
+            while not stopping.wait(self.interval_seconds if rounds else 0):
                 wanted = (
                     self.directory is not None
                     and self.directory.wants_refresh()

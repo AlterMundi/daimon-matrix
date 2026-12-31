@@ -954,29 +954,39 @@ class MembershipRegistry:
         """Adopt a peer's publication in dependency order; (receipts, refusals)."""
         if not isinstance(records, list):
             return [], ["membership_record_invalid"]
+        receipts, refused = self.adopt_each(records, source=source)
+        return receipts, [code for _, code in refused]
+
+    def adopt_each(
+        self, records: list[Any], *, source: str = ""
+    ) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
+        """`adopt_all`, naming each record this host could not adopt."""
         receipts: list[dict[str, Any]] = []
-        refusals: list[str] = []
+        refused = [
+            (self._name(record), "membership_publication_too_long")
+            for record in records[MAX_RECORDS : MAX_RECORDS + 1]
+        ]
 
         pending = sorted(records[:MAX_RECORDS], key=_rank)
         while pending:
             # A record signed by a credential added in the same publication
             # verifies on the next pass; stop when a pass adopts nothing.
             retry: list[Any] = []
-            codes: list[str] = []
+            codes: list[tuple[str, str]] = []
             for record in pending:
                 try:
                     receipt = self.adopt(record, source=source)
                 except MembershipError as error:
                     retry.append(record)
-                    codes.append(error.code)
+                    codes.append((self._name(record), error.code))
                     continue
                 if receipt is not None:
                     receipts.append(receipt)
             if len(retry) == len(pending) or not retry:
-                refusals.extend(codes)
+                refused.extend(codes)
                 break
             pending = retry
-        return receipts, refusals
+        return receipts, refused
 
     # -- reading ------------------------------------------------------
 
@@ -1023,6 +1033,15 @@ class MembershipRegistry:
                 if body["being_ref"] == being_ref and body["tribe_ref"] == tribe_ref:
                     return dict(body)
         return None
+
+    def beings_at(self, address: str, tribe_ref: str) -> set[str]:
+        """Beings an admission to this tribe ever gave this home, removed or not."""
+        with self._lock:
+            return {
+                b["being_ref"]
+                for b in self._admissions.values()
+                if b["home"] == address and b["tribe_ref"] == tribe_ref
+            }
 
     def homes(self, tribe_ref: str) -> dict[str, str]:
         """being_ref -> home mailbox address of every member of one tribe."""
