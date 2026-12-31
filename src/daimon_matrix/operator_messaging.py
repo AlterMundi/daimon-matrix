@@ -2149,6 +2149,15 @@ def reconfigure_group_routes(
         os.close(fd)
 
 
+def _keeps_routed_addresses(
+    previous: Mapping[str, Any], mailbox: Mapping[str, Any]
+) -> bool:
+    """Every address routed before is routed once now; endpoints may differ."""
+    before = [row["address"] for row in previous.get("routes", [])]
+    after = [row["address"] for row in mailbox.get("routes", [])]
+    return set(before) <= set(after) and len(set(after)) == len(after)
+
+
 def configure_group_mailbox(
     runtime: HostedRuntime,
     app_directory: Path | str,
@@ -2167,8 +2176,9 @@ def configure_group_mailbox(
 
     On a v4 tribe application this is the integrating-role switch
     (specs/tribe-membership.md §6.3): only the mailbox's `listen`,
-    `sequence_floor` and `echo` may change; its address, stores, bindings
-    file and routes stay, and the block is never removed.
+    `sequence_floor` and `echo` may change, and its `routes` may gain an
+    address or change an endpoint; its address, stores and bindings file
+    stay, no routed address is dropped, and the block is never removed.
     """
     import fcntl
 
@@ -2198,11 +2208,15 @@ def configure_group_mailbox(
         ):
             raise MessagingConfigError(conflict)
         if previous["schema"] == APPLICATION_SCHEMA_V4:
-            switchable = {"listen", "sequence_floor", "echo"}
-            if mailbox is None or any(
-                previous["mailbox"].get(key) != mailbox.get(key)
-                for key in set(previous["mailbox"]) | set(mailbox)
-                if key not in switchable
+            switchable = {"listen", "sequence_floor", "echo", "routes"}
+            if (
+                mailbox is None
+                or any(
+                    previous["mailbox"].get(key) != mailbox.get(key)
+                    for key in set(previous["mailbox"]) | set(mailbox)
+                    if key not in switchable
+                )
+                or not _keeps_routed_addresses(previous["mailbox"], mailbox)
             ):
                 raise MessagingConfigError(conflict)
         candidate = copy.deepcopy(previous)

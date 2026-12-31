@@ -20,6 +20,7 @@ import unittest
 import uuid
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from daimon_core.canonical import b64url
 from daimon_core.identity import ed25519_public
@@ -38,6 +39,7 @@ from daimon_matrix.mailbox import (
     Mailbox,
     MailboxChannel,
     MailboxError,
+    MailboxHost,
     Outbox,
     archive_group_history,
     bind_address,
@@ -744,6 +746,321 @@ class DeliveryToBeingTests(World):
         self.assertEqual(refused.exception.code, "route_target_unknown")
         # Another being's signed address is never a sibling either.
         self.assertNotIn("bob@host-b", integrator.siblings())
+
+    def test_peer_reading_one_host_verifies_mail_from_the_beings_other_host(
+        self,
+    ) -> None:
+        """A being's hosts republish each other's signed addresses."""
+        lane = Lane(self.founder, self.member, self.newcomer)
+        home = self.directory("home", lane)
+        home.membership.adopt(self.admit(self.founder, "founder@host-a"))
+        home.membership.adopt(self.admit(self.member, "bob@host-b"))
+        old = self.founder.binding("founder@host-a", 1)
+        for binding in (
+            self.founder.binding("founder@host-a", 0),
+            self.founder.binding("founder@host-b", 1),
+            self.member.binding("bob@host-b", 0),
+        ):
+            self.assertTrue(home.add(binding))
+        home.served = "founder@host-a"
+        # The sibling's own host confirms its address; only then is it relayed.
+        sibling = self.serve(bindings=[self.founder.binding("founder@host-b", 1)])
+        home.route = {"founder@host-b": sibling}.get
+        self.assertEqual(home.fetch(sibling), 1)
+        mailbox = Mailbox(
+            self.root / "home.sqlite",
+            address="founder@host-a",
+            signer=self.founder.signer(0),
+            directory=home,
+        )
+        outbox = Outbox(
+            self.root / "home-outbox.sqlite",
+            sender="founder@host-a",
+            directory=home,
+            transport=lambda *_: {},
+        )
+        self.addCleanup(mailbox.close)
+        self.addCleanup(outbox.close)
+        stopping = threading.Event()
+        server, threads = MailboxHost(
+            ("127.0.0.1", 0),
+            mailbox,
+            outbox,
+            bindings=(self.founder.binding("founder@host-a", 0),),
+            directory=home,
+        ).start(stopping)
+
+        def stop() -> None:
+            stopping.set()
+            server.shutdown()
+            server.server_close()
+            for thread in threads:
+                thread.join(5)
+
+        self.addCleanup(stop)
+        url = f"http://127.0.0.1:{server.server_address[1]}{INTAKE_PATH}"
+
+        peer = self.directory("peer", lane)
+        peer.membership.adopt(self.admit(self.founder, "founder@host-a"))
+        peer.membership.adopt(self.admit(self.member, "bob@host-b"))
+        peer.add(self.member.binding("bob@host-b", 0))
+        receiving = Mailbox(
+            self.root / "peer.sqlite",
+            address="bob@host-b",
+            signer=self.member.signer(0),
+            directory=peer,
+        )
+        self.addCleanup(receiving.close)
+        payload = text_payload("desde el otro host")
+        wire = seal(
+            signer=self.founder.signer(1),
+            sender="founder@host-b",
+            recipient="bob@host-b",
+            author={
+                "being_ref": self.founder.ref,
+                "embodiment_id": self.founder.bodies[1],
+            },
+            payload=payload,
+            scope="tribe",
+        )
+        with self.assertRaises(MailboxError) as refused:
+            receiving.intake(wire, payload)
+        self.assertEqual(refused.exception.code, "sender_address_unbound")
+        # Its own statement and its sibling's; never another being's.
+        self.assertEqual(peer.fetch(url), 2)
+        self.assertEqual(
+            peer.addresses_of(self.founder.ref),
+            [
+                "founder@host-a",
+                "founder@host-b",
+            ],
+        )
+        receipt = receiving.intake(wire, payload)
+        self.assertEqual(receipt["receipt"]["state"], "entregado")
+        # A sibling still holding an older statement does not replace the
+        # address this host serves.
+        stale = self.serve(bindings=[old])
+        self.assertEqual(home.fetch(stale), 0)
+        self.assertEqual(
+            home.mailbox_key("founder@host-a"),
+            ed25519_public(self.founder.seeds[self.founder.bodies[0]]),
+        )
+
+    def sibling_hosts(self, old: dict[str, Any]) -> Any:
+        """Three hosts of one being. Host A changed hands; all start with `old`."""
+        lane = Lane(self.founder)
+        addresses = [f"founder@host-{name}" for name in "abc"]
+        served = {
+            addresses[0]: [self.founder.binding(addresses[0], 1)],
+            addresses[1]: [self.founder.binding(addresses[1], 0)],
+            addresses[2]: [self.founder.binding(addresses[2], 1)],
+        }
+        hosts: dict[str, LaneDirectory] = {}
+        endpoints: dict[str, str] = {}
+        for address in addresses:
+            directory = self.directory(address, lane)
+            directory.add(old)
+            directory.add(served[address][0])
+            directory.served = address
+            directory.route = endpoints.get
+            hosts[address] = directory
+            endpoints[address] = self.serve(
+                bindings=served[address],
+                siblings=lambda directory=directory: directory.own_bindings(
+                    self.founder.ref
+                ),
+            )
+        return lane, hosts, endpoints
+
+    def refresh(self, hosts: Any, endpoints: Any) -> None:
+        for address, directory in hosts.items():
+            for other in sorted(endpoints):
+                if other != address:
+                    directory.fetch(endpoints[other])
+
+    def test_replaced_address_stops_circulating_between_siblings(self) -> None:
+        """A relayed copy never keeps a handed-over address alive."""
+        a, b, c = (f"founder@host-{name}" for name in "abc")
+        old = self.founder.binding(a, 0)
+        lane, hosts, endpoints = self.sibling_hosts(old)
+        new_key, old_key = self.founder.public(1), self.founder.public(0)
+        self.assertEqual(hosts[b].mailbox_key(a), old_key)
+        holder = Mailbox(
+            self.root / "holder.sqlite",
+            address=a,
+            signer=self.founder.signer(1),
+            directory=hosts[a],
+        )
+        self.addCleanup(holder.close)
+        hosts[a].add(self.founder.binding(c, 1))
+        hosts[a].membership.adopt(self.admit(self.founder, a))
+        # Before any reading nobody relays the address it only has on file.
+        self.assertEqual(hosts[b].own_bindings(self.founder.ref), [])
+        for order in ((a, b, c), (c, b, a), (b, a, c)):
+            # A peer without routes, as every version before this one reads.
+            peer = self.directory("peer-" + "-".join(x[-1] for x in order), lane)
+            peer.add(old)
+            clock = [0.0]
+            outbox = Outbox(
+                self.root / f"peer-{order[0]}-outbox.sqlite",
+                sender=c,
+                directory=peer,
+                transport=lambda _to, wire, payload: holder.intake(wire, payload),
+                clock=lambda clock=clock: clock[0],
+            )
+            self.addCleanup(outbox.close)
+            payload = text_payload("quien atiende ahora")
+            wire = seal(
+                signer=self.founder.signer(1),
+                sender=c,
+                recipient=a,
+                author={
+                    "being_ref": self.founder.ref,
+                    "embodiment_id": self.founder.bodies[1],
+                },
+                payload=payload,
+                scope="we",
+            )
+            outbox.send(wire, payload)
+            [pending] = outbox.deliver_due()
+            self.assertEqual(pending["error"], "receipt_unverified")
+            clock[0] += 400
+            delivered = []
+            for _ in range(3):
+                self.refresh(hosts, endpoints)
+                for address in order:
+                    peer.fetch(endpoints[address])
+                self.assertEqual(peer.mailbox_key(a), new_key)
+                delivered += outbox.deliver_due()
+                for host in hosts.values():
+                    self.assertEqual(host.mailbox_key(a), new_key)
+            # The same pending message, at the first reading.
+            self.assertEqual([row["state"] for row in delivered], ["entregado"])
+
+    def test_unconfirmed_address_is_withdrawn_and_returns(self) -> None:
+        a, b, _c = (f"founder@host-{name}" for name in "abc")
+        old = self.founder.binding(a, 0)
+        _, hosts, endpoints = self.sibling_hosts(old)
+        self.refresh(hosts, endpoints)
+        relayed = [
+            row["binding"]["address"] for row in hosts[b].own_bindings(self.founder.ref)
+        ]
+        self.assertIn(a, relayed)
+        # While confirmed, a copy read elsewhere does not replace it.
+        stale = self.serve(bindings=[old])
+        self.assertEqual(hosts[b].fetch(stale), 0)
+        self.assertEqual(hosts[b].mailbox_key(a), self.founder.public(1))
+        # Its host does not answer: nothing to relay, mail still verifies.
+        reached = endpoints[a]
+        with patch.object(hosts[b], "_read", return_value={}):
+            self.assertEqual(hosts[b].fetch(reached), 0)
+        self.assertNotIn(
+            a,
+            [
+                row["binding"]["address"]
+                for row in hosts[b].own_bindings(self.founder.ref)
+            ],
+        )
+        self.assertEqual(hosts[b].mailbox_key(a), self.founder.public(1))
+        hosts[b].fetch(reached)
+        self.assertTrue(hosts[b].confirmed(a))
+        # Its host answers and no longer states it: withdrawn as well.
+        endpoints[a] = self.serve(bindings=[])
+        hosts[b].fetch(endpoints[a])
+        self.assertFalse(hosts[b].confirmed(a))
+
+    def test_relay_ends_with_the_route_that_confirmed_it(self) -> None:
+        """Moved, gone or back: a statement is relayed only through its route."""
+        a, b, _c = (f"founder@host-{name}" for name in "abc")
+        previous, current = self.founder.binding(a, 0), self.founder.binding(a, 1)
+        _, hosts, _ = self.sibling_hosts(previous)
+        home = hosts[b]
+        old_key, new_key = self.founder.public(0), self.founder.public(1)
+
+        def relayed() -> list[dict[str, Any]]:
+            return [
+                row
+                for row in home.own_bindings(self.founder.ref)
+                if row["binding"]["address"] == a
+            ]
+
+        first = self.serve(bindings=[previous])
+        second = self.serve(bindings=[current])
+        routes: dict[str, str] = {a: first}
+        home.route = routes.get
+        home.fetch(first)
+        self.assertEqual(relayed(), [previous])
+        # The only route ends and nobody reads the endpoint again.
+        del routes[a]
+        self.assertEqual(relayed(), [])
+        self.assertEqual(home.mailbox_key(a), old_key)
+        # Without a confirmed statement a sibling's copy may teach the new one,
+        # which is still not relayed, not even if the old route comes back.
+        self.assertEqual(home.fetch(second), 1)
+        self.assertEqual(home.mailbox_key(a), new_key)
+        self.assertEqual(relayed(), [])
+        routes[a] = first
+        self.assertEqual(relayed(), [])
+        # A route elsewhere counts from the reading of that endpoint.
+        routes[a] = third = self.serve(bindings=[current])
+        self.assertEqual(relayed(), [])
+        home.fetch(third)
+        self.assertEqual(relayed(), [current])
+        # The old endpoint is now a copy: it neither replaces nor withdraws.
+        self.assertEqual(home.fetch(first), 0)
+        self.assertEqual(relayed(), [current])
+
+    def test_we_send_needs_a_route_to_every_sibling(self) -> None:
+        self.build(
+            [
+                self.admit(self.founder, "founder@host-a"),
+                self.admit(self.member, "bob@host-b"),
+            ],
+            [self.policy],
+        )
+        self.world.add(self.founder.binding("founder@host-c", 1))
+        integrator = self.channels["founder@host-a"]
+        known = {"founder@host-b"}
+        integrator.routed = known.__contains__
+        send_id = str(uuid.uuid4())
+        message = {
+            "client_id": "c",
+            "send_id": send_id,
+            "thread_id": send_id,
+            "text": "para mis otros cuerpos",
+            "destination": {"kind": "we"},
+        }
+        with self.assertRaises(MailboxError) as refused:
+            integrator.send(**message)
+        self.assertEqual(refused.exception.code, "route_target_unreachable")
+        # Nothing was committed for anyone, so nothing stays pending.
+        self.assertEqual(integrator.outbox.recipients_of(send_id), [])
+        self.assertEqual(self.mailboxes["founder@host-b"].messages(), [])
+        self.send(self.channels["bob@host-b"], "para el ser")
+        [row] = integrator.page(after=0, limit=10)
+        with self.assertRaises(MailboxError) as refused:
+            integrator.route_within_being(
+                row["message"]["event_id"], to="founder@host-c"
+            )
+        self.assertEqual(refused.exception.code, "route_target_unreachable")
+        # With the route, the same send reaches every sibling.
+        known.add("founder@host-c")
+        self.mailboxes["founder@host-c"] = self.mailbox_at("founder@host-c", 1)
+        sent = integrator.send(**message)
+        self.assertEqual(
+            [(leg["recipient"], leg["state"]) for leg in sent["recipients"]],
+            [("founder@host-b", "entregado"), ("founder@host-c", "entregado")],
+        )
+
+    def mailbox_at(self, address: str, index: int) -> Mailbox:
+        mailbox = Mailbox(
+            self.root / f"{address}.sqlite",
+            address=address,
+            signer=self.founder.signer(index),
+            directory=self.world,
+        )
+        self.addCleanup(mailbox.close)
+        return mailbox
 
     def test_forged_route_and_foreign_we_are_refused(self) -> None:
         self.build(

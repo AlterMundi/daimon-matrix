@@ -4963,12 +4963,31 @@ class GroupMailboxMaintenanceTests(GroupRouteMaintenanceTests):
         self.assertEqual(view.mailbox.listen, ("127.0.0.1", 48791))
         channel = view.service.messaging.channels["tribe"]
         self.assertEqual(len(channel.history()), rebuilt["archive"]["rows"])
-        # Nothing but the listener, numbering and echo may change; never removed.
+        # The being gains an address on another host: one more route, and an
+        # endpoint may move; no routed address is dropped or repeated.
+        routes = holder["mailbox"]["routes"]
+        moved = dict(routes[0], endpoint="http://127.0.0.1:48792/dm-mailbox/v1/intake")
+        sibling = {
+            "address": "sample@host-y",
+            "endpoint": "http://127.0.0.1:48793/dm-mailbox/v1/intake",
+        }
+        other = dict(other, routes=[moved, *routes[1:], sibling])
+        result = configure_group_mailbox(
+            self.fresh(),
+            self.app,
+            other,
+            expected_application_sha256=result["application_sha256"],
+        )
+        switched, _ = read_publication(self.runtime, self.app)
+        self.assertEqual(switched["mailbox"], other)
+        # Nothing else may change, and the block is never removed.
         current = result["application_sha256"]
         for refused in (
             dict(other, address="someone@host-z"),
             dict(other, store="other.sqlite"),
             {k: v for k, v in other.items() if k != "routes"},
+            dict(other, routes=[sibling]),
+            dict(other, routes=[*other["routes"], sibling]),
             None,
         ):
             with self.assertRaises(MessagingConfigError):
