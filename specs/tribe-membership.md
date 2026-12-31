@@ -415,11 +415,12 @@ the members, their authorities and bindings from peers' publications (§4), so
 it needs no `records`, with one exception: when a body that co-signed any
 current record has retired, peers still publish that body's signature, which a
 new host does not accept. The application then carries the policies and, in
-`records`, every steward key change and every admission in force, co-signed
-again where needed (§2.2) and unchanged otherwise: an admission is not
-accepted without the addition of the steward key that signed it. An admission
-that was removed is left out, or carried together with its removal; alone it
-would make a member of who no longer is one.
+`records`, all the other records a current host has adopted, removals
+included, co-signed again where needed (§2.2) and unchanged otherwise. None is
+left out: an admission needs the addition of the steward key that signed it,
+and a removal left out can be lost, because the host may later accept the
+admission from a peer and not its removal. If one of them does not verify, the
+application is refused and the being does not enter with a different roster.
 
 A v4 runtime never composes the legacy group, its roster, its reader gates or
 its relationship snapshot. A v3 application that carries a mailbox is refused

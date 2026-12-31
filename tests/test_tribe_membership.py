@@ -684,6 +684,70 @@ class RetiredCoSignerTests(Fixture):
         self.assertEqual(registry.adopt_all([first, removal, again])[1], [])
         self.assertEqual(self.homes(registry), {self.member.ref: "bob@host-b"})
 
+    def test_a_removed_member_does_not_return_on_the_new_host(self) -> None:
+        """§7: all the records are carried, or the application is refused."""
+        kid = steward_kid(self.steward_public)
+
+        def entry(body: dict[str, Any]) -> dict[str, Any]:
+            signature = b64url(self.steward(domain_bytes(body["schema"], body)))
+            return with_steward(body, {"kid": kid, "signature": signature})
+
+        beta = (self.founder.bodies[1], self.founder.signer(1))
+        # Co-signed by the body that stays active, removed with the second key.
+        admission = self.admit(self.member, "bob@host-b", co_signer=beta)
+        removal = sign_removal(
+            tribe_ref=OUR_TRIBE,
+            admission_id=admission["record"]["admission_id"],
+            being_ref=self.member.ref,
+            signer=self.second,
+            signer_public=self.second_public,
+            issued_at_ms=NOW,
+        )
+        retired = entry(
+            credential_body(
+                tribe_ref=OUR_TRIBE,
+                steward_kid=kid,
+                action="retire",
+                credential=b64url(self.second_public),
+                issued_at_ms=NOW,
+            )
+        )
+        current, held = self.host("current")
+        self.assertEqual(
+            held.adopt_all([self.policy, self.key, admission, removal])[1], []
+        )
+        self.founder.retire(self.founder.bodies[0])
+        url = self.serve(membership=held)
+
+        def carried() -> list[dict[str, Any]]:
+            # Everything the current host publishes, co-signed again if needed.
+            return [
+                co_sign_again(record, self.founder, 1)
+                if record["signatures"].get("co_signer", {}).get("embodiment_id")
+                == self.founder.bodies[0]
+                else record
+                for record in current._read(url, 10.0)["membership"]
+            ]
+
+        late, registry = self.host("late")
+        self.assertEqual(registry.adopt_all(carried())[1], [])
+        for _ in range(2):
+            late.fetch(url)
+        self.assertEqual((self.homes(registry), self.homes(held)), ({}, {}))
+        late.close()
+        registry.close()
+        late, registry = self.host("late")
+        late.fetch(url)
+        self.assertEqual(self.homes(registry), {})
+        # With the key that signed the removal retired, a new host cannot
+        # verify it: that is a refusal, not a roster with the member back.
+        self.assertIsNotNone(held.adopt(retired))
+        self.assertEqual(self.homes(held), {})
+        _, later = self.host("later")
+        self.assertEqual(
+            later.adopt_all(carried())[1], ["membership_removal_not_steward"]
+        )
+
     def test_hosts_with_either_signature_read_each_other_and_stay_the_same(
         self,
     ) -> None:

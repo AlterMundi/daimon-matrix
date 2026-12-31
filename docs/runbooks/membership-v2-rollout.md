@@ -114,16 +114,18 @@ native daemon (writer held, unit stopped):
    unless a body that co-signed any of the tribe's current records has
    retired. Peers still publish that body's signature and a new host does not
    accept it. In that case (§2.2 and §7 of the specification):
-   - Start from all the records a current host has adopted, as its
-     `GET /dm-mailbox/v1/bindings` lists them under `membership`.
-   - Leave out each admission that has a removal, together with that removal.
-     Never carry a removed admission alone: it would make it a member again.
-   - Keep every steward key addition and retirement, also those that need no
-     new co-signature: the admissions depend on them.
+   - Carry all the records a current host has adopted, as its
+     `GET /dm-mailbox/v1/bindings` lists them under `membership`, also those
+     that need no new co-signature. Leave none out: admissions depend on the
+     steward key changes, and a removal left out can be lost, since the new
+     host may later accept from a peer the admission and not its removal.
    - For each record the retired body had co-signed, an active body of the
      co-signer signs the same text again (`co_sign` over the record with only
      its steward signature; the steward signs nothing).
    - Put the policies in `policies` and all the others in `records`.
+   - If `prepare` still refuses (`messaging_mailbox_rejected`), stop. Do not
+     drop records until it passes. One cause is a removal or an admission
+     signed with a steward key that was retired since.
 2. Prior trust in the co-signer (§2.1 of the specification): when the policy
    names a co-signer this runtime does not already trust, put that being's
    published authority (`{document, history}` as its
