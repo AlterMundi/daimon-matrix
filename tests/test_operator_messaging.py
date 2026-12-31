@@ -5050,6 +5050,7 @@ class NewBeingTribeApplicationTests(unittest.TestCase):
         # The co-signer is another being this runtime has never trusted.
         self.co_signer = Being("cosigner", ("alpha", "beta"))
         steward = hashlib.sha256(b"steward-new-being").digest()
+        self.steward = seed_signer(steward)
         self.steward_public = ed25519_public(steward)
         self.tribe_ref = "dm:tribe:v1:new-being-fixture"
         self.policy = sign_policy(
@@ -5269,6 +5270,7 @@ class NewBeingTribeApplicationTests(unittest.TestCase):
             f"credential:add:{steward_kid(second_public)}",
             f"admission:{admission['record']['admission_id']}",
         ]
+        names = [f"{name} (co_signer)" for name in names]
 
         def attempt(name, policy, *records):
             spec = self.specification()
@@ -5290,9 +5292,26 @@ class NewBeingTribeApplicationTests(unittest.TestCase):
                 attempt(f"refused-{index}", *packed)
             self.assertEqual(
                 str(refused.exception),
-                "messaging_co_signature_inactive: " + ", ".join(expected),
+                "messaging_signature_inactive: " + ", ".join(expected),
             )
             self.assertFalse((self.root / f"refused-{index}").exists())
+
+        # The second key retired too: the steward signs the admission again.
+        def by_first(body):
+            signature = b64url(self.steward(domain_bytes(body["schema"], body)))
+            kid = steward_kid(self.steward_public)
+            return with_steward(body, {"kid": kid, "signature": signature})
+
+        retire = by_first({**key["record"], "action": "retire"})
+        with self.assertRaises(MessagingConfigError) as refused:
+            attempt("refused-key", *again[:2], signed[2], retire)
+        self.assertEqual(
+            str(refused.exception),
+            "messaging_signature_inactive: " + names[2].replace("(", "(steward and "),
+        )
+        renewed = co_sign_again(by_first(admission["record"]), self.co_signer, 1)
+        result = attempt("key", *again[:2], renewed, retire)
+        self.assertEqual(result["status"], "configured")
         self.assertEqual(attempt("late", *again)["status"], "configured")
         view = load_application(self.fresh(), self.root / "late")
         self.addCleanup(_close_mailbox, view)

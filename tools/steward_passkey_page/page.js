@@ -11,6 +11,7 @@ const ASSERTION_SCHEMA = "dm.tribe.steward-assertion/v1";
 const POLICY = "dm.tribe.admission-policy/v1";
 const ADMISSION = "dm.tribe.admission/v1";
 const REMOVAL = "dm.tribe.removal/v1";
+const CREDENTIAL = "dm.tribe.steward-credential/v1";
 
 const $ = (id) => document.getElementById(id);
 const encoder = new TextEncoder();
@@ -251,7 +252,10 @@ function renderRequest(request, verified) {
       : "Entran estos " + admissions.length + " miembros a la tribu"));
     card.append(element("p", "quiet", "Cada uno con la dirección donde recibe los mensajes de la tribu:"));
     const list = element("ol", "members");
-    for (const doc of admissions) list.append(element("li", "address", doc.body.home));
+    for (const doc of admissions) {
+      const again = doc.body.issued_at_ms !== verified.batch.issued_at_ms;
+      list.append(element("li", "address", doc.body.home + (again ? " (ya lo habías firmado; lo firmás de nuevo)" : "")));
+    }
     card.append(list);
     container.append(card);
   }
@@ -259,6 +263,21 @@ function renderRequest(request, verified) {
     const card = element("div", "doc");
     card.append(element("h3", "", "Sale de la tribu"));
     card.append(element("p", "address", label(doc.body.being_ref)));
+    if (doc.body.issued_at_ms !== verified.batch.issued_at_ms) {
+      card.append(element("p", "quiet", "Ya lo habías firmado; lo firmás de nuevo con esta llave."));
+    }
+    container.append(card);
+  }
+  for (const doc of docs.filter((d) => d.schema === CREDENTIAL)) {
+    const card = element("div", "doc");
+    const retires = doc.body.action === "retire";
+    card.append(element("h3", "", retires ? "Se retira una llave tuya" : "Se suma una llave tuya"));
+    card.append(element("p", "", retires
+      ? "Desde que lo firmes, esa llave no sirve más para firmar en la tribu."
+      : "Con esa llave también vas a poder firmar en la tribu."));
+    const key = doc.body.credential;
+    card.append(element("p", "quiet", "Termina en " + (typeof key === "string" ? key : key.credential_id).slice(-6) +
+      (doc.body.issued_at_ms === verified.batch.issued_at_ms ? "." : ". Ya lo habías firmado; lo firmás de nuevo con esta llave.")));
     container.append(card);
   }
   const total = docs.length;

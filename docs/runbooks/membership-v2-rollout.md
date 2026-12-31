@@ -109,23 +109,20 @@ native daemon (writer held, unit stopped):
 1. Build the v4 specification: `tribe`, `relationship_mode` of the runtime,
    `mailbox` (its `being@host`, listener, stores, echo, and a `routes` hint
    to at least one member host such as the founder's) and `membership`
-   (`steward` public key, the tribe's `policies`, `store`). Leave
-   `records` out, since the admissions arrive from peers' publications,
-   unless a body that co-signed any of the tribe's current records has
-   retired. Peers still publish that body's signature and a new host does not
-   accept it. In that case (§2.2 and §7 of the specification):
-   - Carry all the records a current host has adopted, as its
-     `GET /dm-mailbox/v1/bindings` lists them under `membership`, also those
-     that need no new co-signature. Leave none out: admissions depend on the
-     steward key changes, and a removal left out can be lost, since the new
-     host may later accept from a peer the admission and not its removal.
-   - For each record the retired body had co-signed, an active body of the
-     co-signer signs the same text again (`co_sign` over the record with only
-     its steward signature; the steward signs nothing).
+   (`steward` public key, the tribe's `policies`, `store`) and `records`
+   (§7 of the specification):
+   - Always carry all the records a current host has adopted, as its
+     `GET /dm-mailbox/v1/bindings` lists them under `membership`. Leave none
+     out: admissions depend on the steward key changes, and a removal left out
+     can be lost, since the new host may later accept from a peer the admission
+     and not its removal.
+   - A record whose signer retired is signed again over the same text (§2.2),
+     if a current host does not publish it so already. For a co-signer body, an
+     active one signs (`co_sign` over the record with only its steward
+     signature; the steward signs nothing). For a steward key, see
+     [Retiring a steward key](#retiring-a-steward-key).
    - Put the policies in `policies` and all the others in `records`.
-   - If `prepare` still refuses (`messaging_mailbox_rejected`), stop. Do not
-     drop records until it passes. One cause is a removal or an admission
-     signed with a steward key that was retired since.
+   - If `prepare` still refuses, stop. Do not drop records until it passes.
 2. Prior trust in the co-signer (§2.1 of the specification): when the policy
    names a co-signer this runtime does not already trust, put that being's
    published authority (`{document, history}` as its
@@ -138,11 +135,12 @@ native daemon (writer held, unit stopped):
    (no `--secret-dir`: v4 has no transport secret files), or
    `operator_messaging.prepare(runtime, app_dir, spec, secret_sources={})`.
    A specification with an `archive` is refused: only the rebuild makes one.
-   `messaging_co_signature_inactive: <record ids>` means that the body that
-   co-signed those records is not active for this host: no application was
-   published. Have them co-signed again as in step 1 and prepare again. It
-   does not report other defects, such as a missing steward key addition
-   (`messaging_mailbox_rejected`), nor the records that peers will publish.
+   `messaging_signature_inactive: <record id> (<signer>), ...` means that the
+   body (`co_signer`) or the steward key (`steward`) that signed those records
+   is not active for this host: no application was published. Have them signed
+   again as in step 1 and prepare again. It does not report other defects, such
+   as a missing steward key addition (`messaging_mailbox_rejected`), nor the
+   records that peers will publish.
 4. Cluster `select_new_tribe_application(hosted, tribe_root,
    operation_id=<new uuid>)` writes the v3 selector for it; start the unit.
    A host without a Cluster admitted unit serves it with Matrix's native
@@ -152,6 +150,30 @@ native daemon (writer held, unit stopped):
 5. Verify as in step 6 above, plus the co-signer adoption receipt
    (`anchor: policy`) and, after the first refresh, the adopted admissions
    (`anchor: admission` on the founder side for the new being's authority).
+
+## Retiring a steward key
+
+Sign again what the key had signed, then retire it: a host that arrives later,
+or that was off, does not accept a retired key (§2.2 and §3.2 of the
+specification). A lost key, or one that someone else has, is retired at once and
+the admissions are reviewed afterwards.
+
+1. `python -m daimon_matrix.steward_passkey retire --key <descriptor of an active
+   key> --retire <key to retire> --records <publication of a current host>
+   --tribe-ref <tribe> --issued-at-ms <now>` prepares one signing request with
+   the retirement, the removals and the other key changes that key had signed.
+   It names the admissions, which it does not include: add `--with-admissions`
+   once the steward has looked at them. If they do not fit in one request it
+   refuses, and `--key-only` signs the retirement alone; the removals then go to
+   the steward as pending work at that moment.
+2. Sign and `attach` as in step 4 of "What must exist first". An admission needs
+   CompAII's co-signature again (`co_sign`); so does the addition of a key when
+   that same key signs it. Removals and the retirement carry the steward's
+   signature alone.
+3. One current host adopts the resulting records, the way it adopts a new
+   admission (`MembershipRegistry.adopt_all` on its membership store, writer held
+   and unit stopped; there is no operator command for it). The others, also
+   those that were off, take them when they read it.
 
 ## Receipts to retain (per body)
 

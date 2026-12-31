@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -23,6 +25,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from daimon_matrix.steward_passkey import (
     StewardKey,
@@ -30,6 +33,7 @@ from daimon_matrix.steward_passkey import (
     signing_request,
     steward_entries,
 )
+from daimon_matrix.steward_passkey import main as passkey_main
 from daimon_matrix.steward_recovery import (
     RecoveryError,
     StewardRecovery,
@@ -218,6 +222,83 @@ class CredentialSetTests(Fixture):
         restarted = self.registry("source")
         self.assertTrue(restarted.is_member(self.bob.ref, OUR_TRIBE))
         self.assertEqual(len(restarted.steward_keys()), 1)
+
+    def test_one_touch_retires_a_key_and_signs_its_removals_again(self) -> None:
+        source = self.registry("source")
+        source.adopt(signed(self.steward, self.phone, self.add(self.second)))
+        carol = Being("carol", ("gamma",))
+        for index, being in ((1, self.bob), (3, carol)):
+            body = self.admission(being, index)
+            source.adopt(self.co(signed(self.second, self.laptop, body)))
+        removal = removal_body(
+            tribe_ref=OUR_TRIBE,
+            removal_id=str(uuid.UUID(int=2)),
+            admission_id=str(uuid.UUID(int=1)),
+            being_ref=self.bob.ref,
+            issued_at_ms=NOW,
+        )
+        source.adopt(signed(self.second, self.laptop, removal))
+
+        def write(name: str, value: Any) -> str:
+            (self.root / name).write_text(json.dumps(value))
+            return str(self.root / name)
+
+        phone = write("phone.json", self.steward.published())
+        laptop = write("laptop.json", self.second.published())
+        published = write("bindings.json", {"membership": source.records()})
+
+        def run(*argv: str) -> tuple[int, str, str]:
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = passkey_main(list(argv))
+            return code, out.getvalue(), err.getvalue()
+
+        def retire(*extra: str, key: str = phone) -> tuple[int, str, str]:
+            return run(
+                *("retire", "--key", key, "--retire", laptop),
+                *("--records", published, "--tribe-ref", OUR_TRIBE),
+                *("--issued-at-ms", str(NOW + 5), *extra),
+            )
+
+        def schemas(output: str) -> list[str]:
+            return [d["schema"].split(".")[2] for d in json.loads(output)["documents"]]
+
+        code, output, named = retire()
+        self.assertEqual(code, 0, named)
+        self.assertEqual(schemas(output), ["steward-credential/v1", "removal/v1"])
+        self.assertIn("member3@host-3: NOT signed again", named)
+        self.assertIn("removals: " + str(uuid.UUID(int=1)), named)
+        self.assertEqual(len(schemas(retire("--with-admissions")[1])), 4)
+        self.assertEqual(schemas(retire("--key-only")[1]), ["steward-credential/v1"])
+        self.assertEqual(
+            retire(key=laptop)[::2], (2, "steward_retire_needs_another_key\n")
+        )
+        with patch("daimon_matrix.steward_passkey.MAX_BATCH", 1):
+            code, _, named = retire()
+            self.assertEqual(code, 2)
+            self.assertIn("--key-only signs the retirement alone", named)
+            self.assertEqual(retire("--key-only")[0], 0)
+
+        # One touch, and the host that gets the result keeps both decisions.
+        request = json.loads(output)
+        code, attached, named = run(
+            *("attach", "--request", write("request.json", request)),
+            *("--assertion", write("ok.json", self.phone.sign_request(request))),
+        )
+        self.assertEqual(code, 0, named)
+        receipts, refusals = source.adopt_all(json.loads(attached))
+        self.assertEqual((len(receipts), refusals), (2, []))
+        self.assertEqual([k.kid for k in source.steward_keys()], [self.steward.kid])
+        self.assertFalse(source.is_member(self.bob.ref, OUR_TRIBE))
+        self.assertTrue(source.is_member(carol.ref, OUR_TRIBE))
+        # A new host is told which admissions still need the steward.
+        fresh = MembershipRegistry(
+            None, steward=self.steward.published(), author_keys=source.author_keys
+        )
+        self.assertEqual(
+            fresh.inactive_signatures([], source.records()),
+            {f"admission:{uuid.UUID(int=n)}": ["steward"] for n in (1, 3)},
+        )
 
     def test_credential_record_shape_is_closed(self) -> None:
         body = self.add(self.second)

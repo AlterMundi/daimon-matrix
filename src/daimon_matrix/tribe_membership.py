@@ -263,6 +263,36 @@ def credential_body(
     return body
 
 
+def signed_by_steward_key(
+    records: list[Mapping[str, Any]], kid: str
+) -> dict[str, list[dict[str, Any]]]:
+    """The texts that lose their proof for a new host when a steward key retires.
+
+    `credentials` are the changes of other keys that `kid` signed, `removals` and
+    `admissions` the records. An addition signed by the pinned key is not listed:
+    every host starts from that key.
+    """
+    found: dict[str, list[dict[str, Any]]] = {
+        "credentials": [],
+        "removals": [],
+        "admissions": [],
+    }
+    for record in records:
+        body, signatures = _shape(record)
+        if signatures.get("steward", {}).get("kid") != kid:
+            continue
+        if body["schema"] == REMOVAL_SCHEMA:
+            found["removals"].append(body)
+        elif body["schema"] == ADMISSION_SCHEMA:
+            found["admissions"].append(body)
+        elif body["schema"] == CREDENTIAL_SCHEMA:
+            own = steward_key(body["credential"]).kid == kid
+            pinned = body["action"] == "add" and body["steward_kid"] == kid
+            if not own and not pinned:
+                found["credentials"].append(body)
+    return found
+
+
 def with_steward(body: Mapping[str, Any], entry: Mapping[str, Any]) -> dict[str, Any]:
     """A record from a body and a steward signature made elsewhere (§3.1)."""
     _check_body(dict(body))
@@ -504,15 +534,39 @@ class MembershipRegistry:
             rows = self._db.execute(
                 "SELECT raw FROM membership_record ORDER BY seq"
             ).fetchall()
-            for (raw,) in rows:
-                # Integrity on restart: the steward signature is re-verified;
-                # a co-signature was verified at adoption time (its body may
-                # have retired since without undoing the admission).
-                record = json.loads(raw)
-                self._remember(record, *self._verify(record, at_adoption=False))
+            self._load([json.loads(raw) for (raw,) in rows])
         # The host's own policies: identical ones are already held, a
         # different policy for a pinned tribe is a configuration conflict.
         self.pin(list(pinned))
+
+    def _load(self, records: list[dict[str, Any]]) -> None:
+        """Hold again what this host adopted, in the order it adopted it.
+
+        Integrity on restart: the steward signature is re-verified; a
+        co-signature was verified at adoption time (its body may have retired
+        since without undoing the admission). A record signed again (§4) may be
+        signed with a key added after it, so one that does not verify yet waits
+        for the others.
+        """
+        pending = records
+        while pending:
+            retry = []
+            for record in pending:
+                try:
+                    body, _ = self._verify(record, at_adoption=False)
+                except MembershipError as error:
+                    retry.append(record)
+                    refused = error
+                    continue
+                self._remember(record, body)
+            if len(retry) == len(pending):
+                raise refused
+            pending = retry
+        # Which keys sign now depends on the order of adoption alone.
+        self._active_keys = {self.kid: self.steward}
+        self._raw = {}
+        for record in records:
+            self._remember(record, record["record"])
 
     def pin(self, policies: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
         """Adopt this host's own policies (from its signed application)."""
@@ -553,40 +607,70 @@ class MembershipRegistry:
                 named.add(body["co_signer_being_ref"])
         return named
 
-    def inactive_co_signatures(
+    def inactive_signatures(
         self, policies: list[Mapping[str, Any]], records: list[Mapping[str, Any]]
-    ) -> list[str]:
-        """Ids of records whose only defect is a co-signer body not active here.
+    ) -> dict[str, list[str]]:
+        """Records whose only defect is a signer not active here, with the signers.
 
-        Another active body of the same being can co-sign the same text again
+        The signer is `steward` (a key retired since) or `co_signer` (a body that
+        is not active). The same text can be signed again with an active one
         (§2.2). Each record goes through adoption itself, on a copy in memory
         that sets just this defect aside: one that would be refused anyway is
         not named, and the ones that depend on another are named together with
         it. Nothing is adopted here.
         """
-        probe = _CoSignatureProbe(
+        probe = _SignatureProbe(
             None, steward=self.steward.published(), author_keys=self.author_keys
         )
         for held in self.records():
-            probe._remember(held, held["record"], "")
-        found: list[str] = []
+            probe._remember(held, held["record"])
+        found: dict[str, list[str]] = {}
         # What `pin` and then `adopt_all` would read.
         pending = sorted([*policies, *records[:MAX_RECORDS]], key=_rank)
         while pending:
             retry = []
             for record in pending:
-                probe.inactive = False
                 try:
                     adopted = probe.adopt(record)
                 except MembershipError:
                     retry.append(record)
+                    probe.noted()
                     continue
-                if adopted is not None and probe.inactive:
-                    found.append(adopted["receipt"]["record_id"])
+                signers = probe.noted()
+                if adopted is not None and signers:
+                    found[adopted["receipt"]["record_id"]] = list(signers)
             if len(retry) == len(pending):
                 break
             pending = retry
         return found
+
+    def _holds_today(self, record: Mapping[str, Any]) -> bool:
+        """Whether a host that arrives today would accept this proof of a record.
+
+        Asked of the adoption verifier on an empty registry that reads this
+        host's policies and steward key changes, with `record` in the place of
+        the copy held.
+        """
+        body, _ = _shape(record)
+        record_id = self._record_id(body)
+        arriving = MembershipRegistry(
+            None, steward=self.steward.published(), author_keys=self.author_keys
+        )
+        base = {
+            self._record_id(held["record"]): held
+            for held in self.records()
+            if held["record"]["schema"] in (POLICY_SCHEMA, CREDENTIAL_SCHEMA)
+        }
+        if record_id in base:
+            base[record_id] = dict(record)
+            arriving.adopt_all(list(base.values()))
+            return record_id in arriving._raw
+        arriving.adopt_all(list(base.values()))
+        try:
+            arriving._verify(record)
+        except MembershipError:
+            return False
+        return True
 
     # -- verification -------------------------------------------------
 
@@ -703,9 +787,7 @@ class MembershipRegistry:
                     raise MembershipError("membership_steward_last_key")
         return body, record_digest(record)
 
-    def _remember(
-        self, record: Mapping[str, Any], body: dict[str, Any], _: str
-    ) -> None:
+    def _remember(self, record: Mapping[str, Any], body: dict[str, Any]) -> None:
         schema = body["schema"]
         if schema == CREDENTIAL_SCHEMA:
             target = steward_key(body["credential"])
@@ -742,23 +824,38 @@ class MembershipRegistry:
     def adopt(
         self, record: Mapping[str, Any], *, source: str = ""
     ) -> dict[str, Any] | None:
-        """Verify and keep one record; its receipt, or None when already held."""
+        """Verify and keep one record; its receipt, or None when already held.
+
+        A record is its text; the signatures prove it. The first text adopted
+        under an id is final. Its proof is replaced only when a host that
+        arrives today would refuse the one held and accept this one: nothing
+        else about the record, the roster or the steward's keys changes.
+        """
         with self._lock:
             body, _ = _shape(record)
             record_id = self._record_id(body)
             held = self._raw.get(record_id)
-            if held is not None and record_digest(held) == record_digest(record):
-                return None
-            body, digest = self._verify(record)
+            if held is not None and held["record"] == body:
+                if (
+                    record_digest(held) == record_digest(record)
+                    or self._holds_today(held)
+                    or not self._holds_today(record)
+                ):
+                    return None
+                digest = record_digest(record)
+            else:
+                body, digest = self._verify(record)
+                if held is not None:
+                    raise MembershipError(
+                        "membership_policy_conflict"
+                        if body["schema"] == POLICY_SCHEMA
+                        else "membership_record_conflict"
+                    )
             if held is not None:
-                raise MembershipError(
-                    "membership_policy_conflict"
-                    if body["schema"] == POLICY_SCHEMA
-                    else "membership_record_conflict"
-                )
-            if len(self._raw) >= MAX_RECORDS:
+                pass  # The same decision, adopted already.
+            elif len(self._raw) >= MAX_RECORDS:
                 raise MembershipError("membership_registry_full")
-            if body["schema"] == ADMISSION_SCHEMA:
+            elif body["schema"] == ADMISSION_SCHEMA:
                 if self.is_member(body["being_ref"], body["tribe_ref"]):
                     raise MembershipError("membership_already_active")
             elif body["schema"] == REMOVAL_SCHEMA:
@@ -781,6 +878,12 @@ class MembershipRegistry:
                 "source": source[:512],
                 "adopted_at_ms": int(self.clock()),
             }
+            if held is not None:
+                # The proof this decision was first adopted with is kept here.
+                receipt_body["replaces"] = {
+                    "record_sha256": record_digest(held),
+                    "signatures": held["signatures"],
+                }
             receipt: dict[str, Any] = {"receipt": receipt_body}
             if self.signer is not None:
                 receipt["signature"] = _signature(
@@ -791,7 +894,8 @@ class MembershipRegistry:
                 try:
                     self._db.execute(
                         "INSERT INTO membership_record"
-                        " (record_id, kind, tribe_ref, raw) VALUES (?, ?, ?, ?)",
+                        " (record_id, kind, tribe_ref, raw) VALUES (?, ?, ?, ?)"
+                        " ON CONFLICT (record_id) DO UPDATE SET raw = excluded.raw",
                         (
                             record_id,
                             body["schema"],
@@ -807,7 +911,10 @@ class MembershipRegistry:
                     self._db.execute("ROLLBACK")
                     raise
                 self._db.execute("COMMIT")
-            self._remember(record, body, digest)
+            if held is None:
+                self._remember(record, body)
+            else:
+                self._raw[record_id] = dict(record)
             return receipt
 
     def adopt_all(
@@ -936,13 +1043,28 @@ class MembershipRegistry:
         ]
 
 
-class _CoSignatureProbe(MembershipRegistry):
-    """Adoption in memory that notes an inactive co-signer body and goes on."""
+class _SignatureProbe(MembershipRegistry):
+    """Adoption in memory that notes a signer that is not active and goes on."""
 
-    inactive = False
+    inactive: tuple[str, ...] = ()
+
+    def noted(self) -> tuple[str, ...]:
+        """The signers noted since the last call."""
+        noted, self.inactive = self.inactive, ()
+        return noted
+
+    def _steward_key(
+        self, entry: Mapping[str, Any], at_adoption: bool
+    ) -> StewardKey | None:
+        key = super()._steward_key(entry, at_adoption)
+        if key is None:
+            key = super()._steward_key(entry, False)
+            if key is not None:
+                self.inactive = (*self.inactive, "steward")
+        return key
 
     def _verify_co_signature(self, *args: Any) -> None:
         try:
             super()._verify_co_signature(*args)
         except InactiveCoSignature:
-            self.inactive = True
+            self.inactive = (*self.inactive, "co_signer")

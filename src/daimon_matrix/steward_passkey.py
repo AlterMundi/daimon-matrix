@@ -599,6 +599,79 @@ def _write(value: Any) -> None:
     sys.stdout.write(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
 
 
+def _retirement_request(arguments: argparse.Namespace) -> dict[str, Any]:
+    """One request with a key's retirement and the removals to sign again.
+
+    A lost key may have signed admissions the steward never made: they are named
+    on stderr and enter the request only when asked for.
+    """
+    from .tribe_membership import (
+        POLICY_SCHEMA,
+        MembershipError,
+        credential_body,
+        signed_by_steward_key,
+        steward_key,
+    )
+
+    signer = StewardKey.parse(_load(arguments.key))
+    retiring = StewardKey.parse(_load(arguments.retire))
+    if signer.kid == retiring.kid:
+        raise PasskeyError("steward_retire_needs_another_key")
+    records = _load(arguments.records)
+    if isinstance(records, dict):
+        records = records.get("membership")
+    if not isinstance(records, list):
+        raise PasskeyError("steward_retire_records_invalid")
+    try:
+        listed = signed_by_steward_key(records, retiring.kid)
+        pinned = {
+            record["record"]["steward_kid"]
+            for record in records
+            if record["record"]["schema"] == POLICY_SCHEMA
+            and record["record"]["tribe_ref"] == arguments.tribe_ref
+        }
+        if len(pinned) != 1:
+            raise PasskeyError("steward_retire_policy_missing")
+        documents = [
+            credential_body(
+                tribe_ref=arguments.tribe_ref,
+                steward_kid=pinned.pop(),
+                action="retire",
+                credential=retiring.published(),
+                issued_at_ms=arguments.issued_at_ms,
+            )
+        ]
+    except MembershipError as error:
+        raise PasskeyError(error.code) from error
+    included = ["credentials", "removals"]
+    if arguments.with_admissions:
+        included.append("admissions")
+    if arguments.key_only:
+        included = []
+    for kind, bodies in listed.items():
+        if kind in included:
+            documents.extend(bodies)
+        for body in bodies:
+            name = (
+                f"{body['action']} {steward_key(body['credential']).kid}"
+                if kind == "credentials"
+                else f"{body['admission_id']} {body.get('home') or body['being_ref']}"
+            )
+            state = "signed again here" if kind in included else "NOT signed again"
+            sys.stderr.write(f"{kind}: {name}: {state}\n")
+    if len(documents) > MAX_BATCH:
+        sys.stderr.write(
+            f"{len(documents)} documents, {MAX_BATCH} at most in one request;"
+            " --key-only signs the retirement alone\n"
+        )
+        raise PasskeyError("passkey_batch_invalid")
+    return signing_request(
+        signer,
+        [(body["schema"], body) for body in documents],
+        issued_at_ms=arguments.issued_at_ms,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     """Public-data steps around the steward's signing page; no key material."""
     parser = argparse.ArgumentParser(prog="python -m daimon_matrix.steward_passkey")
@@ -619,6 +692,27 @@ def main(argv: list[str] | None = None) -> int:
         help="JSON list of {being_ref, authority_manifest_hash, home, endpoint}",
     )
     request.add_argument("--issued-at-ms", type=int, required=True)
+    retire = commands.add_parser(
+        "retire", help="the retirement of a steward key and what it had signed"
+    )
+    retire.add_argument("--key", required=True, help="descriptor of the key that signs")
+    retire.add_argument("--retire", required=True, help="the key to retire, published")
+    retire.add_argument(
+        "--records",
+        required=True,
+        help="every membership record of a current host (its bindings publication)",
+    )
+    retire.add_argument("--tribe-ref", required=True)
+    retire.add_argument("--issued-at-ms", type=int, required=True)
+    chosen = retire.add_mutually_exclusive_group()
+    chosen.add_argument(
+        "--with-admissions",
+        action="store_true",
+        help="also sign again the admissions it had signed, once reviewed",
+    )
+    chosen.add_argument(
+        "--key-only", action="store_true", help="sign the retirement and nothing else"
+    )
     attach = commands.add_parser(
         "attach", help="records with the steward signature from an assertion"
     )
@@ -666,6 +760,8 @@ def main(argv: list[str] | None = None) -> int:
                     issued_at_ms=arguments.issued_at_ms,
                 )
             )
+        elif arguments.command == "retire":
+            _write(_retirement_request(arguments))
         else:
             signed = _load(arguments.request)
             steward = StewardKey.parse(signed["steward_key"])

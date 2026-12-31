@@ -123,11 +123,11 @@ class MailboxError(ValueError):
         self.code = code
 
 
-class CoSignatureInactive(MailboxError):
-    """Application records whose co-signer body is not active; `records` names them."""
+class SignatureInactive(MailboxError):
+    """Application records signed by a signer not active: record id -> signers."""
 
-    def __init__(self, records: list[str]) -> None:
-        super().__init__("membership_co_signature_inactive")
+    def __init__(self, records: dict[str, list[str]]) -> None:
+        super().__init__("membership_signature_inactive")
         self.records = records
 
 
@@ -2497,11 +2497,11 @@ def compose_mailbox(
                 raise MailboxError("membership_co_signer_rejected") from error
         policies = list(membership["policies"])  # type: ignore[index]
         records = list(membership.get("records", []))  # type: ignore[union-attr]
-        # Named before anything is adopted, all kinds at once: an active body of
-        # the co-signer gives those signatures again (§2).
-        inactive = registry.inactive_co_signatures(policies, records)
+        # Named before anything is adopted, all kinds at once: whoever signed
+        # them signs the same texts again with an active key or body (§2.2).
+        inactive = registry.inactive_signatures(policies, records)
         if inactive:
-            raise CoSignatureInactive(inactive)
+            raise SignatureInactive(inactive)
         try:
             registry.pin(policies)
         except MembershipError as error:

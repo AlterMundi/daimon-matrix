@@ -568,7 +568,7 @@ def co_sign_again(record: dict[str, Any], being: Being, index: int) -> dict[str,
     )
 
 
-class RetiredCoSignerTests(Fixture):
+class RetiredSignerTests(Fixture):
     """§2.2: what a retired body co-signed, before and after its retirement."""
 
     fresh = CoSignerTrustTests.fresh
@@ -612,6 +612,20 @@ class RetiredCoSignerTests(Fixture):
         )
         return directory, registry
 
+    def by_steward(self, body: dict[str, Any]) -> dict[str, Any]:
+        signature = b64url(self.steward(domain_bytes(body["schema"], body)))
+        kid = steward_kid(self.steward_public)
+        return with_steward(body, {"kid": kid, "signature": signature})
+
+    def key_change(self, action: str, public: bytes) -> dict[str, Any]:
+        return credential_body(
+            tribe_ref=OUR_TRIBE,
+            steward_kid=steward_kid(self.steward_public),
+            action=action,
+            credential=b64url(public),
+            issued_at_ms=NOW,
+        )
+
     def homes(self, registry: MembershipRegistry) -> dict[str, str]:
         return registry.homes(OUR_TRIBE)
 
@@ -621,17 +635,18 @@ class RetiredCoSignerTests(Fixture):
         keys = directory._active_keys(self.founder.ref)
         self.assertEqual(set(keys), {self.founder.bodies[1]})
         self.assertEqual(
-            sorted(registry.inactive_co_signatures([], self.records)), sorted(self.ids)
+            registry.inactive_signatures([], self.records),
+            {record_id: ["co_signer"] for record_id in self.ids},
         )
         self.assertEqual(registry.records(), [])  # naming adopts nothing
         self.assertEqual(len(registry.adopt_all(self.records)[1]), 4)
         again = [co_sign_again(r, self.founder, 1) for r in self.records]
         # Only what is still missing is named, whatever depends on it.
         self.assertEqual(
-            registry.inactive_co_signatures([again[0]], [self.key, *again[2:]]),
-            [self.ids[1]],
+            registry.inactive_signatures([again[0]], [self.key, *again[2:]]),
+            {self.ids[1]: ["co_signer"]},
         )
-        self.assertEqual(registry.inactive_co_signatures([], again), [])
+        self.assertEqual(registry.inactive_signatures([], again), {})
         self.assertEqual(registry.adopt_all(again)[1], [])
         self.assertEqual(len(self.homes(registry)), 2)
 
@@ -645,9 +660,9 @@ class RetiredCoSignerTests(Fixture):
             self.founder.bodies[1],
             self.founder.signer(0),
         )
-        self.assertEqual(registry.inactive_co_signatures([wrong], []), [])
+        self.assertEqual(registry.inactive_signatures([wrong], []), {})
         self.assertEqual(
-            registry.inactive_co_signatures([self.policy], [forged]), [self.ids[0]]
+            list(registry.inactive_signatures([self.policy], [forged])), [self.ids[0]]
         )
 
     def test_what_another_co_signature_would_not_fix_is_not_named(self) -> None:
@@ -667,31 +682,25 @@ class RetiredCoSignerTests(Fixture):
         )
         # Two admissions of one member: refused with any co-signature, until
         # the removal between them is carried too.
-        self.assertEqual(registry.inactive_co_signatures([policy], [first, second]), [])
+        self.assertEqual(registry.inactive_signatures([policy], [first, second]), {})
         again = co_sign_again(second, self.founder, 1)
-        [name] = registry.inactive_co_signatures([policy], [first, removal, second])
+        [name] = registry.inactive_signatures([policy], [first, removal, second])
         self.assertEqual(name, "admission:" + second["record"]["admission_id"])
         # An admission whose steward key addition is missing, likewise.
         late = self.records[3]
-        self.assertEqual(registry.inactive_co_signatures([policy], [late]), [])
+        self.assertEqual(registry.inactive_signatures([policy], [late]), {})
         self.assertEqual(
-            registry.inactive_co_signatures([policy], [key, late]), [self.ids[3]]
+            list(registry.inactive_signatures([policy], [key, late])), [self.ids[3]]
         )
         # The key was added already: a second addition stays refused.
         registry.pin([policy])
         self.assertIsNotNone(registry.adopt(key))
-        self.assertEqual(registry.inactive_co_signatures([], [self.key]), [])
+        self.assertEqual(registry.inactive_signatures([], [self.key]), {})
         self.assertEqual(registry.adopt_all([first, removal, again])[1], [])
         self.assertEqual(self.homes(registry), {self.member.ref: "bob@host-b"})
 
     def test_a_removed_member_does_not_return_on_the_new_host(self) -> None:
         """§7: all the records are carried, or the application is refused."""
-        kid = steward_kid(self.steward_public)
-
-        def entry(body: dict[str, Any]) -> dict[str, Any]:
-            signature = b64url(self.steward(domain_bytes(body["schema"], body)))
-            return with_steward(body, {"kid": kid, "signature": signature})
-
         beta = (self.founder.bodies[1], self.founder.signer(1))
         # Co-signed by the body that stays active, removed with the second key.
         admission = self.admit(self.member, "bob@host-b", co_signer=beta)
@@ -703,15 +712,7 @@ class RetiredCoSignerTests(Fixture):
             signer_public=self.second_public,
             issued_at_ms=NOW,
         )
-        retired = entry(
-            credential_body(
-                tribe_ref=OUR_TRIBE,
-                steward_kid=kid,
-                action="retire",
-                credential=b64url(self.second_public),
-                issued_at_ms=NOW,
-            )
-        )
+        retired = self.by_steward(self.key_change("retire", self.second_public))
         current, held = self.host("current")
         self.assertEqual(
             held.adopt_all([self.policy, self.key, admission, removal])[1], []
@@ -748,9 +749,7 @@ class RetiredCoSignerTests(Fixture):
             later.adopt_all(carried())[1], ["membership_removal_not_steward"]
         )
 
-    def test_hosts_with_either_signature_read_each_other_and_stay_the_same(
-        self,
-    ) -> None:
+    def test_hosts_with_either_signature_converge_on_the_one_that_holds(self) -> None:
         current, current_registry = self.host("current")
         self.assertEqual(current_registry.adopt_all(self.records)[1], [])
         self.founder.retire(self.founder.bodies[0])
@@ -759,39 +758,138 @@ class RetiredCoSignerTests(Fixture):
         self.assertEqual(
             set(current._active_keys(self.founder.ref)), {self.founder.bodies[1]}
         )
-        self.assertEqual(current_registry.inactive_co_signatures([], self.records), [])
+        self.assertEqual(current_registry.inactive_signatures([], self.records), {})
         late, late_registry = self.host("late")
         again = [co_sign_again(r, self.founder, 1) for r in self.records]
         self.assertEqual(late_registry.adopt_all(again)[1], [])
-        urls = {
-            name: self.serve(
-                membership=registry, authorities=[self.founder.publication()]
-            )
-            for name, registry in (("old", current_registry), ("new", late_registry))
-        }
-        self.assertEqual(self.homes(late_registry), self.homes(current_registry))
-        for directory, registry, other, url in (
-            (late, late_registry, current_registry, urls["old"]),
-            (current, current_registry, late_registry, urls["new"]),
-        ):
-            before = (registry.records(), registry.receipts(), self.homes(registry))
-            adoptions = directory.adoptions()
-            # The other host's copies do arrive, all of them, and are refused.
-            received = directory._read(url, 10.0)["membership"]
-            self.assertEqual(received, other.records())
-            self.assertEqual(len(registry.adopt_all(received)[1]), 4)
-            for _ in range(2):
-                directory.fetch(url)
-            self.assertEqual(
-                (registry.records(), registry.receipts(), self.homes(registry)), before
-            )
-            self.assertEqual(directory.adoptions(), adoptions)
-            self.assertEqual(len(self.homes(registry)), 2)
-        # A restart of the current host still verifies the records it holds.
+        homes = self.homes(late_registry)
+        self.assertEqual((len(homes), self.homes(current_registry)), (2, homes))
+        old_url, new_url = (
+            self.serve(membership=r) for r in (current_registry, late_registry)
+        )
+        # The old copies reach the new host: nothing changes, nothing is refused.
+        before = (late_registry.records(), late_registry.receipts())
+        received = late._read(old_url, 10.0)["membership"]
+        self.assertEqual(received, current_registry.records())
+        self.assertNotEqual(received, before[0])
+        self.assertEqual(late_registry.adopt_all(received), ([], []))
+        late.fetch(old_url)
+        self.assertEqual((late_registry.records(), late_registry.receipts()), before)
+        # The new copies reach the current host: it keeps those from now on.
+        held = {MembershipRegistry._record_id(r["record"]): r for r in received}
+        count = len(current_registry.receipts())
+        current.fetch(new_url)
+        self.assertEqual(current_registry.records(), late_registry.records())
+        receipts = [r["receipt"] for r in current_registry.receipts()[count:]]
+        self.assertEqual(
+            {r["record_id"]: r["replaces"]["signatures"] for r in receipts},
+            {record_id: r["signatures"] for record_id, r in held.items()},
+        )
+        current.fetch(new_url)
+        self.assertEqual(len(current_registry.receipts()), count + len(self.ids))
+        self.assertEqual(self.homes(current_registry), homes)
         current.close()
         current_registry.close()
         _, restarted = self.host("current")
-        self.assertEqual(len(self.homes(restarted)), 2)
+        self.assertEqual(self.homes(restarted), homes)
+        self.assertEqual(restarted.records(), late_registry.records())
+
+    def test_a_proof_that_holds_or_another_text_is_never_replaced(self) -> None:
+        directory, registry = self.host("current")
+        self.assertEqual(registry.adopt_all(self.records)[1], [])
+        before = (registry.records(), registry.receipts())
+        again = [co_sign_again(r, self.founder, 1) for r in self.records]
+        self.assertEqual(registry.adopt_all(again), ([], []))
+        self.assertEqual((registry.records(), registry.receipts()), before)
+        # Another text under the same id, correctly signed, stays refused, also
+        # when the proof held is not valid any more.
+        body = {**self.records[2]["record"], "home": "bob@elsewhere"}
+        other = co_sign(
+            self.by_steward(body), self.founder.bodies[1], self.founder.signer(1)
+        )
+        for retired in (False, True):
+            if retired:
+                self.founder.retire(self.founder.bodies[0])
+                directory.adopt(self.founder.publication(), source="peer")
+            with self.assertRaises(MembershipError) as refused:
+                registry.adopt(other)
+            self.assertEqual(refused.exception.code, "membership_record_conflict")
+        self.assertEqual((registry.records(), registry.receipts()), before)
+        # A copy that does not hold either changes nothing.
+        broken = copy.deepcopy(again[2])
+        broken["signatures"]["co_signer"]["signature"] = b64url(bytes(64))
+        self.assertIsNone(registry.adopt(broken))
+        self.assertEqual((registry.records(), registry.receipts()), before)
+
+    def test_a_removal_signed_again_reaches_a_host_that_was_off(self) -> None:
+        third = seed("steward-third")
+        third_sign, third_public = seed_signer(third), ed25519_public(third)
+        admission = self.records[2]
+        base = [self.policy, self.key, admission]
+        removal = sign_removal(
+            tribe_ref=OUR_TRIBE,
+            admission_id=admission["record"]["admission_id"],
+            being_ref=self.member.ref,
+            signer=self.second,
+            signer_public=self.second_public,
+            issued_at_ms=NOW,
+        )
+        hosts = {name: self.host(name) for name in ("current", "stale", "off")}
+        for _, registry in hosts.values():
+            self.assertEqual(registry.adopt_all(base)[1], [])
+        # A third key is added after the removal; then the second one retires.
+        changes = [
+            self.by_steward(self.key_change("add", third_public)),
+            self.by_steward(self.key_change("retire", self.second_public)),
+        ]
+        for name in ("current", "stale"):
+            registry = hosts[name][1]
+            for record in (removal, *changes):
+                self.assertIsNotNone(registry.adopt(record))
+            self.assertEqual(self.homes(registry), {})
+        off, registry = hosts["off"]
+        off.fetch(self.serve(membership=hosts["stale"][1]))
+        self.assertEqual(len(self.homes(registry)), 1)  # the removal is refused
+        # The same removal, signed with the third key, is given to one host.
+        body = removal["record"]
+        signature = b64url(third_sign(domain_bytes(body["schema"], body)))
+        again = with_steward(
+            body, {"kid": steward_kid(third_public), "signature": signature}
+        )
+        held = hosts["current"][1]
+        self.assertIsNotNone(held.adopt(again))
+        off.fetch(self.serve(membership=held))
+        for name in ("current", "off"):
+            hosts[name][0].close()
+            hosts[name][1].close()
+            hosts[name] = self.host(name)
+        for name in ("current", "off"):
+            directory, registry = hosts[name]
+            # Back to a peer that still publishes the old copy.
+            directory.fetch(self.serve(membership=hosts["stale"][1]))
+            self.assertEqual(self.homes(registry), {})
+            self.assertIn(again, registry.records())
+            self.assertEqual(
+                {key.kid for key in registry.steward_keys()},
+                {steward_kid(self.steward_public), steward_kid(third_public)},
+            )
+
+    def test_a_retired_key_whose_addition_is_signed_again_stays_retired(self) -> None:
+        _, registry = self.host("current")
+        self.assertEqual(registry.adopt_all([self.policy, self.key])[1], [])
+        retire = self.by_steward(self.key_change("retire", self.second_public))
+        self.assertIsNotNone(registry.adopt(retire))
+        self.founder.retire(self.founder.bodies[0])
+        directory, fresh = self.host("current-after")
+        registry.author_keys = directory._active_keys
+        self.assertEqual(fresh.records(), [])
+        again = [co_sign_again(r, self.founder, 1) for r in (self.policy, self.key)]
+        self.assertEqual(len(registry.adopt_all(again)[0]), 2)
+        kids = [steward_kid(self.steward_public)]
+        self.assertEqual([key.kid for key in registry.steward_keys()], kids)
+        registry.close()
+        _, restarted = self.host("current")
+        self.assertEqual([key.kid for key in restarted.steward_keys()], kids)
 
 
 class RemovalTests(Fixture):
