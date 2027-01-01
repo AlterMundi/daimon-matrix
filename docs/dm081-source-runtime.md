@@ -220,6 +220,13 @@ Rollback reverts code and removes only disposable synthetic roots. Accepted
 canonical events, content, tombstones, decisions, receipts and cursor
 high-waters are never deleted as an operational rollback technique.
 
+A version without the published reading (#650) ignores its two tables, but it
+validates every retained source event with the authorities configured for it. Once
+a body read a member that only its mailbox knows, even in a cut reading, that
+version can fail on any source of the body. So accept a body first with
+`source pull --member` of its own being, which brings nothing, and read others only
+when that version is no longer where it would go back to.
+
 ## Navigating already known Sources
 
 The existing authenticated `source.status` read accepts the additive closed
