@@ -54,7 +54,8 @@ that answers. Classify as `tribe-shared`, create a cursor of that source
 afterwards, and check with the command above that it reads as available. A
 publication without a later cursor is withheld as `source_cursor_missing` or
 `source_cursor_stale`. Keep in separate sources what is for the tribe and what is
-given to a single being: a source that holds both is withheld whole. Withdraw with
+given to a single being: a source that holds both is withheld whole. So is one
+that holds what another being published in it, even for the tribe. Withdraw with
 a `tombstone` and another cursor: the rest of the source stays readable, any member
 can see that something was withdrawn and never what it said, and each one that had
 it stops using it the next time it reads the source whole.

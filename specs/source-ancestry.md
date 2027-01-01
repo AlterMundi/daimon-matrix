@@ -531,7 +531,8 @@ cursor, and `closes` says whether nothing of the source is left after it.
 
 - The asker MUST be a current member, judged by the rule that decides who is sent
   a message, including a published removal not adopted yet. It is judged before
-  the page is made and again before anything is given, an error included.
+  the page is made and again with the answer ready, before its first byte, an error
+  included.
 - Whoever may not read, whatever the cause, and whoever names a source that is not
   readable, MUST get one same answer, byte for byte.
 - A being that is a member of more than one tribe serves nothing here: a
@@ -541,9 +542,10 @@ cursor, and `closes` says whether nothing of the source is left after it.
   any current member is told that a `tribe-shared` publication was withdrawn, by its
   row in the responder's cursor (identifier and state), and never with its content.
 - That cursor is signed whole and names all that its author holds of a source, so a
-  page is given only when every row of it is for the tribe: a `tribe-shared`
-  publication, offered or withdrawn, of an author that belongs to this tribe alone,
-  and the claims that it rests or rested on. Otherwise the source is withheld whole.
+  page is given only when every row of it is a `tribe-shared` publication of the
+  responder itself, offered or withdrawn, or a claim that one of them rests or rested
+  on. Otherwise the source is withheld whole, also when what it holds besides was
+  published for the tribe by another being.
 - What a page may say and the cursor that goes in it are decided over one snapshot,
   and the page is not given if the source changed since. The reader looks again at
   whom it asks before each request that it sends.
@@ -563,11 +565,12 @@ cursor, and `closes` says whether nothing of the source is left after it.
   lands by itself over the receiver's cursor of now, which it advances.
 - Only after every page of one reading, the last one with `closes`, does the reader
   take as no longer offered what it has of that member in that source and did not
-  come. It is a `rejected` import decision with `rejected:no-longer-offered`, so it is
+  come. A host reads one member at a time, so an older reading never closes after
+  a newer one. It is a `rejected` import decision with `rejected:no-longer-offered`, so it is
   neither promoted nor used as current; if it is offered again it returns to
   quarantine. A reading that was cut, denied or withheld says nothing of what did
   not come. The result names each one, as `withdrawn` or `not_offered`, with the date
-  of the last whole reading where it was.
+  of the last whole reading where it was, or none if it came only in a cut one.
 
 The body that publishes is the one that serves the being's mailbox, with its own
 source store. What another body of the being wants published reaches it by `/we`.

@@ -213,7 +213,10 @@ class PublishedReadingTests(Fixture):
         }
 
     def answered(self, request: Any) -> tuple[int, dict[str, Any]]:
-        return self.sides[self.AUTHOR].answer(canonical_bytes(request))
+        """What crosses HTTP from the author's host."""
+        return published_reading._post(
+            self.urls[self.AUTHOR], canonical_bytes(request), time.monotonic() + 30
+        )
 
     # --- what is published arrives, and its withdrawal too
 
@@ -709,13 +712,72 @@ class PublishedReadingTests(Fixture):
         with patch.object(published_reading, "_post", hear):
             return self.read(), asked
 
-    def test_two_that_publish_in_one_source_read_each_other(self) -> None:
+    def test_a_source_where_another_published_too_is_withheld(self) -> None:
         self.publish()
         self.reader_publishes()
-        found, asked = self.heard()
-        self.assertEqual(found["state"], "read")
-        self.assertEqual(len(found["sources"][0]["publications"]), 1)
-        self.assertEqual(len(asked), 2)
+        self.assertEqual(self.read()["state"], "read")
+        # The reader holds now what the author published there, and does not say it.
+        own = self.sides[self.READER].read(self.newcomer.ref, str(uuid.uuid4()))
+        self.assertEqual(own["sources"], [])
+        self.assertEqual(own["withheld"][0]["reason"], "holds_what_another_published")
+
+    def test_who_is_removed_before_the_first_byte_gets_the_denial(self) -> None:
+        self.publish()
+        sign, asked = published_reading._sign, self.asked_for()
+        directory = self.directories[self.AUTHOR]
+
+        def removed(*args: Any) -> Any:
+            signed = sign(*args)
+            directory.membership.adopt(
+                self.removal(self.newcomer, self.records[self.READER])
+            )
+            return signed
+
+        with patch.object(published_reading, "_sign", removed):
+            self.assertEqual(self.answered(asked), DENIED)
+
+    def test_what_came_only_in_a_cut_reading_has_no_date(self) -> None:
+        _, payload = self.publish()
+        self.read()
+        claim = self.journey.publisher_registry._event(
+            payload["publisher_claim_event_id"]
+        )
+        event, other = self.journey.publish(
+            claim,
+            classification="tribe-shared",
+            source_uri="hmk://dm081-synthetic/chapters/2",
+        )
+        self.cursor()
+        self.now += 1000
+        with patch.object(
+            self.journey.receiver_registry,
+            "close_reading",
+            side_effect=SourceError("cut"),
+        ):
+            self.read()
+        self.now += 1000
+        self.withdraw(event, other)
+        [source] = self.read()["sources"]
+        [row] = source["not_offered"]
+        self.assertEqual(
+            (row["publication_id"], row["last_offered_at_ms"]),
+            (other["publication_id"], None),
+        )
+
+    def test_one_reading_at_a_time(self) -> None:
+        self.publish()
+        side = self.sides[self.READER]
+        where, inside = side._where, []
+
+        def again(member: str) -> Any:
+            if not inside:
+                inside.append(None)
+                inside.append(self.read())
+            return where(member)
+
+        with patch.object(side, "_where", again):
+            self.assertEqual(self.read()["state"], "read")
+        self.assertEqual(inside[1]["reason"], "already_reading")
 
     def test_nothing_of_the_reader_goes_to_who_was_removed_meanwhile(self) -> None:
         self.publish()

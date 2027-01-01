@@ -1690,9 +1690,6 @@ class SourceRegistry:
         # The authority of each member as its host's mailbox adopted it. When
         # there is one it decides, before any configured ledger of that being.
         self.member_authority: Callable[[str], Any] | None = None
-        # Whether what a being published for its tribe is for this one: nobody
-        # says so until a mailbox with its membership serves this registry.
-        self.tribe_author: Callable[[str], bool] = lambda being_ref: False
         # While a page for the tribe is made, under the intake lock.
         self._for_tribe = False
 
@@ -2963,8 +2960,8 @@ class SourceRegistry:
         """Why this signed cursor cannot travel to a member, or None if it can.
 
         It is signed whole and names everything held of its source, so each row
-        has to be for the tribe: what was published for it, still offered or
-        withdrawn, and the claims that those publications rest on.
+        has to be for the tribe and of this being: what it published for it, still
+        offered or withdrawn, and the claims that those publications rest on.
         """
         events = self._events()
         publications = self._publication_lanes(events)
@@ -2982,8 +2979,8 @@ class SourceRegistry:
                 return "holds_another_classification"
             if row["state"] == "forked":
                 return "holds_a_fork"
-            if not self.tribe_author(row["publisher_me_id"]):
-                return "holds_what_may_be_of_another_tribe"
+            if row["publisher_me_id"] != self.local_me_id:
+                return "holds_what_another_published"
             named |= {
                 event["payload"]["publisher_claim_event_id"] for event in lane.events
             }
@@ -3207,12 +3204,21 @@ class SourceRegistry:
             ):
                 continue
             decision = decided.current
+            # In quarantine since it came, or came back: a whole reading from
+            # before that did not have it.
+            since = max(
+                event["payload"]["decided_at_ms"]
+                for event in decided.events
+                if event["payload"]["decision"] == "quarantined"
+            )
             if not self._not_offered(decided):
                 if decision["payload"]["decision"] == "rejected":
                     continue  # this being had refused it already
                 policy_ref = self.cas.put_json(
                     {
-                        "last_offered_at_ms": before,
+                        "last_offered_at_ms": (
+                            None if before is None or before < since else before
+                        ),
                         "mode": "no-longer-offered",
                         "responder_cursor_hash": responder_cursor["event"][
                             "content_hash"

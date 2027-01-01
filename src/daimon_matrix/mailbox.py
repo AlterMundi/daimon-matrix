@@ -2590,8 +2590,17 @@ class _IntakeHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         return
 
-    def _answer(self, status: int, value: Mapping[str, Any]) -> None:
+    def _answer(
+        self,
+        status: int,
+        value: Mapping[str, Any],
+        still: Callable[[], bool] = lambda: True,
+        otherwise: tuple[int, Mapping[str, Any]] = (403, {}),
+    ) -> None:
         raw = canonical_bytes(dict(value))
+        # The last thing before the first byte: whether it may still be given.
+        if not still():
+            status, raw = otherwise[0], canonical_bytes(dict(otherwise[1]))
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))

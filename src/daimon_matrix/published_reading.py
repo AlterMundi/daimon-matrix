@@ -139,11 +139,12 @@ class PublishedReading:
         self._sign = sign
         self._event_signer = event_signer
         self.clock = clock
-        self._readings = threading.BoundedSemaphore(READINGS)
+        self._serving = threading.BoundedSemaphore(READINGS)
+        # And one at a time of its own: the older never closes after the newer.
+        self._asking = threading.Lock()
         # Authorship of what is read comes from the authority the mailbox
         # adopted for each member: the one root of trust for both.
         registry.member_authority = directory.authority_history
-        registry.tribe_author = self._one_tribe
 
     @property
     def tribe_ref(self) -> str:
@@ -151,8 +152,23 @@ class PublishedReading:
 
     # --- the author's side
 
-    def answer(self, raw: bytes) -> tuple[int, dict[str, Any]]:
-        """The answer to one request. It writes nothing, whatever it says."""
+    def answer(
+        self, raw: bytes
+    ) -> tuple[int, dict[str, Any], Callable[[], bool], tuple[int, dict[str, Any]]]:
+        """The answer to one request, whether it can still be given, and what is
+        given if not. It writes nothing, whatever it says.
+
+        Whoever gives it asks that last, with the answer ready to go: a reader
+        removed while it was made is told nothing of it, nor why there is none.
+        """
+        status, value, body, signature = self._prepared(raw)
+        if body is None:
+            return status, value, lambda: True, DENIED
+        return status, value, lambda: self._may_read(body, signature), DENIED
+
+    def _prepared(
+        self, raw: bytes
+    ) -> tuple[int, dict[str, Any], dict[str, Any] | None, Any]:
         try:
             request = json.loads(raw)
         except (ValueError, RecursionError):
@@ -162,37 +178,29 @@ class PublishedReading:
             or set(request) != {"request", "signature"}
             or not _shape(request["request"])
         ):
-            return 400, {"error": "invalid_request"}
-        body = request["request"]
-        if not self._may_read(body, request["signature"]):
-            return DENIED
-        if not self._readings.acquire(blocking=False):
-            return 503, {"error": "busy"}
-        found, failed = None, None
+            return 400, {"error": "invalid_request"}, None, None
+        body, signature = request["request"], request["signature"]
+        if not self._may_read(body, signature):
+            return *DENIED, None, None
+        if not self._serving.acquire(blocking=False):
+            return 503, {"error": "busy"}, body, signature
         try:
             found = self._page(body)
             # What was offered can be withdrawn while the page is made.
-            if found is not None and not self._stands(found):
-                found = None
+            if found is None or not self._stands(found):
+                return *DENIED, None, None
         except SourceError as error:
-            failed = error.code
+            return 409, {"error": error.code}, body, signature
         finally:
-            self._readings.release()
-        # And its reader removed: nothing of what was found is said, nor why not.
-        if not self._may_read(body, request["signature"]):
-            return DENIED
-        if failed is not None:
-            return 409, {"error": failed}
-        if found is None:
-            return DENIED
+            self._serving.release()
         answer = {"schema": ANSWER_SCHEMA, "request_id": body["request_id"], **found}
         value = {
             "answer": answer,
             "signature": _sign(self._sign, ANSWER_SCHEMA, answer),
         }
         if len(canonical_bytes(value)) > ANSWER_BYTES:
-            return 507, {"error": "answer_too_large"}
-        return 200, value
+            return 507, {"error": "answer_too_large"}, body, signature
+        return 200, value, body, signature
 
     def _may_read(self, body: Mapping[str, Any], signature: Any) -> bool:
         """A member now, by the same rule that decides who is sent a message."""
@@ -268,6 +276,8 @@ class PublishedReading:
             "reason": None,
             "sources": [],
         }
+        if not self._asking.acquire(blocking=False):
+            return {**result, "state": "not_read", "reason": "already_reading"}
         until = time.monotonic() + READ_SECONDS
         try:
 
@@ -317,6 +327,8 @@ class PublishedReading:
             result["reason"] = (
                 error.reason if isinstance(error, NotRead) else error.code
             )
+        finally:
+            self._asking.release()
         if any(row["state"] != "read" for row in result["sources"]):
             result["state"] = "in_part"
         return result
