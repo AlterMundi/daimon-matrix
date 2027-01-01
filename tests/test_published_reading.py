@@ -1,0 +1,598 @@
+#!/usr/bin/env python3
+"""What a member published for the tribe, read from its own host (#649).
+
+Two hosts that share nothing but what each one publishes and adopts: the author's
+serves its mailbox, and the reader asks it over HTTP.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import http.server
+import json
+import threading
+import time
+import unittest
+import uuid
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch
+
+from daimon_core.canonical import canonical_bytes
+from daimon_matrix import published_reading, synthetic_sources
+from daimon_matrix.mailbox import (
+    INTAKE_PATH,
+    PUBLISHED_PATH,
+    IntakeServer,
+    LaneDirectory,
+    Mailbox,
+    MailboxError,
+    _sign,
+    seal,
+    text_payload,
+)
+from daimon_matrix.published_reading import (
+    DENIED,
+    REQUEST_LIFE_MS,
+    REQUEST_SCHEMA,
+    PublishedReading,
+)
+from daimon_matrix.tribe_membership import sign_removal
+from daimon_matrix.weave import EventSigner
+from tests.test_dm022_ledger import NOW, signing_descriptor
+from tests.test_tribe_membership import OTHER_TRIBE, OUR_TRIBE, Being, Fixture, Lane
+
+
+def identity(being: Being) -> Any:
+    row = being.authority.manifest.value["embodiments"][0]
+    label = row["embodiment_id"].removeprefix(f"embodiment:{being.name}-")
+    seed = being.seeds[row["embodiment_id"]]
+    return SimpleNamespace(
+        state=being.authority.state,
+        authority=being.authority,
+        origin={
+            "body_ref": row["body_ref"],
+            "embodiment_id": row["embodiment_id"],
+            "incarnation_id": row["incarnation_id"],
+            "principal_id": f"{being.name}@{label}",
+        },
+        signer=EventSigner(signing_descriptor(seed)["key_id"], seed),
+    )
+
+
+class PublishedReadingTests(Fixture):
+    AUTHOR = "bob@host-b"
+    READER = "carol@host-c"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.now = NOW
+        beings = {"publisher": self.member, "receiver": self.newcomer}
+        clock = patch.object(synthetic_sources, "NOW", NOW)
+        clock.start()
+        self.addCleanup(clock.stop)
+        with patch.object(
+            synthetic_sources, "_identity", lambda name: identity(beings[name])
+        ):
+            self.journey = synthetic_sources._Journey(self.root / "sources")
+        # Neither host holds a ledger of the other, nor a grant: nothing but
+        # what the tribe's membership and the mailboxes say.
+        for registry in (
+            self.journey.publisher_registry,
+            self.journey.receiver_registry,
+        ):
+            registry.known_ledgers = {registry.local_me_id: registry.ledger}
+            registry.disclosure_authorizer = None
+        self.urls: dict[str, str] = {}
+        self.directories: dict[str, LaneDirectory] = {}
+        self.mailboxes: dict[str, Mailbox] = {}
+        self.sides: dict[str, PublishedReading] = {}
+        hosts = (
+            (self.AUTHOR, self.member, self.journey.publisher_registry, "publisher"),
+            (self.READER, self.newcomer, self.journey.receiver_registry, "receiver"),
+        )
+        for address, being, registry, role in hosts:
+            directory = self.directory(address, Lane(self.founder, being))
+            directory.add(being.binding(address))
+            directory.route = lambda to, found=directory: (
+                found.membership.endpoints().get(to)
+            )
+            mailbox = Mailbox(
+                self.root / f"{address}.sqlite",
+                address=address,
+                signer=being.signer(),
+                directory=directory,
+            )
+            self.addCleanup(mailbox.close)
+            side = PublishedReading(
+                registry=registry,
+                mailbox=mailbox,
+                directory=directory,
+                author={"being_ref": being.ref, "embodiment_id": being.bodies[0]},
+                sign=being.signer(),
+                event_signer=getattr(self.journey, role).signer,
+                clock=lambda: self.now,
+            )
+            self.directories[address] = directory
+            self.mailboxes[address] = mailbox
+            self.sides[address] = side
+            self.urls[address] = self.host(address, being, side)
+        self.records = {
+            address: self.admit(being, address, endpoint=self.urls[address])
+            for address, being, _, _ in hosts
+        }
+        self.meet()
+
+    def host(self, address: str, being: Being, side: Any) -> str:
+        """The one server of a host, with its mailbox and this reading."""
+        found: list[Any] = []
+
+        class Server(IntakeServer):
+            def __init__(server, listen: Any, _: Any, **more: Any) -> None:
+                super().__init__(
+                    listen, {address: self.mailboxes[address]}, reading=side, **more
+                )
+                found.append(server)
+
+        with patch("tests.test_tribe_membership.IntakeServer", Server):
+            url = self.serve(
+                bindings=[being.binding(address)],
+                authorities=[being.publication()],
+            )
+        self.servers = {**getattr(self, "servers", {}), address: found[0]}
+        return url
+
+    def meet(self) -> None:
+        for directory in self.directories.values():
+            for record in self.records.values():
+                directory.membership.adopt(record)
+            for url in self.urls.values():
+                directory.fetch(url)
+
+    def publish(self, classification: str = "tribe-shared") -> Any:
+        journey = self.journey
+        claim, _, _ = journey.claim(
+            sequence=0, predecessor=None, action="assert", issued_at_ms=NOW
+        )
+        event, payload = journey.publish(claim, classification=classification)
+        self.cursor()
+        return event, payload
+
+    def withdraw(self, event: Any, payload: Any) -> None:
+        self.journey.publisher_registry.append_publication(
+            {
+                **copy.deepcopy(payload),
+                "action": "tombstone",
+                "classification": None,
+                "consent": None,
+                "content_ref": None,
+                "issued_at_ms": NOW + 2,
+                "license": None,
+                "previous_publication_event_hash": event["content_hash"],
+                "previous_publication_event_id": event["event_id"],
+                "provenance_manifest_ref": None,
+                "publication_sequence": 1,
+                "reason": "withdrawn by its author",
+            },
+            signer=self.journey.publisher.signer,
+        )
+        self.cursor()
+
+    def cursor(self) -> None:
+        self.journey.publisher_registry.create_cursor(
+            self.journey.selector, signer=self.journey.publisher.signer
+        )
+
+    def read(self, member: Being | None = None) -> dict[str, Any]:
+        being = self.member if member is None else member
+        return self.sides[self.READER].read(being.ref, str(uuid.uuid4()))
+
+    def request(self, **changes: Any) -> dict[str, Any]:
+        being = changes.pop("signed_by", self.newcomer)
+        body = {
+            "schema": REQUEST_SCHEMA,
+            "request_id": str(uuid.uuid4()),
+            "from": self.READER,
+            "to": self.AUTHOR,
+            "author": {
+                "being_ref": self.newcomer.ref,
+                "embodiment_id": self.newcomer.bodies[0],
+            },
+            "tribe_ref": OUR_TRIBE,
+            "expires_at_ms": self.now + REQUEST_LIFE_MS,
+            "selector": None,
+            "cursor": None,
+            "continuation": None,
+            **changes,
+        }
+        return {
+            "request": body,
+            "signature": _sign(being.signer(), body["schema"], body),
+        }
+
+    def answered(self, request: Any) -> tuple[int, dict[str, Any]]:
+        return self.sides[self.AUTHOR].answer(canonical_bytes(request))
+
+    # --- what is published arrives, and its withdrawal too
+
+    def test_a_publication_and_its_withdrawal_arrive_in_quarantine(self) -> None:
+        event, payload = self.publish()
+        found = self.read()
+        self.assertEqual((found["state"], found["reason"]), ("read", None))
+        [source] = found["sources"]
+        [publication] = source["publications"]
+        self.assertEqual(publication["publication_id"], payload["publication_id"])
+        self.assertEqual(publication["change"], "published")
+        self.assertEqual(publication["outcome"], "admitted-to-quarantine")
+        registry = self.journey.receiver_registry
+        status = registry.status(self.journey.selector)
+        self.assertEqual(status["publications"][0]["event_id"], event["event_id"])
+        self.assertEqual(status["eligible_claimants"], [])
+        self.assertEqual(
+            registry.cas.get(payload["content_ref"]),
+            b"bounded inert synthetic public knowledge",
+        )
+        # Nothing new, nothing told; and nothing of it is in any mailbox.
+        self.assertEqual(self.read()["sources"][0]["publications"], [])
+        self.withdraw(event, payload)
+        [source] = self.read()["sources"]
+        self.assertEqual(
+            [(row["change"], row["publication_id"]) for row in source["publications"]],
+            [("withdrawn", payload["publication_id"])],
+        )
+        status = registry.status(self.journey.selector)
+        self.assertEqual(status["publications"][0]["state"], "tombstoned")
+        for mailbox in self.mailboxes.values():
+            self.assertEqual(mailbox.messages(), [])
+
+    def test_several_pages_arrive_whole_or_are_told_as_left(self) -> None:
+        self.publish()
+        journey = self.journey
+        claim = next(
+            event
+            for event in journey.publisher_registry._events()
+            if event["payload"].get("action") == "assert"
+        )
+        for n in (2, 3):
+            journey.publish(
+                claim,
+                classification="tribe-shared",
+                source_uri=f"hmk://dm081-synthetic/chapters/{n}",
+            )
+        self.cursor()
+        with (
+            patch.object(published_reading, "ITEMS", 1),
+            patch.object(published_reading, "PAGES", 2),
+        ):
+            [source] = self.read()["sources"]
+        self.assertEqual(
+            (source["state"], source["reason"], len(source["publications"])),
+            ("not_read", "more_another_day", 2),
+        )
+        with patch.object(published_reading, "ITEMS", 1):
+            [source] = self.read()["sources"]
+        self.assertEqual((source["state"], source["reason"]), ("read", None))
+        status = journey.receiver_registry.status(journey.selector)
+        self.assertEqual(
+            [row["state"] for row in status["publications"]], ["published"] * 3
+        )
+
+    def test_what_was_withdrawn_before_is_not_told_to_who_never_had_it(self) -> None:
+        self.withdraw(*self.publish())
+        [source] = self.read()["sources"]
+        self.assertEqual((source["state"], source["publications"]), ("read", []))
+
+    def test_it_still_reads_after_its_author_changed_its_bodies(self) -> None:
+        event, _ = self.publish()
+        self.member.enroll("delta")
+        self.servers[self.AUTHOR].authorities = [self.member.publication()]
+        for directory in self.directories.values():
+            directory.fetch(self.urls[self.AUTHOR])
+        [source] = self.read()["sources"]
+        self.assertEqual(source["reason"], None)
+        self.assertEqual(len(source["publications"]), 1)
+        # A removed author is still the author of what it gave, after a restart.
+        self.directories[self.READER].membership.adopt(
+            self.removal(self.member, self.records[self.AUTHOR])
+        )
+        again = self.directory(self.READER, Lane(self.founder, self.newcomer))
+        self.journey.receiver_registry.member_authority = again.authority_history
+        status = self.journey.receiver_registry.status(self.journey.selector)
+        self.assertEqual(status["publications"][0]["event_id"], event["event_id"])
+
+    def test_of_itself_a_being_sees_what_others_can_read(self) -> None:
+        self.publish()
+        own = self.sides[self.AUTHOR].read(self.member.ref, str(uuid.uuid4()))
+        self.assertEqual(own["state"], "own")
+        self.assertEqual(own["sources"], [self.journey.selector])
+        self.assertEqual(own["withheld"], [])
+
+    # --- who may read, and what
+
+    def test_only_a_member_of_now_reads_and_the_denial_says_nothing(self) -> None:
+        self.publish()
+        status, value = self.answered(self.request())
+        self.assertEqual(status, 200)
+        self.assertEqual(value["answer"]["sources"], [self.journey.selector])
+        stranger = Being("dave", ("omega",))
+        cursor = self.journey.receiver_registry.create_cursor(
+            self.journey.selector, signer=self.journey.receiver.signer
+        )
+        envelope = self.journey.receiver_registry.cursor_envelope(cursor["event"])
+        other = {
+            "source_core_hash": "A" * 43,
+            "source_id": "dm:source:v0:" + "A" * 43,
+        }
+        refused = {
+            "signed by another": self.request(signed_by=self.founder),
+            "another names itself": self.request(
+                author={
+                    "being_ref": self.founder.ref,
+                    "embodiment_id": self.founder.bodies[0],
+                }
+            ),
+            "not a member": self.request(
+                signed_by=stranger,
+                author={"being_ref": stranger.ref, "embodiment_id": stranger.bodies[0]},
+                **{"from": "dave@host-d"},
+            ),
+            "another tribe": self.request(tribe_ref=OTHER_TRIBE),
+            "another mailbox": self.request(to="founder@host-a"),
+            "expired": self.request(expires_at_ms=self.now - 1),
+            "asked for too long": self.request(expires_at_ms=self.now + 86_400_000),
+            "a source that is not there": self.request(selector=other, cursor=envelope),
+        }
+        wires = {canonical_bytes(self.answered(each)[1]) for each in refused.values()}
+        self.assertEqual(wires, {canonical_bytes(DENIED[1])})
+        for name, each in refused.items():
+            self.assertEqual(self.answered(each)[0], 403, name)
+        good = self.request(selector=self.journey.selector, cursor=envelope)
+        self.assertEqual(self.answered(good)[0], 200)
+        self.directories[self.AUTHOR].membership.adopt(
+            self.removal(self.newcomer, self.records[self.READER])
+        )
+        self.assertEqual(self.answered(good), DENIED)
+        self.assertEqual(self.read()["reason"], "not_readable")
+
+    def removal(self, being: Being, admission: Any) -> Any:
+        return sign_removal(
+            tribe_ref=OUR_TRIBE,
+            being_ref=being.ref,
+            admission_id=admission["record"]["admission_id"],
+            signer=self.steward,
+            signer_public=self.steward_public,
+            issued_at_ms=NOW + 1,
+        )
+
+    def test_a_member_that_is_suspended_reads_nothing_nor_is_read(self) -> None:
+        self.publish()
+        with patch.object(
+            self.directories[self.AUTHOR], "held", return_value="removal_published"
+        ):
+            self.assertEqual(self.answered(self.request()), DENIED)
+        with patch.object(
+            self.directories[self.READER], "held", return_value="removal_published"
+        ):
+            self.assertEqual(self.read()["reason"], "removal_published")
+
+    def test_a_removal_while_the_page_is_made_stops_it(self) -> None:
+        self.publish()
+        side = self.sides[self.AUTHOR]
+        page = side._page
+
+        def removed(body: Any) -> Any:
+            found = page(body)
+            self.directories[self.AUTHOR].membership.adopt(
+                self.removal(self.newcomer, self.records[self.READER])
+            )
+            return found
+
+        with patch.object(side, "_page", removed):
+            self.assertEqual(self.answered(self.request()), DENIED)
+
+    def test_who_is_in_two_tribes_serves_nothing_by_here(self) -> None:
+        self.publish()
+        registry = self.directories[self.AUTHOR].membership
+        registry.pin([self.other_policy])
+        registry.adopt(self.admit(self.member, self.AUTHOR, tribe=OTHER_TRIBE))
+        self.assertEqual(self.answered(self.request()), DENIED)
+        own = self.sides[self.AUTHOR].read(self.member.ref, str(uuid.uuid4()))
+        self.assertEqual(own["reason"], "not_in_one_tribe")
+
+    def test_what_is_not_for_the_tribe_is_not_offered_nor_named(self) -> None:
+        self.publish("public")
+        found = self.read()
+        self.assertEqual((found["state"], found["sources"]), ("read", []))
+
+    def test_a_source_that_holds_more_is_withheld_whole(self) -> None:
+        # Its cursor would name also what the author published for somebody else.
+        self.publish("public")
+        journey, uri = self.journey, "hmk://dm081-synthetic/chapters/2"
+        claim = next(
+            event
+            for event in journey.publisher_registry._events()
+            if event["payload"].get("action") == "assert"
+        )
+        journey.publish(claim, classification="tribe-shared", source_uri=uri)
+        self.cursor()
+        own = self.sides[self.AUTHOR].read(self.member.ref, str(uuid.uuid4()))
+        self.assertEqual(own["sources"], [])
+        self.assertEqual(
+            own["withheld"],
+            [
+                {
+                    "source_id": journey.selector["source_id"],
+                    "reason": "holds_another_classification",
+                }
+            ],
+        )
+        self.assertEqual(self.read()["sources"], [])
+
+    def test_a_reader_does_not_tell_what_else_it_holds_of_the_source(self) -> None:
+        self.publish()
+        asked: list[Any] = []
+        post = published_reading._post
+
+        def heard(endpoint: str, body: bytes, until: float) -> Any:
+            asked.append(json.loads(body)["request"])
+            return post(endpoint, body, until)
+
+        with (
+            patch.object(self.journey.receiver_registry, "tribe_only", lambda _: False),
+            patch.object(published_reading, "_post", heard),
+        ):
+            found = self.read()
+        self.assertEqual(found["state"], "in_part")
+        self.assertEqual(found["sources"][0]["reason"], "source_holds_more")
+        self.assertEqual([each["cursor"] for each in asked], [None])
+
+    # --- a request is not a message, and a message is not a request
+
+    def test_neither_envelope_serves_as_the_other(self) -> None:
+        self.publish()
+        payload = text_payload("hola")
+        wire = seal(
+            signer=self.newcomer.signer(),
+            sender=self.READER,
+            recipient=self.AUTHOR,
+            author={
+                "being_ref": self.newcomer.ref,
+                "embodiment_id": self.newcomer.bodies[0],
+            },
+            payload=payload,
+            scope="tribe",
+            tribe_ref=OUR_TRIBE,
+        )
+        status, _ = self.answered(
+            {"request": wire["envelope"], "signature": wire["signature"]}
+        )
+        self.assertEqual(status, 400)
+        request = self.request()
+        with self.assertRaises(MailboxError):
+            self.mailboxes[self.AUTHOR].intake(
+                {"envelope": request["request"], "signature": request["signature"]},
+                payload,
+            )
+        for raw in (b"", b"[]", b"{", b"[" * 100_000):
+            self.assertEqual(self.sides[self.AUTHOR].answer(raw)[0], 400)
+
+    def test_messages_arrive_while_readings_are_at_their_limit(self) -> None:
+        self.publish()
+        side = self.sides[self.AUTHOR]
+        inside, go = threading.Semaphore(0), threading.Event()
+        page = side._page
+
+        def slow(body: Any) -> Any:
+            inside.release()
+            go.wait(20)
+            return page(body)
+
+        self.addCleanup(go.set)
+        with patch.object(side, "_page", slow):
+            readers = [
+                threading.Thread(target=self.answered, args=(self.request(),))
+                for _ in range(published_reading.READINGS)
+            ]
+            for reader in readers:
+                reader.start()
+            for _ in readers:
+                self.assertTrue(inside.acquire(timeout=10))
+            self.assertEqual(self.read()["reason"], "busy")
+            payload = text_payload("hola")
+            wire = seal(
+                signer=self.newcomer.signer(),
+                sender=self.READER,
+                recipient=self.AUTHOR,
+                author={
+                    "being_ref": self.newcomer.ref,
+                    "embodiment_id": self.newcomer.bodies[0],
+                },
+                payload=payload,
+                scope="tribe",
+                tribe_ref=OUR_TRIBE,
+            )
+            receipt = self.mailboxes[self.AUTHOR].intake(wire, payload)
+            self.assertIsNotNone(receipt)
+            go.set()
+            for reader in readers:
+                reader.join(10)
+        self.assertEqual(self.read()["state"], "read")
+
+    # --- when nothing comes, it is told once and by its name
+
+    def elsewhere(self, answer: Any) -> None:
+        """The author's address is served by something that answers this."""
+        asked = self.asked = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(handler) -> None:
+                length = int(handler.headers["Content-Length"])
+                asked.append(json.loads(handler.rfile.read(length))["request"])
+                assert handler.path == PUBLISHED_PATH
+                answer(handler)
+
+            def log_message(handler, *_: Any) -> None:
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_address[1]}{INTAKE_PATH}"
+        self.directories[self.READER].route = lambda _: url
+
+    def test_an_answer_cut_or_too_large_or_not_its_author_s_is_named(self) -> None:
+        self.publish()
+
+        def send(raw: bytes, length: int | None = None, status: int = 200) -> Any:
+            def answer(handler: Any) -> None:
+                handler.send_response(status)
+                handler.send_header("Content-Length", str(length or len(raw)))
+                handler.end_headers()
+                handler.wfile.write(raw)
+
+            return answer
+
+        genuine = self.answered(self.request())[1]
+        big = b" " * (published_reading.ANSWER_BYTES + 1)
+        cases = {
+            "not_there_yet": send(b"{}", status=404),
+            "answer_cut_short": send(b'{"a', length=900),
+            "answer_too_large": send(big),
+            "invalid_answer": send(canonical_bytes(genuine)),
+        }
+        for reason, answer in cases.items():
+            with self.subTest(reason):
+                self.elsewhere(answer)
+                found = self.read()
+                self.assertEqual(
+                    (found["state"], found["reason"], found["sources"]),
+                    ("not_read", reason, []),
+                )
+                self.assertEqual(len(self.asked), 1)
+
+    def test_an_author_that_never_ends_costs_a_bounded_time(self) -> None:
+        def drip(handler: Any) -> None:
+            handler.send_response(200)
+            handler.end_headers()
+            with contextlib.suppress(OSError):
+                for _ in range(100):
+                    handler.wfile.write(b" ")
+                    handler.wfile.flush()
+                    time.sleep(0.05)
+
+        self.elsewhere(drip)
+        with patch.object(published_reading, "READ_SECONDS", 0.5):
+            began = time.monotonic()
+            self.assertEqual(self.read()["reason"], "more_another_day")
+            self.assertLess(time.monotonic() - began, 3)
+
+    def test_who_is_not_a_member_or_has_no_host_is_not_asked(self) -> None:
+        self.assertEqual(self.read(Being("dave", ("omega",)))["reason"], "not_a_member")
+        self.directories[self.READER].route = lambda _: None
+        self.assertEqual(self.read()["reason"], "no_route")
+
+
+if __name__ == "__main__":
+    unittest.main()

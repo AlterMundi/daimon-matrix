@@ -13,7 +13,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager, nullcontext, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -34,6 +34,8 @@ CLIENT_METHODS: Final = SERVICE_METHODS | MESSAGING_METHODS
 
 CLIENT_CONFIG_SCHEMA_V3: Final = "dm.local.client-config/v3"
 DEFAULT_TIMEOUT_SECONDS: Final = 5.0
+# A reading of a member ends by itself before this (published_reading.py).
+MEMBER_READ_SECONDS: Final = 60.0
 Clock = Callable[[], int]
 UUIDFactory = Callable[[], uuid.UUID]
 NonceFactory = Callable[[int], bytes]
@@ -368,6 +370,13 @@ class LocalClient:
             raise ClientError("client_request_rejected") from exception
         if normalized["method"] not in CLIENT_METHODS:
             raise ClientError("unsupported_client_method")
+        if (
+            normalized["method"] == "source.pull"
+            and "member" in normalized["params"]
+            and self.timeout_seconds < MEMBER_READ_SECONDS
+        ):
+            # The daemon asks another host before it answers.
+            return replace(self, timeout_seconds=MEMBER_READ_SECONDS).send(request)
         _socket_is_owner_only(self.socket_path)
         verified = None
         try:

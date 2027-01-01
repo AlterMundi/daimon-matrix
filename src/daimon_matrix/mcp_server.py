@@ -477,8 +477,13 @@ TOOL_CONTRACTS: Final[dict[str, tuple[str, dict[str, Any], bool]]] = {
     "source_pull": (
         "source.pull",
         _object_schema(
-            {"bundle": {"type": "object"}, "preview": {"type": "object"}},
-            ("bundle", "operation_id", "preview"),
+            {
+                "bundle": {"type": "object"},
+                "preview": {"type": "object"},
+                # Instead of both: read what this member published for the tribe.
+                "member": {"type": "string", "pattern": "^dm:being:v1:"},
+            },
+            ("operation_id",),
         ),
         False,
     ),
@@ -1078,6 +1083,11 @@ def _tool_params(name: str, arguments: Any) -> tuple[str, dict[str, Any], str | 
         if params != {"view": "receiving"}:
             raise MCPError(types.INVALID_PARAMS, "Unknown runtime status view")
         return method, params, None
+    if method == "source.pull" and set(params) not in (
+        {"bundle", "preview"},
+        {"member"},
+    ):
+        raise MCPError(types.INVALID_PARAMS, "Name a member, or a bundle and preview")
     expected = {
         "runtime.status": set(),
         "memory.evaluate": {"candidate", "policy"},
@@ -1134,7 +1144,7 @@ def _tool_params(name: str, arguments: Any) -> tuple[str, dict[str, Any], str | 
             "selector",
         },
         "source.incoming": {"bundle"},
-        "source.pull": {"bundle", "preview"},
+        "source.pull": set(),  # either whole variant, checked above
         "source.promote": {
             "evidence_snapshot_ref",
             "policy_ref",
@@ -1239,6 +1249,17 @@ def _tool_params(name: str, arguments: Any) -> tuple[str, dict[str, Any], str | 
     canonical_bytes(params)
     return method, params, operation_id
 
+
+TOOL_CONTRACTS["source_pull"][1]["oneOf"] = [
+    {
+        "required": ["bundle", "operation_id", "preview"],
+        "not": {"required": ["member"]},
+    },
+    {
+        "required": ["member", "operation_id"],
+        "not": {"anyOf": [{"required": ["bundle"]}, {"required": ["preview"]}]},
+    },
+]
 
 # Recovery is an explicit closed variant of the existing send capability.
 # It cannot carry replacement speech, destination, thread or caller-made proofs.

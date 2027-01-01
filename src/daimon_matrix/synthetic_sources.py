@@ -322,7 +322,11 @@ class _Journey:
         return event, evidence_ref, manifest_ref
 
     def publish(
-        self, claim: Mapping[str, Any]
+        self,
+        claim: Mapping[str, Any],
+        *,
+        classification: str = "public",
+        source_uri: str = "hmk://dm081-synthetic/chapters/1",
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         content_ref = self.publisher_cas.put(
             b"bounded inert synthetic public knowledge", "text/plain"
@@ -330,10 +334,9 @@ class _Journey:
         original_ref = self.publisher_cas.put(
             b"bounded inert original notes", "text/plain"
         )
-        source_uri = "hmk://dm081-synthetic/chapters/1"
         payload: dict[str, Any] = {
             "action": "publish",
-            "classification": "public",
+            "classification": classification,
             "consent": "explicit",
             "content_ref": content_ref,
             "issued_at_ms": NOW + 1,

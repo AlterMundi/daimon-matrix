@@ -30,7 +30,8 @@ Body-chain predecessors and other causal parents remain signed fields but are
 not traversed in V1. Their omission is explicitly NOT proof of complete origin
 history. V1 MUST NOT inject those sparse foreign events into a Weave ledger or
 claim autobiography continuity. Claims/publications alone do not authorize a
-whole body journal. Existing source/classification read grants still apply;
+whole body journal. Existing source/classification read grants still apply,
+except for what a member reads as `tribe-shared` (source ancestry §8.2.1);
 each carried publish envelope, including historical revisions, requires its
 classification grant. V1 never implies an `origin-closure` grant.
 

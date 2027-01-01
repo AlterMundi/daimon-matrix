@@ -1682,10 +1682,24 @@ class SourceRegistry:
             ):
                 raise SourceError("source_known_ledger_mismatch")
         self.known_ledgers = configured
+        # The authority of each member as its host's mailbox adopted it. When
+        # there is one it decides, before any configured ledger of that being.
+        self.member_authority: Callable[[str], Any] | None = None
+        # While a page for the tribe is made, under the intake lock.
+        self._for_tribe = False
 
     @property
     def local_me_id(self) -> str:
         return str(self.ledger.authority.manifest.being_ref)
+
+    def _authority_of(self, being_ref: str) -> Any:
+        """Who may sign as this being, or None when this host does not know."""
+        if being_ref != self.local_me_id and self.member_authority is not None:
+            adopted = self.member_authority(being_ref)
+            if adopted is not None:
+                return adopted
+        known = self.known_ledgers.get(being_ref)
+        return None if known is None else known.authority
 
     def initialize(self) -> None:
         for ledger in self.known_ledgers.values():
@@ -1764,11 +1778,11 @@ class SourceRegistry:
     def _verify_sparse_event(self, value: Mapping[str, Any]) -> dict[str, Any]:
         from ..weave import WeaveProtocolError, verify_event
 
-        known = self.known_ledgers.get(str(value.get("being_ref")))
+        known = self._authority_of(str(value.get("being_ref")))
         if known is None:
             raise SourceError("source_event_authority_unknown", incomplete=True)
         try:
-            event = verify_event(value, known.authority)
+            event = verify_event(value, known)
         except WeaveProtocolError as error:
             raise SourceError("invalid_source_diff_event") from error
         if event["kind"] not in {CLAIM_EVENT_KIND, PUBLICATION_EVENT_KIND}:
@@ -2544,13 +2558,13 @@ class SourceRegistry:
         being_ref = event.get("being_ref")
         if not isinstance(being_ref, str):
             raise SourceError("invalid_source_cursor_envelope")
-        known = self.known_ledgers.get(being_ref)
+        known = self._authority_of(being_ref)
         if known is None:
             raise SourceError("source_cursor_authority_unknown", incomplete=True)
         from ..weave import WeaveProtocolError, verify_event
 
         try:
-            verified = verify_event(event, known.authority)
+            verified = verify_event(event, known)
         except WeaveProtocolError as exception:
             raise SourceError("invalid_source_cursor_signature") from exception
         if (
@@ -2616,6 +2630,9 @@ class SourceRegistry:
     def _disclosure_allowed(
         self, requester_me_id: str, source_identifier: str, classification: str
     ) -> bool:
+        if self._for_tribe:
+            # Published so by its author: who asks was found to be a member.
+            return classification == "tribe-shared"
         if requester_me_id == self.local_me_id:
             return True
         authorizer = self.disclosure_authorizer
@@ -2934,6 +2951,77 @@ class SourceRegistry:
             raise SourceError("source_continuation_hash_mismatch")
         return copy.deepcopy(dict(row))
 
+    def _tribe_view(self) -> tuple[dict[str, dict[str, Any]], set[str]]:
+        """Each source with what this being holds of it that not every member may
+        read, and those where it published something for the tribe itself.
+
+        A cursor names everything held of its source: one with anything else in it
+        is not served, nor asked about, whole or in part.
+        """
+        events = self._events()
+        rows: dict[str, dict[str, Any]] = {}
+        own: set[str] = set()
+        claims_used: set[str] = set()
+        for lane in self._publication_lanes(events).values():
+            for event in lane.events:
+                payload = event["payload"]
+                row = rows.setdefault(payload["source_id"], {"withheld": None})
+                if payload["action"] == "publish":
+                    claims_used.add(payload["publisher_claim_event_id"])
+                    if payload["classification"] != "tribe-shared":
+                        row["withheld"] = "holds_another_classification"
+                    elif payload["publisher_me_id"] == self.local_me_id:
+                        own.add(payload["source_id"])
+        for lane in self._claim_lanes(events, check_content=False).values():
+            identifiers = {event["event_id"] for event in lane.events}
+            for event in lane.events[:1]:
+                row = rows.setdefault(event["payload"]["source_id"], {"withheld": None})
+                if not identifiers & claims_used and row["withheld"] is None:
+                    row["withheld"] = "holds_a_claim_alone"
+        return rows, own
+
+    @_serialized_source_operation
+    def tribe_only(self, selector: Mapping[str, Any]) -> bool:
+        """Whether all that is held here of a source may be read by any member."""
+        identifier = validate_source_selector(selector)["source_id"]
+        found = self._tribe_view()[0].get(identifier)
+        return found is None or found["withheld"] is None
+
+    @_serialized_source_operation
+    def tribe_sources(self) -> dict[str, Any]:
+        """The sources where this being published for its tribe: those that a
+        member can read now, and the others with why not."""
+        rows, own = self._tribe_view()
+        sources: list[dict[str, str]] = []
+        withheld: list[dict[str, str]] = []
+        for identifier in sorted(own):
+            selector = {
+                "source_core_hash": identifier.rsplit(":", 1)[1],
+                "source_id": identifier,
+            }
+            reason = rows[identifier]["withheld"]
+            if reason is None:
+                try:
+                    if self.latest_cursor(selector) is None:
+                        reason = "source_cursor_missing"
+                except SourceError as error:
+                    reason = error.code
+            if reason is None:
+                sources.append(selector)
+            else:
+                withheld.append({"source_id": identifier, "reason": reason})
+        return {"sources": sources, "withheld": withheld}
+
+    @_serialized_source_operation
+    def tribe_diff(self, /, **request: Any) -> dict[str, Any]:
+        """The page for a member, with only what this being published for the
+        tribe. Whether the asker is one is decided before, by who serves it."""
+        self._for_tribe = True
+        try:
+            return self.diff(**request, closure_mode="selected-source-v1")
+        finally:
+            self._for_tribe = False
+
     @_serialized_source_operation
     @_authorized_source_disclosure
     def diff(
@@ -2989,7 +3077,9 @@ class SourceRegistry:
             raise SourceError("source_cursor_missing", retryable=True)
         responder_event = responder_cursor["event"]
         responder_cursor_hash = responder_event["content_hash"]
-        if not self._disclosure_allowed(requester, selected["source_id"], "claim"):
+        if not self._for_tribe and not self._disclosure_allowed(
+            requester, selected["source_id"], "claim"
+        ):
             raise SourceError("source_disclosure_denied")
         offset = 0
         page_index = 0
@@ -3027,6 +3117,7 @@ class SourceRegistry:
             representative = lane.current or (lane.events[-1] if lane.events else None)
             if (
                 representative is None
+                or self._for_tribe  # each goes with the publication it backs
                 or representative["payload"]["source_id"] != selected["source_id"]
             ):
                 continue
@@ -3059,6 +3150,11 @@ class SourceRegistry:
                 continue
             if representative["event_id"] in known_event_ids:
                 continue
+            if (
+                self._for_tribe
+                and representative["payload"]["publisher_me_id"] != self.local_me_id
+            ):
+                continue  # its author gives it, and takes it back
             if state == "published":
                 classification = representative["payload"]["classification"]
                 if not self._disclosure_allowed(
@@ -3066,7 +3162,10 @@ class SourceRegistry:
                 ):
                     continue
             elif state == "tombstoned":
-                pass
+                if self._for_tribe and not known_event_ids & {
+                    event["event_id"] for event in lane.events
+                }:
+                    continue  # withdrawn before this member ever had it
             else:
                 continue
             try:
@@ -3406,11 +3505,13 @@ class SourceRegistry:
                 being_ref = value.get("being_ref")
                 if not isinstance(being_ref, str):
                     raise SourceError("invalid_source_diff_event")
-                known = self.known_ledgers.get(being_ref)
-                if known is None:
+                known = self._authority_of(being_ref)
+                if known is None or (
+                    not selective and being_ref not in self.known_ledgers
+                ):
                     raise SourceError("source_event_authority_unknown", incomplete=True)
                 try:
-                    event = verify_event(value, known.authority)
+                    event = verify_event(value, known)
                 except WeaveProtocolError as exception:
                     raise SourceError("invalid_source_diff_event") from exception
                 if selective and (

@@ -399,6 +399,15 @@ def _method_params(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
     if command == ("source", "incoming"):
         return "source.incoming", {"bundle": _bounded_file(args.bundle)}
     if command == ("source", "pull"):
+        if args.member is not None:
+            if args.bundle is not None or args.preview is not None:
+                raise ClientError("source_pull_member_or_bundle")
+            return "source.pull", {
+                "member": args.member,
+                "operation_id": args.operation_id,
+            }
+        if args.bundle is None or args.preview is None:
+            raise ClientError("source_pull_member_or_bundle")
         return "source.pull", {
             "bundle": _bounded_file(args.bundle),
             "operation_id": args.operation_id,
@@ -651,11 +660,15 @@ def parser() -> argparse.ArgumentParser:
     )
     source_incoming.add_argument("--bundle", required=True)
     source_pull = source_commands.add_parser(
-        "pull", help="durably land one exact preview in quarantine"
+        "pull",
+        help="land in quarantine one exact preview, or what a member published",
     )
     source_pull.add_argument("--operation-id", required=True)
-    source_pull.add_argument("--bundle", required=True)
-    source_pull.add_argument("--preview", required=True)
+    source_pull.add_argument(
+        "--member", help="being_ref: read what it published for the tribe"
+    )
+    source_pull.add_argument("--bundle")
+    source_pull.add_argument("--preview")
     source_promote = source_commands.add_parser(
         "promote", help="separately promote reviewed content as external-reference"
     )

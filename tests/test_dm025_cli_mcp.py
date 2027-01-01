@@ -25,7 +25,12 @@ from referencing import Registry, Resource
 from daimon_matrix.canonical import canonical_bytes
 from daimon_matrix.cli import _method_params
 from daimon_matrix.cli import parser as cli_parser
-from daimon_matrix.client import CLIENT_CONFIG_SCHEMA_V3, ClientConfig, LocalClient
+from daimon_matrix.client import (
+    CLIENT_CONFIG_SCHEMA_V3,
+    ClientConfig,
+    ClientError,
+    LocalClient,
+)
 from daimon_matrix.cluster import create_effect_receipt
 from daimon_matrix.daemon import serve_forever
 from daimon_matrix.local_api import (
@@ -92,6 +97,51 @@ class InstalledSurfaceTests(RuntimeFixture):
             _tool_params("source_status", {"view": "known", "selector": {}})
         with self.assertRaises(MCPError):
             _tool_params("source_status", {})
+
+    def test_a_pull_names_a_member_or_brings_a_bundle(self) -> None:
+        from mcp.shared.exceptions import MCPError
+
+        from daimon_matrix.mcp_server import TOOL_CONTRACTS, _tool_params
+
+        operation = "81000000-0000-4000-8000-000000000002"
+        member = "dm:being:v1:" + "A" * 43
+        base = [
+            "--socket",
+            "/tmp/member-read-test.sock",
+            "--client-config",
+            "/tmp/member-read-test.json",
+            "--capability-key-fd",
+            "0",
+            "source",
+            "pull",
+            "--operation-id",
+            operation,
+        ]
+        method, params = _method_params(
+            cli_parser().parse_args([*base, "--member", member])
+        )
+        self.assertEqual(method, "source.pull")
+        self.assertEqual(params, {"member": member, "operation_id": operation})
+        self.assertEqual(
+            _tool_params("source_pull", {"member": member, "operation_id": operation}),
+            (method, params, operation),
+        )
+        schema = Draft202012Validator(TOOL_CONTRACTS["source_pull"][1])
+        bundle = {"bundle": {}, "preview": {}, "operation_id": operation}
+        self.assertEqual(_tool_params("source_pull", bundle)[1], bundle)
+        for good in ({"member": member, "operation_id": operation}, bundle):
+            self.assertTrue(schema.is_valid(good))
+        for bad in (
+            {"operation_id": operation},
+            {"bundle": {}, "operation_id": operation},
+            {**bundle, "member": member},
+        ):
+            self.assertFalse(schema.is_valid(bad))
+            with self.assertRaises(MCPError):
+                _tool_params("source_pull", bad)
+        for bad_args in (base, [*base, "--member", member, "--bundle", "-"]):
+            with self.assertRaises(ClientError):
+                _method_params(cli_parser().parse_args(bad_args))
 
     def setUp(self) -> None:
         super().setUp()

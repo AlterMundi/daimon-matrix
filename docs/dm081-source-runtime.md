@@ -66,7 +66,10 @@ grant for that resource, classification and operation.
 The source contract separately checks `claim`, each publication's classification
 (`public` or `tribe-shared`), and any `origin-closure` disclosure required for
 causal evidence. Advertise and authorize the exact applicable resources rather
-than treating one classification as permission for another. Membership, public
+than treating one classification as permission for another. For `source.diff`
+membership is not enough; what a member may read without a grant is only the
+[published reading](../specs/source-ancestry.md#821-published-reading) of
+`tribe-shared`. Public
 labels, knowledge of a root, and successful transport remain insufficient.
 
 One current relationship authorization view is held through the entire bounded

@@ -2262,6 +2262,20 @@ def _compose_tribe_mailbox(
         ) from error
     except MailboxError as error:
         raise MessagingConfigError("messaging_mailbox_rejected") from error
+    published = None
+    if service.sources is not None and mailbox_host.directory is not None:
+        from .published_reading import PublishedReading
+
+        published = PublishedReading(
+            registry=service.sources.registry,
+            mailbox=mailbox_host.mailbox,
+            directory=mailbox_host.directory,
+            author=channel.author,
+            sign=channel.signer,
+            event_signer=service.signer,
+            clock=service.clock,
+        )
+        mailbox_host = replace(mailbox_host, reading=published)
     channel_id = tribe["channel_id"]
     tribe_channel: Any = channel
 
@@ -2282,6 +2296,7 @@ def _compose_tribe_mailbox(
         service=replace(
             service,
             messaging=messaging,
+            published=published,
             receiving=None,
             capabilities={**service.capabilities, capability.capability_id: capability},
         ),

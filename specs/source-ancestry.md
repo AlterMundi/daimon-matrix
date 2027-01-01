@@ -483,9 +483,22 @@ next offset, expiry)` and cannot be replayed for another query.
 Diff never applies state. A responder MUST apply disclosure, classification,
 consent, grant, and rate policy before revealing claim/evidence/publication
 existence. It does not offer `private`, non-explicit, tombstoned, forked,
-invalid, or policy-denied publication content. `tribe-shared` content is
-offered only when a current relationship grant independently authorizes the
-exact recipient, resource, and operation; a source claim is not that grant.
+invalid, or policy-denied publication content.
+
+A `tribe-shared` publication is read by whoever is a current member of the
+author's tribe at the moment of reading. Its author gives that permission by
+publishing it so, and takes it away by withdrawing it: no grant per pair is
+needed, and a source claim alone gives nothing. This follows decisions of the
+steward: a tribe's conversation is one group whose audience is its signed
+membership and not a set of pairs (2026-10-13); who belongs to a tribe is
+signed by its steward (2026-12-03); and what is learned is exchanged by
+`/tribe` in the daily cycle, without asking one by one (2026-12-31).
+
+The read is one request to the host that serves the author's mailbox and one
+answer, both signed, as in [published reading](#821-published-reading). Any
+other disclosure, including one to a single being, still requires a current
+relationship grant that independently authorizes the exact recipient, resource
+and operation.
 Claims may be returned as claims without implying admission. A payload's
 `consent = explicit` is publisher-authored metadata; disclosure policy still
 requires whatever consent evidence it declares sufficient.
@@ -499,6 +512,42 @@ but do not re-offer their content. An interleaved event for another source may
 appear only as a necessary origin/causal ancestor under an explicit
 `origin-closure` disclosure authorization; it is not an item for the selected
 source and cannot create a claim assessment or publication import decision.
+
+#### 8.2.1 Published reading
+
+`POST /dm-mailbox/v1/published` on the host of the author's mailbox takes
+`{request, signature}`. The request is `dm.source.read-request/v1`, closed over
+`request_id`, `from`, `to`, `author`, `tribe_ref`, `expires_at_ms`, `selector`,
+`cursor` and `continuation`, and signed like a mailbox envelope by the body that
+asks. Its schema is inside what is signed: a message is not accepted as a request
+nor a request as a message. Without a selector it lists the sources that can be
+read; with one, and the reader's signed cursor, it gives one page in the
+`selected-source-v1` form.
+
+- The asker MUST be a current member, judged by the rule that decides who is sent
+  a message, including a published removal not adopted yet. It is judged before
+  the page is made and again before it is given.
+- Whoever may not read, whatever the cause, and whoever names a source that is not
+  readable, MUST get one same answer, byte for byte.
+- A being that is a member of more than one tribe serves nothing here: a
+  publication does not say for which tribe it is.
+- Only the responder's own `tribe-shared` publications are given, with the claim
+  each one rests on. Since a cursor names all that its author holds of a source, a
+  source that also holds anything else is withheld whole, and a reader does not
+  ask about a source of which it holds anything else. A withdrawal is told only to
+  who had the publication.
+- Who signed each record is verified with the authority that the host's mailbox
+  adopted for that member, in every epoch of it. A ledger configured for the same
+  being does not decide against it.
+- The answer is signed by the mailbox key and bound to the request. Its size has
+  one limit, the same on both sides, and an answer that is cut is a failure.
+- The host keeps nothing of a request: no mail, retry, echo or record, and nobody
+  is woken. Readings have their own limit, apart from the intake of messages.
+- The reader does not repeat what failed. What it brings goes through `incoming`
+  and `pull` to quarantine; promotion stays a decision of its own.
+
+The body that publishes is the one that serves the being's mailbox, with its own
+source store. What another body of the being wants published reaches it by `/we`.
 
 ### 8.3 `/source.incoming`
 

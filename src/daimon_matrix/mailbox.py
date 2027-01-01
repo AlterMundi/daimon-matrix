@@ -82,6 +82,8 @@ MAX_BACKOFF_SECONDS = 3600.0
 # Consumed payloads stay readable this long after the integrator took them.
 TAKEN_RETENTION_MS = 30 * 24 * 3600 * 1000
 INTAKE_PATH = "/dm-mailbox/v1/intake"
+# What this being published for its tribe, read by a member (published_reading.py).
+PUBLISHED_PATH = "/dm-mailbox/v1/published"
 # What a host publishes at BINDINGS_PATH, whole: the reader's limit is also the
 # publisher's, which refuses to serve what no reader could read.
 PUBLICATION_BYTES = 16 * 1024 * 1024
@@ -123,6 +125,10 @@ CREATE TABLE IF NOT EXISTS authority_adoption (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   being_ref TEXT NOT NULL,
   receipt BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS authority_history (
+  being_ref TEXT PRIMARY KEY,
+  publication BLOB NOT NULL
 );
 CREATE TABLE IF NOT EXISTS membership_reading (
   endpoint TEXT PRIMARY KEY,
@@ -503,34 +509,8 @@ class Mailbox:
         body = dict(wire["envelope"]) if isinstance(wire["envelope"], Mapping) else None
         _check_shape(body)
         assert body is not None
-        if body["to"] != self.address:
-            raise MailboxError("wrong_mailbox")
+        self.check_author(body, wire["signature"])
         author = body["author"]
-        bound = self.directory.address_being(body["from"])
-        if bound is None:
-            # Possibly served by a body of a newer authority this host has not
-            # adopted yet: retryable, and the directory is asked to refresh.
-            self._unknown(author["being_ref"])
-            raise MailboxError("sender_address_unbound")
-        if bound != author["being_ref"]:
-            raise MailboxError("unknown_sender_address")
-        tribe = body.get("tribe_ref")
-        own = self.directory.address_being(self.address)
-        if body["scope"] == "we" and own is not None and own != author["being_ref"]:
-            # /we is the being's own lane: only its own bodies speak on it.
-            raise MailboxError("we_foreign_being")
-        if not self._member(author["being_ref"], tribe):
-            # Possibly admitted where this host has not adopted it yet.
-            self._unknown(author["being_ref"])
-            raise MailboxError("sender_not_member")
-        if tribe is not None and (own is None or not self._member(own, tribe)):
-            raise MailboxError("recipient_not_member")
-        key = self.directory.author_key(author["being_ref"], author["embodiment_id"])
-        if key is None:
-            self._unknown(author["being_ref"])
-            raise MailboxError("unknown_author")
-        if not _verified(key, body["schema"], body, wire["signature"]):
-            raise MailboxError("bad_signature")
         if (
             len(payload) > self.limits.payload_bytes
             or body["payload_bytes"] > self.limits.payload_bytes
@@ -606,6 +586,42 @@ class Mailbox:
                 (canonical_bytes(receipt), cursor.lastrowid),
             )
         return receipt
+
+    def check_author(self, body: Mapping[str, Any], signature: Any) -> None:
+        """Who wrote this to this address, and whether that being may speak here.
+
+        The one check of a signed envelope, whatever it carries: a message to keep
+        (`intake`) or a request to read (`published_reading`). `schema` is in what
+        is signed, so neither serves as the other.
+        """
+        if body["to"] != self.address:
+            raise MailboxError("wrong_mailbox")
+        author = body["author"]
+        bound = self.directory.address_being(body["from"])
+        if bound is None:
+            # Possibly served by a body of a newer authority this host has not
+            # adopted yet: retryable, and the directory is asked to refresh.
+            self._unknown(author["being_ref"])
+            raise MailboxError("sender_address_unbound")
+        if bound != author["being_ref"]:
+            raise MailboxError("unknown_sender_address")
+        tribe = body.get("tribe_ref")
+        own = self.directory.address_being(self.address)
+        if body.get("scope") == "we" and own is not None and own != author["being_ref"]:
+            # /we is the being's own lane: only its own bodies speak on it.
+            raise MailboxError("we_foreign_being")
+        if not self._member(author["being_ref"], tribe):
+            # Possibly admitted where this host has not adopted it yet.
+            self._unknown(author["being_ref"])
+            raise MailboxError("sender_not_member")
+        if tribe is not None and (own is None or not self._member(own, tribe)):
+            raise MailboxError("recipient_not_member")
+        key = self.directory.author_key(author["being_ref"], author["embodiment_id"])
+        if key is None:
+            self._unknown(author["being_ref"])
+            raise MailboxError("unknown_author")
+        if not _verified(key, body["schema"], body, signature):
+            raise MailboxError("bad_signature")
 
     def _unknown(self, being_ref: str) -> None:
         notice = getattr(self.directory, "author_unknown", None)
@@ -1233,6 +1249,9 @@ class LaneDirectory:
         # The endpoint whose last reading gave each statement held (`confirmed`).
         self._read_at: dict[str, str] = {}
         self._adopted: dict[str, Any] = {}
+        # Every epoch of each being whose publication held when it was read:
+        # what it signed before its present epoch is still its own.
+        self._histories: dict[str, Any] = {}
         # Manifest digests of co-signer authorities this host's application
         # supplies, keyed by being: anchored by a steward-signed policy.
         self._policy_anchors: dict[str, set[str]] = {}
@@ -1246,9 +1265,21 @@ class LaneDirectory:
                 # Re-verified against what the runtime trusts now: a runtime
                 # that has since caught up (or moved past) wins.
                 with contextlib.suppress(MailboxError, ValueError):
-                    found, active = self._successor(_decode(raw))
+                    found, active, _ = self._successor(_decode(raw))
                     if found == being and active is not None:
                         self._adopted[being] = active
+            from .operator_messaging import public_authority_history
+
+            for being, raw in self._store.read(
+                "SELECT being_ref, publication FROM authority_history"
+            ):
+                # Anchored when it was kept, and not again: a being that is no
+                # longer a member is still the author of what it gave before.
+                kept = _decode(raw)
+                with contextlib.suppress(ValueError):
+                    self._histories[being] = public_authority_history(
+                        kept["document"], kept["history"]
+                    )
             for endpoint, raw in self._store.read(
                 "SELECT endpoint, reading FROM membership_reading"
             ):
@@ -1270,8 +1301,9 @@ class LaneDirectory:
         adopted = self._adopted.get(being_ref)
         return adopted if adopted is not None else self.lane._active(being_ref)
 
-    def _successor(self, publication: Any) -> tuple[str, Any]:
-        """Verify a published authority; (being, newer epoch or None if current)."""
+    def _successor(self, publication: Any) -> tuple[str, Any, Any]:
+        """Verify a published authority: the being, its newer epoch or None if
+        it is the current one, and every epoch of it."""
         from .operator_messaging import public_authority_history
 
         document = (
@@ -1306,7 +1338,7 @@ class LaneDirectory:
                 for epoch in [*verified.historical, verified.active]
             ):
                 raise MailboxError("authority_not_anchored") from error
-            return being, verified.active
+            return being, verified.active, verified
         try:
             verified = public_authority_history(document, publication["history"])
         except Exception as error:
@@ -1315,7 +1347,7 @@ class LaneDirectory:
         if active.manifest.being_ref != being:
             raise MailboxError("authority_unverified")
         if active == current:
-            return being, None
+            return being, None, verified
         anchored = any(
             epoch.manifest.value == current.manifest.value
             and epoch.state.head == current.state.head
@@ -1328,14 +1360,32 @@ class LaneDirectory:
         )
         if not anchored:
             raise MailboxError("authority_not_successor")
-        return being, active
+        return being, active, verified
+
+    def authority_history(self, being_ref: str) -> Any:
+        """Every epoch of a being this host read, or None: who signed what."""
+        return self._histories.get(being_ref)
+
+    def _keep_history(self, being: str, publication: Any, verified: Any) -> None:
+        kept = self._histories.get(being)
+        if kept is not None and kept.active == verified.active:
+            return
+        if self._store is not None:
+            with self._store.transaction() as db:
+                db.execute(
+                    "INSERT OR REPLACE INTO authority_history (being_ref, publication)"
+                    " VALUES (?, ?)",
+                    (being, canonical_bytes(dict(publication))),
+                )
+        self._histories[being] = verified
 
     def adopt(
         self, publication: Mapping[str, Any], *, source: str = ""
     ) -> dict[str, Any] | None:
         """Adopt a verified successor authority; returns its receipt, or None."""
         with self._adopting:
-            being, active = self._successor(publication)
+            being, active, verified = self._successor(publication)
+            self._keep_history(being, publication, verified)
             self._wanted.discard(being)
             if active is None:
                 return None
@@ -1445,7 +1495,7 @@ class LaneDirectory:
                 # A restart: the adopted epoch (possibly a later successor)
                 # is re-verified against the anchor, without a new receipt.
                 with contextlib.suppress(MailboxError, ValueError):
-                    found, active = self._successor(stored)
+                    found, active, _ = self._successor(stored)
                     if found == being and active is not None:
                         self._adopted[being] = active
                         continue
@@ -2515,7 +2565,10 @@ class IntakeServer(ThreadingHTTPServer):
         authorities: list[Mapping[str, Any]] | None = None,
         membership: Any = None,
         siblings: Callable[[], list[dict[str, Any]]] | None = None,
+        reading: Any = None,
     ) -> None:
+        # Answers what was published for the tribe, if this host serves it.
+        self.reading = reading
         self.mailboxes = dict(mailboxes)
         self.bindings = list(bindings or [])
         # This being's addresses on its other hosts; read live.
@@ -2566,7 +2619,8 @@ class _IntakeHandler(BaseHTTPRequestHandler):
         self._answer(200, published)
 
     def do_POST(self) -> None:
-        if self.path != INTAKE_PATH:
+        reading = self.server.reading if self.path == PUBLISHED_PATH else None
+        if self.path != INTAKE_PATH and reading is None:
             self._answer(404, {"error": "not_found"})
             return
         try:
@@ -2575,6 +2629,9 @@ class _IntakeHandler(BaseHTTPRequestHandler):
             length = -1
         if not 0 < length <= self.server.max_request_bytes:
             self._answer(413, {"error": "request_too_large"})
+            return
+        if reading is not None:
+            self._answer(*reading.answer(self.rfile.read(length)))
             return
         try:
             request = json.loads(self.rfile.read(length))
@@ -2711,6 +2768,7 @@ class MailboxHost:
     peers: tuple[str, ...] = ()
     authorities: tuple[Mapping[str, Any], ...] = ()
     echo_retry: Callable[[], Any] | None = None
+    reading: Any = None
 
     def peer_endpoints(self) -> list[str]:
         """Configured peers plus the intake hints of every admitted member."""
@@ -2759,6 +2817,7 @@ class MailboxHost:
             authorities=list(self.authorities),
             membership=None if self.directory is None else self.directory.membership,
             siblings=self.sibling_bindings,
+            reading=self.reading,
         )
         serving = threading.Thread(
             target=server.serve_forever,

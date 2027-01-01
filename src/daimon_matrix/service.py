@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from .canonical import CanonicalError, b64url, canonical_bytes, unb64url
 from .cluster import (
@@ -105,6 +105,9 @@ from .we_messaging import (
     WeLaneError,
 )
 from .weave import DECISIONS, SENSITIVITIES, EventSigner, WeaveProtocolError
+
+if TYPE_CHECKING:
+    from .published_reading import PublishedReading
 
 METHODS: Final = frozenset(
     {
@@ -606,6 +609,8 @@ class HostedWeave:
     we_lane: WeConversation | None = None
     labels: LabelIndex | None = None
     messaging: MessagingServiceContext | None = None
+    # What the members published for the tribe, read from their own hosts.
+    published: PublishedReading | None = None
     receiving: ReceivingServiceContext | None = None
     loaded_runtime: bytes | None = None
     loaded_application: bytes | None = None
@@ -2305,6 +2310,19 @@ class HostedWeave:
                 if not isinstance(value["bundle"], Mapping):
                     raise ServiceError("invalid_params")
                 return registry.incoming(value["bundle"])
+            if (
+                method == "source.pull"
+                and isinstance(params, Mapping)
+                and "member" in params
+            ):
+                # What one member published for the tribe, asked of its own host.
+                value = _closed(params, {"member", "operation_id"})
+                member = _optional_text(value["member"], 240)
+                if member is None:
+                    raise ServiceError("invalid_params")
+                if self.published is None:
+                    raise ServiceError("source_reading_unavailable")
+                return self.published.read(member, _uuid(value["operation_id"]))
             if method == "source.pull":
                 value = _closed(params, {"bundle", "operation_id", "preview"})
                 if not isinstance(value["bundle"], Mapping) or not isinstance(
