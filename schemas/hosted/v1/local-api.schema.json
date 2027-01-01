@@ -433,12 +433,23 @@
       }
     },
     "sourcePullParams": {
-      "type": "object", "additionalProperties": false, "required": ["bundle", "operation_id", "preview"],
-      "properties": {
-        "bundle": {"type": "object"},
-        "operation_id": {"type": "string", "format": "uuid"},
-        "preview": {"type": "object"}
-      }
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false, "required": ["bundle", "operation_id", "preview"],
+          "properties": {
+            "bundle": {"type": "object"},
+            "operation_id": {"type": "string", "format": "uuid"},
+            "preview": {"type": "object"}
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false, "required": ["member", "operation_id"],
+          "properties": {
+            "member": {"type": "string", "minLength": 1, "maxLength": 240},
+            "operation_id": {"type": "string", "format": "uuid"}
+          }
+        }
+      ]
     },
     "speciesApplyParams": {
       "type": "object", "additionalProperties": false, "required": ["operation_id", "snapshot"],

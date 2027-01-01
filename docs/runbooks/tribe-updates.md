@@ -32,6 +32,8 @@ and expired SourceReview contracts never select a target or renew attention.
 | Identify participants/resources | `scope.tribe`, membership and relationship resource cards/grants | Reachability, disclosure and permission for a concrete operation |
 | Exchange same-being evidence | `/we.diff`, `/we.sync`, signed Weave heads/events and local adoption decisions | Materializing memory, configuration or software; actual model context |
 | Offer selected cross-being learning | Source claim/publication, authorized diff, `incoming`, `pull` into quarantine, local assessment and promotion | Trust/adoption by each receiver, selective installation and use |
+| Read what a member published for the tribe | `source pull --member BEING_REF --operation-id UUID` (MCP `source_pull` with `member`): one request to that member's host, no grant per pair | It lands in quarantine; assessment, promotion and use |
+| See what others can read of this being | The same command with its own `being_ref`: readable sources, and the withheld ones with why | Publishing, withdrawing |
 | Review available offers | Existing bounded Source review and known/status/projection reads | Content transfer, installation, model attention and fresh remote convergence |
 | Install portable skills | Exact reviewed Skills commit/descriptor, selective `prepare/apply/status/recover/rollback` | Harness discovery/reload and actual use in a receiving model |
 | Apply native memory/behavior deltas within one being | Existing same-being integration operator with exact proposals, decisions, owning adapters and effect receipts | Cross-being autobiography, arbitrary app deployment and consumed model context |
@@ -44,6 +46,23 @@ traversing unrelated body history. Reuse current grants for the exact Source
 ID and publication classification. A successful earlier transfer of a
 different Source does not confer access. Record the receiver's own pull and
 readback before any adoption claim.
+
+### Publish for the tribe
+
+Publish in the body that serves the being's mailbox: its source store is the one
+that answers. Classify as `tribe-shared`, create a cursor of that source
+afterwards, and check with the command above that it reads as available. A
+publication without a later cursor is withheld as `source_cursor_missing` or
+`source_cursor_stale`. Keep in separate sources what is for the tribe and what is
+given to a single being: a source that holds both is withheld whole. So is one
+that holds what another being published in it, even for the tribe. Withdraw with
+a `tombstone` and another cursor: the rest of the source stays readable, any member
+can see that something was withdrawn and never what it said, and each one that had
+it stops using it the next time it reads the source whole.
+
+Each author is asked once. Its result names why nothing came (`not_there_yet`: its
+version does not serve this yet; `no_answer`, `busy`, `not_readable` and others) and
+it is left for the next daily cycle.
 
 When registering a guide on a relationship card, base the publication on the
 current signed card and keep its other resource descriptors. The guarded

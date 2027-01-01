@@ -5147,6 +5147,60 @@ class NewBeingTribeApplicationTests(unittest.TestCase):
         own_ref = getattr(own, "active", own).manifest.being_ref
         # Not a member until a founder-pair admission is adopted from a peer.
         self.assertFalse(directory.is_member(own_ref, self.tribe_ref))
+        # What is published for the tribe is served only where there are sources.
+        self.assertIsNone(view.mailbox.reading)
+        self.assertIsNone(view.service.published)
+
+    def test_a_host_with_sources_serves_what_is_published_for_the_tribe(self):
+        from daimon_matrix.operator_messaging import _close_mailbox
+        from daimon_matrix.sources import (
+            SourceCAS,
+            SourceRegistry,
+            SourceServiceContext,
+        )
+
+        target = self.root / "sources"
+        prepare(self.fresh(), target, self.specification(), secret_sources={})
+        runtime = self.fresh()
+        ledger = runtime.service.ledger
+        registry = SourceRegistry(
+            ledger, SourceCAS(self.root / "sources.sqlite3"), clock=lambda: 0
+        )
+        view = load_application(
+            replace(
+                runtime,
+                service=replace(
+                    runtime.service, sources=SourceServiceContext(registry)
+                ),
+            ),
+            target,
+        )
+        self.addCleanup(_close_mailbox, view)
+        reading = view.mailbox.reading
+        self.assertIs(reading, view.service.published)
+        self.assertIs(reading.mailbox, view.mailbox.mailbox)
+        # One root of trust: the co-signer that the mailbox anchored.
+        found = registry._authority_of(self.co_signer.ref)
+        self.assertEqual(
+            getattr(found, "active", found).manifest.digest,
+            self.co_signer.authority.manifest.digest,
+        )
+
+        def pull(member):
+            return view.service._dispatch(
+                "source.pull",
+                {"member": member, "operation_id": str(uuid.uuid4())},
+                client_id="client",
+                request_id=str(uuid.uuid4()),
+                request_hash="0" * 64,
+            )
+
+        own = pull(registry.local_me_id)
+        self.assertEqual(
+            (own["state"], own["sources"], own["withheld"]), ("own", [], [])
+        )
+        other = pull(self.co_signer.ref)
+        self.assertEqual(other["reason"], "not_a_member")
 
     def test_an_enrollment_leaves_a_v4_application_to_sign_again(self):
         """The document pins the epoch it was signed under, not its content."""

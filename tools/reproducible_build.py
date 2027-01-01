@@ -116,6 +116,7 @@ BUILD_INPUTS: Final = (
     Path("src/daimon_matrix/peer_transport.py"),
     Path("src/daimon_matrix/publication.py"),
     Path("src/daimon_matrix/projections.py"),
+    Path("src/daimon_matrix/published_reading.py"),
     Path("src/daimon_matrix/py.typed"),
     Path("src/daimon_matrix/reviewer_cli.py"),
     Path("src/daimon_matrix/runtime.py"),
