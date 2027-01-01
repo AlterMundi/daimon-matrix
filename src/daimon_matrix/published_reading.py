@@ -155,14 +155,22 @@ class PublishedReading:
             return DENIED
         if not self._readings.acquire(blocking=False):
             return 503, {"error": "busy"}
+        found, failed = None, None
         try:
             found = self._page(body)
+            # What was offered can be withdrawn while the page is made.
+            if found is not None and not self._stands(found):
+                found = None
         except SourceError as error:
-            return 409, {"error": error.code}
+            failed = error.code
         finally:
             self._readings.release()
-        # A removal can arrive while the page is made.
-        if found is None or not self._may_read(body, request["signature"]):
+        # And its reader removed: nothing of what was found is said, nor why not.
+        if not self._may_read(body, request["signature"]):
+            return DENIED
+        if failed is not None:
+            return 409, {"error": failed}
+        if found is None:
             return DENIED
         answer = {"schema": ANSWER_SCHEMA, "request_id": body["request_id"], **found}
         value = {
@@ -198,14 +206,12 @@ class PublishedReading:
         )
 
     def _page(self, body: Mapping[str, Any]) -> dict[str, Any] | None:
-        offered = self.registry.tribe_sources()["sources"]
         if body["selector"] is None:
+            offered = self.registry.tribe_sources()["sources"]
             return {"sources": offered, "page": None}
         try:
             selector = validate_source_selector(body["selector"])
         except SourceError:
-            return None
-        if selector not in offered:
             return None
         page = self.registry.tribe_diff(
             selector=selector,
@@ -216,7 +222,12 @@ class PublishedReading:
             max_bytes=ITEM_BYTES,
             continuation=body["continuation"],
         )
-        return {"sources": None, "page": page}
+        return None if page is None else {"sources": None, "page": page}
+
+    def _stands(self, found: Mapping[str, Any]) -> bool:
+        if found["page"] is not None:
+            return self.registry.still_offered(found["page"])
+        return bool(self.registry.tribe_sources()["sources"] == found["sources"])
 
     # --- the reader's side
 
@@ -251,9 +262,18 @@ class PublishedReading:
             listed = ask(request_id=str(uuid.uuid4()))["sources"]
             if not isinstance(listed, list):
                 raise NotRead("invalid_answer")
+            wanted = [validate_source_selector(value) for value in listed]
+            # What it had of this member and is not offered to all: a withdrawal.
+            wanted += [
+                held for held in self.registry.tribe_held(member) if held not in wanted
+            ]
+            # In another order each time: what does not fit today is not always
+            # the same.
+            wanted.sort(
+                key=lambda row: uuid.uuid5(uuid.UUID(operation_id), row["source_id"])
+            )
             pages = iter(range(PAGES))
-            for value in listed:
-                selector = validate_source_selector(value)
+            for selector in wanted:
                 row: dict[str, Any] = {
                     **selector,
                     "state": "read",
@@ -303,18 +323,18 @@ class PublishedReading:
         pages: Any,
         row: dict[str, Any],
     ) -> None:
+        if next(pages, None) is None:
+            raise NotRead("more_another_day")
         # The cursor says all that this being holds of the source: it goes only
-        # when that is what any member may read.
-        if not self.registry.tribe_only(selector):
-            raise NotRead("source_holds_more")
-        cursor = self._cursor(selector)
+        # when that member may know all of it.
+        cursor = self.registry.tribe_cursor(
+            selector, peer=member, signer=self._event_signer
+        )
         request_id = str(
             uuid.uuid5(uuid.UUID(operation_id), cursor["event"]["content_hash"])
         )
         continuation = None
         while True:
-            if next(pages, None) is None:
-                raise NotRead("more_another_day")
             page = ask(
                 request_id=request_id,
                 selector=selector,
@@ -345,18 +365,8 @@ class PublishedReading:
             continuation = page["continuation"]
             if continuation is None:
                 return
-
-    def _cursor(self, selector: dict[str, str]) -> dict[str, Any]:
-        try:
-            found = self.registry.latest_cursor(selector)
-        except SourceError as error:
-            if error.code != "source_cursor_stale":
-                raise
-            found = None
-        if found is None:
-            made = self.registry.create_cursor(selector, signer=self._event_signer)
-            found = self.registry.cursor_envelope(made["event"])
-        return found
+            if next(pages, None) is None:
+                raise NotRead("more_another_day")
 
     @staticmethod
     def _changes(

@@ -38,6 +38,7 @@ from daimon_matrix.published_reading import (
     REQUEST_SCHEMA,
     PublishedReading,
 )
+from daimon_matrix.sources import SourceError
 from daimon_matrix.tribe_membership import sign_removal
 from daimon_matrix.weave import EventSigner
 from tests.test_dm022_ledger import NOW, signing_descriptor
@@ -278,10 +279,141 @@ class PublishedReadingTests(Fixture):
             [row["state"] for row in status["publications"]], ["published"] * 3
         )
 
+    def asked_for(self, selector: Any = None) -> dict[str, Any]:
+        """A genuine request for one source, as the reader makes it."""
+        selector = selector or self.journey.selector
+        return self.request(
+            selector=selector,
+            cursor=self.journey.receiver_registry.tribe_cursor(
+                selector, peer=self.member.ref, signer=self.journey.receiver.signer
+            ),
+        )
+
+    def claim(self, sequence: int, predecessor: Any, action: str) -> Any:
+        event, _, _ = self.journey.claim(
+            sequence=sequence,
+            predecessor=predecessor,
+            action=action,
+            issued_at_ms=NOW + 3 + sequence,
+        )
+        self.cursor()
+        return event
+
     def test_what_was_withdrawn_before_is_not_told_to_who_never_had_it(self) -> None:
         self.withdraw(*self.publish())
+        self.assertEqual(self.read()["sources"], [])
+        # Nor by the cursor that would go with an empty page.
+        self.assertEqual(self.answered(self.asked_for()), DENIED)
+        own = self.sides[self.AUTHOR].read(self.member.ref, str(uuid.uuid4()))
+        self.assertEqual(own["withheld"][0]["reason"], "holds_a_withdrawal")
+
+    def test_who_had_it_is_told_though_its_claim_was_taken_back_too(self) -> None:
+        event, payload = self.publish()
+        self.read()
+        self.withdraw(event, payload)
+        claim = self.journey.publisher_registry._event(
+            payload["publisher_claim_event_id"]
+        )
+        self.claim(1, claim, "retract")
         [source] = self.read()["sources"]
-        self.assertEqual((source["state"], source["publications"]), ("read", []))
+        self.assertEqual(source["reason"], None)
+        self.assertEqual(
+            [row["change"] for row in source["publications"]], ["withdrawn"]
+        )
+
+    def test_a_claim_without_a_publication_is_not_named(self) -> None:
+        _, payload = self.publish()
+        request = self.asked_for()
+        claim = self.journey.publisher_registry._event(
+            payload["publisher_claim_event_id"]
+        )
+        later = self.claim(1, claim, "assert")
+        answer = self.answered(request)
+        self.assertEqual(answer, DENIED)
+        listed = self.answered(self.request())
+        self.assertEqual(listed[1]["answer"]["sources"], [])
+        self.assertNotIn(later["event_id"], json.dumps([answer, listed]))
+
+    def test_what_changes_while_the_page_is_made_does_not_go_out(self) -> None:
+        event, payload = self.publish()
+        side, request = self.sides[self.AUTHOR], self.asked_for()
+        page = side._page
+
+        def while_made(change: Any) -> Any:
+            def made(body: Any) -> Any:
+                found = page(body)
+                change()
+                return found
+
+            return patch.object(side, "_page", made)
+
+        with while_made(lambda: self.withdraw(event, payload)):
+            self.assertEqual(self.answered(request), DENIED)
+        with while_made(
+            lambda: self.directories[self.AUTHOR].membership.adopt(
+                self.removal(self.newcomer, self.records[self.READER])
+            )
+        ):
+            self.assertEqual(self.answered(self.request()), DENIED)
+
+    def test_who_is_removed_is_not_told_either_why_it_failed(self) -> None:
+        self.publish()
+
+        def failed(body: Any) -> Any:
+            self.directories[self.AUTHOR].membership.adopt(
+                self.removal(self.newcomer, self.records[self.READER])
+            )
+            raise SourceError("source_diff_item_too_large")
+
+        with patch.object(self.sides[self.AUTHOR], "_page", failed):
+            self.assertEqual(self.answered(self.request()), DENIED)
+
+    def test_a_refused_reading_leaves_nothing_to_do_behind(self) -> None:
+        self.publish()
+        directory = self.directories[self.AUTHOR]
+        self.newcomer.enroll("delta")
+        row = {"being_ref": self.newcomer.ref}
+        row["embodiment_id"] = next(
+            body for body in self.newcomer.bodies if body.endswith("delta")
+        )
+        self.assertEqual(self.answered(self.request(author=row)), DENIED)
+        self.assertFalse(directory.wants_refresh())
+        payload = text_payload("hola")
+        wire = seal(
+            signer=self.newcomer.signer(),
+            sender=self.READER,
+            recipient=self.AUTHOR,
+            author=row,
+            payload=payload,
+            scope="tribe",
+            tribe_ref=OUR_TRIBE,
+        )
+        with self.assertRaises(MailboxError):
+            self.mailboxes[self.AUTHOR].intake(wire, payload)
+        self.assertTrue(directory.wants_refresh())
+
+    def test_what_does_not_fit_one_day_has_its_turn_another(self) -> None:
+        side = self.sides[self.READER]
+        names = [f"{n:02}" + "A" * 41 for n in range(33)]
+        listed = [
+            {"source_core_hash": name, "source_id": f"dm:source:v0:{name}"}
+            for name in names
+        ]
+        cursor = patch.object(
+            self.journey.receiver_registry, "tribe_cursor", side_effect=SourceError("x")
+        )
+        reached = set()
+        with cursor, patch.object(side, "_ask", lambda *_, **__: {"sources": listed}):
+            for day in range(40):
+                found = side.read(
+                    self.member.ref, str(uuid.uuid5(uuid.NAMESPACE_OID, str(day)))
+                )
+                reached |= {
+                    row["source_id"]
+                    for row in found["sources"]
+                    if row["reason"] != "more_another_day"
+                }
+        self.assertEqual(len(reached), len(listed))
 
     def test_it_still_reads_after_its_author_changed_its_bodies(self) -> None:
         event, _ = self.publish()
@@ -316,10 +448,6 @@ class PublishedReadingTests(Fixture):
         self.assertEqual(status, 200)
         self.assertEqual(value["answer"]["sources"], [self.journey.selector])
         stranger = Being("dave", ("omega",))
-        cursor = self.journey.receiver_registry.create_cursor(
-            self.journey.selector, signer=self.journey.receiver.signer
-        )
-        envelope = self.journey.receiver_registry.cursor_envelope(cursor["event"])
         other = {
             "source_core_hash": "A" * 43,
             "source_id": "dm:source:v0:" + "A" * 43,
@@ -341,13 +469,13 @@ class PublishedReadingTests(Fixture):
             "another mailbox": self.request(to="founder@host-a"),
             "expired": self.request(expires_at_ms=self.now - 1),
             "asked for too long": self.request(expires_at_ms=self.now + 86_400_000),
-            "a source that is not there": self.request(selector=other, cursor=envelope),
+            "a source that is not there": self.asked_for(other),
         }
         wires = {canonical_bytes(self.answered(each)[1]) for each in refused.values()}
         self.assertEqual(wires, {canonical_bytes(DENIED[1])})
         for name, each in refused.items():
             self.assertEqual(self.answered(each)[0], 403, name)
-        good = self.request(selector=self.journey.selector, cursor=envelope)
+        good = self.asked_for()
         self.assertEqual(self.answered(good)[0], 200)
         self.directories[self.AUTHOR].membership.adopt(
             self.removal(self.newcomer, self.records[self.READER])
@@ -375,21 +503,6 @@ class PublishedReadingTests(Fixture):
             self.directories[self.READER], "held", return_value="removal_published"
         ):
             self.assertEqual(self.read()["reason"], "removal_published")
-
-    def test_a_removal_while_the_page_is_made_stops_it(self) -> None:
-        self.publish()
-        side = self.sides[self.AUTHOR]
-        page = side._page
-
-        def removed(body: Any) -> Any:
-            found = page(body)
-            self.directories[self.AUTHOR].membership.adopt(
-                self.removal(self.newcomer, self.records[self.READER])
-            )
-            return found
-
-        with patch.object(side, "_page", removed):
-            self.assertEqual(self.answered(self.request()), DENIED)
 
     def test_who_is_in_two_tribes_serves_nothing_by_here(self) -> None:
         self.publish()
@@ -439,7 +552,11 @@ class PublishedReadingTests(Fixture):
             return post(endpoint, body, until)
 
         with (
-            patch.object(self.journey.receiver_registry, "tribe_only", lambda _: False),
+            patch.object(
+                self.journey.receiver_registry,
+                "_withheld_for_tribe",
+                return_value="holds_another_classification",
+            ),
             patch.object(published_reading, "_post", heard),
         ):
             found = self.read()

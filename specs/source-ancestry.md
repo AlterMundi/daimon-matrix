@@ -526,23 +526,27 @@ read; with one, and the reader's signed cursor, it gives one page in the
 
 - The asker MUST be a current member, judged by the rule that decides who is sent
   a message, including a published removal not adopted yet. It is judged before
-  the page is made and again before it is given.
+  the page is made and again before anything is given, an error included.
 - Whoever may not read, whatever the cause, and whoever names a source that is not
   readable, MUST get one same answer, byte for byte.
 - A being that is a member of more than one tribe serves nothing here: a
   publication does not say for which tribe it is.
 - Only the responder's own `tribe-shared` publications are given, with the claim
-  each one rests on. Since a cursor names all that its author holds of a source, a
-  source that also holds anything else is withheld whole, and a reader does not
-  ask about a source of which it holds anything else. A withdrawal is told only to
-  who had the publication.
+  each one rests on. A cursor is signed whole and names all that its author holds
+  of a source, so it travels, in either direction, only when every row of it is for
+  who receives it: a `tribe-shared` publication, the claim that backs it, what is
+  that being's own, or the end of something that its own cursor shows it had.
+  Otherwise the source is withheld whole. A withdrawal, then, is told only to who
+  had the publication, who asks for it without finding it in the list.
+- What a page may say and the cursor that goes in it are decided over one snapshot,
+  and the page is not given if the source changed since.
 - Who signed each record is verified with the authority that the host's mailbox
   adopted for that member, in every epoch of it. A ledger configured for the same
   being does not decide against it.
 - The answer is signed by the mailbox key and bound to the request. Its size has
   one limit, the same on both sides, and an answer that is cut is a failure.
 - The host keeps nothing of a request: no mail, retry, echo or record, and nobody
-  is woken. Readings have their own limit, apart from the intake of messages.
+  is woken. A refused one does not make it read its peers sooner. Readings have their own limit, apart from the intake of messages.
 - The reader does not repeat what failed. What it brings goes through `incoming`
   and `pull` to quarantine; promotion stays a decision of its own.
 

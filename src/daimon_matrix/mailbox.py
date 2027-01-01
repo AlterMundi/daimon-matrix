@@ -81,6 +81,8 @@ ENVELOPE_FIELDS = {
 MAX_BACKOFF_SECONDS = 3600.0
 # Consumed payloads stay readable this long after the integrator took them.
 TAKEN_RETENTION_MS = 30 * 24 * 3600 * 1000
+# What can be true of a genuine author whose newer publication was not read yet.
+_MAYBE_NEWER = {"sender_address_unbound", "sender_not_member", "unknown_author"}
 INTAKE_PATH = "/dm-mailbox/v1/intake"
 # What this being published for its tribe, read by a member (published_reading.py).
 PUBLISHED_PATH = "/dm-mailbox/v1/published"
@@ -509,8 +511,16 @@ class Mailbox:
         body = dict(wire["envelope"]) if isinstance(wire["envelope"], Mapping) else None
         _check_shape(body)
         assert body is not None
-        self.check_author(body, wire["signature"])
         author = body["author"]
+        try:
+            self.check_author(body, wire["signature"])
+        except MailboxError as error:
+            if error.code in _MAYBE_NEWER:
+                # Possibly of a body, a member or an address that this host has
+                # not adopted yet: retryable, and the directory is asked to
+                # refresh. Only for a message, which its sender sends again.
+                self._unknown(author["being_ref"])
+            raise
         if (
             len(payload) > self.limits.payload_bytes
             or body["payload_bytes"] > self.limits.payload_bytes
@@ -592,16 +602,13 @@ class Mailbox:
 
         The one check of a signed envelope, whatever it carries: a message to keep
         (`intake`) or a request to read (`published_reading`). `schema` is in what
-        is signed, so neither serves as the other.
+        is signed, so neither serves as the other. It only looks.
         """
         if body["to"] != self.address:
             raise MailboxError("wrong_mailbox")
         author = body["author"]
         bound = self.directory.address_being(body["from"])
         if bound is None:
-            # Possibly served by a body of a newer authority this host has not
-            # adopted yet: retryable, and the directory is asked to refresh.
-            self._unknown(author["being_ref"])
             raise MailboxError("sender_address_unbound")
         if bound != author["being_ref"]:
             raise MailboxError("unknown_sender_address")
@@ -611,14 +618,11 @@ class Mailbox:
             # /we is the being's own lane: only its own bodies speak on it.
             raise MailboxError("we_foreign_being")
         if not self._member(author["being_ref"], tribe):
-            # Possibly admitted where this host has not adopted it yet.
-            self._unknown(author["being_ref"])
             raise MailboxError("sender_not_member")
         if tribe is not None and (own is None or not self._member(own, tribe)):
             raise MailboxError("recipient_not_member")
         key = self.directory.author_key(author["being_ref"], author["embodiment_id"])
         if key is None:
-            self._unknown(author["being_ref"])
             raise MailboxError("unknown_author")
         if not _verified(key, body["schema"], body, signature):
             raise MailboxError("bad_signature")

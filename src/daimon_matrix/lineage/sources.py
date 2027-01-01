@@ -17,7 +17,7 @@ import sqlite3
 import stat
 import threading
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence, Set
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from functools import wraps
@@ -2951,61 +2951,118 @@ class SourceRegistry:
             raise SourceError("source_continuation_hash_mismatch")
         return copy.deepcopy(dict(row))
 
-    def _tribe_view(self) -> tuple[dict[str, dict[str, Any]], set[str]]:
-        """Each source with what this being holds of it that not every member may
-        read, and those where it published something for the tribe itself.
+    def _withheld_for_tribe(
+        self,
+        envelope: Mapping[str, Any],
+        *,
+        peer: str | None = None,
+        known: Set[str] = frozenset(),
+    ) -> str | None:
+        """Why this signed cursor cannot travel to a member, or None if it can.
 
-        A cursor names everything held of its source: one with anything else in it
-        is not served, nor asked about, whole or in part.
+        It is signed whole and names everything held of its source, so each row
+        has to be for that member: what is published for the tribe with the claim
+        that backs it, what is its own (`peer`), and how what it already had ends
+        (`known`, the events that its own cursor names).
         """
         events = self._events()
-        rows: dict[str, dict[str, Any]] = {}
-        own: set[str] = set()
-        claims_used: set[str] = set()
-        for lane in self._publication_lanes(events).values():
-            for event in lane.events:
-                payload = event["payload"]
-                row = rows.setdefault(payload["source_id"], {"withheld": None})
-                if payload["action"] == "publish":
-                    claims_used.add(payload["publisher_claim_event_id"])
-                    if payload["classification"] != "tribe-shared":
-                        row["withheld"] = "holds_another_classification"
-                    elif payload["publisher_me_id"] == self.local_me_id:
-                        own.add(payload["source_id"])
-        for lane in self._claim_lanes(events, check_content=False).values():
-            identifiers = {event["event_id"] for event in lane.events}
-            for event in lane.events[:1]:
-                row = rows.setdefault(event["payload"]["source_id"], {"withheld": None})
-                if not identifiers & claims_used and row["withheld"] is None:
-                    row["withheld"] = "holds_a_claim_alone"
-        return rows, own
+        publications = self._publication_lanes(events)
+        claims = self._claim_lanes(events, check_content=False)
+        backing: set[str] = set()
+        for row in self._envelope_rows(envelope, "publication"):
+            lane = publications.get(row["publication_id"])
+            if lane is None:
+                return "source_cursor_stale"
+            if row["publisher_me_id"] != peer:
+                if any(
+                    event["payload"]["action"] == "publish"
+                    and event["payload"]["classification"] != "tribe-shared"
+                    for event in lane.events
+                ):
+                    return "holds_another_classification"
+                if row["state"] == "forked":
+                    return "holds_a_fork"
+                if row["state"] == "tombstoned" and not known & {
+                    event["event_id"] for event in lane.events
+                }:
+                    return "holds_a_withdrawal"
+            if row["state"] == "published" and lane.current is not None:
+                backing.add(lane.current["payload"]["publisher_claim_event_id"])
+        for row in self._envelope_rows(envelope, "claim"):
+            if row["claimant_me_id"] == peer or row["event_id"] in backing | known:
+                continue
+            claim = claims.get(row["claim_series_id"])
+            if (
+                claim is None
+                or row["state"] != "retracted"
+                or not known & {event["event_id"] for event in claim.events}
+            ):
+                return "holds_a_claim_alone"
+        return None
+
+    @staticmethod
+    def _envelope_rows(envelope: Mapping[str, Any], kind: str) -> list[dict[str, Any]]:
+        return [
+            row for page in envelope[f"{kind}_pages"] for row in page["page"]["rows"]
+        ]
+
+    def _published_by(
+        self, being_ref: str, classification: str
+    ) -> dict[str, dict[str, str]]:
+        """The sources where a being published something so, withdrawn or not."""
+        return {
+            event["payload"]["source_id"]: {
+                "source_core_hash": event["payload"]["source_id"].rsplit(":", 1)[1],
+                "source_id": event["payload"]["source_id"],
+            }
+            for lane in self._publication_lanes(self._events()).values()
+            for event in lane.events
+            if event["payload"]["publisher_me_id"] == being_ref
+            and event["payload"]["classification"] == classification
+        }
 
     @_serialized_source_operation
-    def tribe_only(self, selector: Mapping[str, Any]) -> bool:
-        """Whether all that is held here of a source may be read by any member."""
-        identifier = validate_source_selector(selector)["source_id"]
-        found = self._tribe_view()[0].get(identifier)
-        return found is None or found["withheld"] is None
+    def tribe_held(self, member: str) -> list[dict[str, str]]:
+        """The sources of which this being has something that a member published
+        for the tribe: of a withdrawal only who had it is told."""
+        return list(self._published_by(member, "tribe-shared").values())
+
+    @_serialized_source_operation
+    def tribe_cursor(
+        self, selector: Mapping[str, Any], *, peer: str, signer: Any
+    ) -> dict[str, Any]:
+        """This being's cursor to ask a member about a source, if all that it
+        names may be told to that member."""
+        try:
+            found = self.latest_cursor(selector)
+        except SourceError as error:
+            if error.code != "source_cursor_stale":
+                raise
+            found = None
+        if found is None:
+            made = self.create_cursor(selector, signer=signer)
+            found = self.cursor_envelope(made["event"])
+        if self._withheld_for_tribe(found, peer=peer) is not None:
+            raise SourceError("source_holds_more")
+        return found
 
     @_serialized_source_operation
     def tribe_sources(self) -> dict[str, Any]:
-        """The sources where this being published for its tribe: those that a
+        """The sources where this being published for its tribe: those that any
         member can read now, and the others with why not."""
-        rows, own = self._tribe_view()
         sources: list[dict[str, str]] = []
         withheld: list[dict[str, str]] = []
-        for identifier in sorted(own):
-            selector = {
-                "source_core_hash": identifier.rsplit(":", 1)[1],
-                "source_id": identifier,
-            }
-            reason = rows[identifier]["withheld"]
-            if reason is None:
-                try:
-                    if self.latest_cursor(selector) is None:
-                        reason = "source_cursor_missing"
-                except SourceError as error:
-                    reason = error.code
+        found = self._published_by(self.local_me_id, "tribe-shared")
+        for identifier, selector in sorted(found.items()):
+            try:
+                cursor = self.latest_cursor(selector)
+                reason = (
+                    "source_cursor_missing"
+                    if cursor is None
+                    else self._withheld_for_tribe(cursor)
+                )
+            except SourceError as error:
+                reason = error.code
             if reason is None:
                 sources.append(selector)
             else:
@@ -3013,14 +3070,59 @@ class SourceRegistry:
         return {"sources": sources, "withheld": withheld}
 
     @_serialized_source_operation
-    def tribe_diff(self, /, **request: Any) -> dict[str, Any]:
+    def tribe_diff(
+        self,
+        /,
+        *,
+        selector: Mapping[str, Any],
+        requester_me_id: str,
+        requester_cursor: Mapping[str, Any],
+        **request: Any,
+    ) -> dict[str, Any] | None:
         """The page for a member, with only what this being published for the
-        tribe. Whether the asker is one is decided before, by who serves it."""
+        tribe, or None when there is nothing here for that member.
+
+        Whether the asker is a member is decided by who serves it. What it may be
+        told is decided here over the same cursor that goes in the page.
+        """
+        _, known = self._verify_cursor_envelope(
+            requester_cursor,
+            expected_source_id=selector["source_id"],
+            expected_observer=requester_me_id,
+        )
+        try:
+            cursor = self.latest_cursor(selector)
+        except SourceError:
+            return None
+        if (
+            cursor is None
+            or selector["source_id"]
+            not in self._published_by(self.local_me_id, "tribe-shared")
+            or self._withheld_for_tribe(cursor, peer=requester_me_id, known=known)
+        ):
+            return None
         self._for_tribe = True
         try:
-            return self.diff(**request, closure_mode="selected-source-v1")
+            return self.diff(
+                selector=selector,
+                requester_me_id=requester_me_id,
+                requester_cursor=requester_cursor,
+                closure_mode="selected-source-v1",
+                **request,
+            )
         finally:
             self._for_tribe = False
+
+    @_serialized_source_operation
+    def still_offered(self, page: Mapping[str, Any]) -> bool:
+        """Whether nothing changed in a source since a page of it was made."""
+        try:
+            cursor = self.latest_cursor(page["selector"])
+        except SourceError:
+            return False
+        return (
+            cursor is not None and cursor["event"] == page["responder_cursor"]["event"]
+        )
 
     @_serialized_source_operation
     @_authorized_source_disclosure
@@ -3162,10 +3264,7 @@ class SourceRegistry:
                 ):
                     continue
             elif state == "tombstoned":
-                if self._for_tribe and not known_event_ids & {
-                    event["event_id"] for event in lane.events
-                }:
-                    continue  # withdrawn before this member ever had it
+                pass
             else:
                 continue
             try:
