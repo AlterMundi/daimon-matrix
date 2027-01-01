@@ -17,7 +17,7 @@ import sqlite3
 import stat
 import threading
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence, Set
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from functools import wraps
@@ -106,6 +106,7 @@ AUTHOR_ASSERTIONS: Final = frozenset(
     {"cryptographic", "publisher-declared", "source-metadata", "unattributed"}
 )
 IMPORT_DECISIONS: Final = frozenset({"quarantined", "promoted", "rejected"})
+NOT_OFFERED: Final = ["rejected:no-longer-offered"]
 
 _SOURCE_ID = re.compile(r"^dm:source:v0:[A-Za-z0-9_-]{43}$")
 _CONTENT_ID = re.compile(r"^dm:source-content:v0:[A-Za-z0-9_-]{43}$")
@@ -1378,6 +1379,10 @@ class SourceCAS:
                 "event_id TEXT NOT NULL, event_hash TEXT NOT NULL, "
                 "event_json BLOB NOT NULL, "
                 "PRIMARY KEY(event_id, event_hash)) WITHOUT ROWID;"
+                "CREATE TABLE IF NOT EXISTS source_readings ("
+                "member TEXT NOT NULL, source_id TEXT NOT NULL, "
+                "read_at_ms INTEGER NOT NULL, "
+                "PRIMARY KEY(member, source_id)) WITHOUT ROWID;"
             )
         os.chmod(self.path, 0o600)
 
@@ -2954,52 +2959,40 @@ class SourceRegistry:
             raise SourceError("source_continuation_hash_mismatch")
         return copy.deepcopy(dict(row))
 
-    def _withheld_for_tribe(
-        self,
-        envelope: Mapping[str, Any],
-        *,
-        peer: str | None = None,
-        known: Set[str] = frozenset(),
-    ) -> str | None:
+    def _withheld_for_tribe(self, envelope: Mapping[str, Any]) -> str | None:
         """Why this signed cursor cannot travel to a member, or None if it can.
 
         It is signed whole and names everything held of its source, so each row
-        has to be for that member: what is published for this tribe with the claim
-        that backs it, what is its own (`peer`), and how what it already had ends
-        (`known`, the events that its own cursor names).
+        has to be for the tribe: what was published for it, still offered or
+        withdrawn, and the claims that those publications rest on.
         """
         events = self._events()
         publications = self._publication_lanes(events)
         claims = self._claim_lanes(events, check_content=False)
-        backing: set[str] = set()
+        named: set[str] = set()
         for row in self._envelope_rows(envelope, "publication"):
             lane = publications.get(row["publication_id"])
             if lane is None:
                 return "source_cursor_stale"
-            if row["publisher_me_id"] != peer:
-                if any(
-                    event["payload"]["action"] == "publish"
-                    and event["payload"]["classification"] != "tribe-shared"
-                    for event in lane.events
-                ):
-                    return "holds_another_classification"
-                if row["state"] == "forked":
-                    return "holds_a_fork"
-                if not known & {event["event_id"] for event in lane.events}:
-                    if row["state"] == "tombstoned":
-                        return "holds_a_withdrawal"
-                    if not self.tribe_author(row["publisher_me_id"]):
-                        return "holds_what_may_be_of_another_tribe"
-            if row["state"] == "published" and lane.current is not None:
-                backing.add(lane.current["payload"]["publisher_claim_event_id"])
+            if any(
+                event["payload"]["action"] == "publish"
+                and event["payload"]["classification"] != "tribe-shared"
+                for event in lane.events
+            ):
+                return "holds_another_classification"
+            if row["state"] == "forked":
+                return "holds_a_fork"
+            if not self.tribe_author(row["publisher_me_id"]):
+                return "holds_what_may_be_of_another_tribe"
+            named |= {
+                event["payload"]["publisher_claim_event_id"] for event in lane.events
+            }
         for row in self._envelope_rows(envelope, "claim"):
-            if row["claimant_me_id"] == peer or row["event_id"] in backing | known:
-                continue
             claim = claims.get(row["claim_series_id"])
-            if (
+            if row["event_id"] not in named and (
                 claim is None
                 or row["state"] != "retracted"
-                or not known & {event["event_id"] for event in claim.events}
+                or not named & {event["event_id"] for event in claim.events}
             ):
                 return "holds_a_claim_alone"
         return None
@@ -3028,32 +3021,8 @@ class SourceRegistry:
     @_serialized_source_operation
     def tribe_held(self, member: str) -> list[dict[str, str]]:
         """The sources of which this being has something that a member published
-        for the tribe: of a withdrawal only who had it is told."""
+        for the tribe: it asks about them too, in the list of today or not."""
         return list(self._published_by(member, "tribe-shared").values())
-
-    @_serialized_source_operation
-    def tribe_cursor(
-        self, selector: Mapping[str, Any], *, peer: str, signer: Any
-    ) -> dict[str, Any]:
-        """This being's cursor to ask a member about a source, if all that it
-        names may be told to that member."""
-        try:
-            found = self.latest_cursor(selector)
-        except SourceError as error:
-            if error.code != "source_cursor_stale":
-                raise
-            found = None
-        if found is None:
-            made = self.create_cursor(selector, signer=signer)
-            found = self.cursor_envelope(made["event"])
-        if self._withheld_for_tribe(found, peer=peer) is not None:
-            raise SourceError("source_holds_more")
-        return found
-
-    @_serialized_source_operation
-    def may_tell(self, cursor: Mapping[str, Any], *, peer: str) -> bool:
-        """Whether this cursor can still go to a member, now that it leaves."""
-        return self._withheld_for_tribe(cursor, peer=peer) is None
 
     @_serialized_source_operation
     def tribe_sources(self) -> dict[str, Any]:
@@ -3085,20 +3054,15 @@ class SourceRegistry:
         *,
         selector: Mapping[str, Any],
         requester_me_id: str,
-        requester_cursor: Mapping[str, Any],
         **request: Any,
     ) -> dict[str, Any] | None:
-        """The page for a member, with only what this being published for the
-        tribe, or None when there is nothing here for that member.
+        """A page of all that this being offers to the tribe of a source, or None
+        when there is nothing here for a member.
 
-        Whether the asker is a member is decided by who serves it. What it may be
-        told is decided here over the same cursor that goes in the page.
+        Whether the asker is a member is decided by who serves it. Each reading
+        is whole: what the reader has is neither asked nor looked up. What was
+        withdrawn is a row of the cursor, with its state and without its content.
         """
-        _, known = self._verify_cursor_envelope(
-            requester_cursor,
-            expected_source_id=selector["source_id"],
-            expected_observer=requester_me_id,
-        )
         try:
             cursor = self.latest_cursor(selector)
         except SourceError:
@@ -3107,7 +3071,7 @@ class SourceRegistry:
             cursor is None
             or selector["source_id"]
             not in self._published_by(self.local_me_id, "tribe-shared")
-            or self._withheld_for_tribe(cursor, peer=requester_me_id, known=known)
+            or self._withheld_for_tribe(cursor) is not None
         ):
             return None
         self._for_tribe = True
@@ -3115,7 +3079,11 @@ class SourceRegistry:
             return self.diff(
                 selector=selector,
                 requester_me_id=requester_me_id,
-                requester_cursor=requester_cursor,
+                requester_cursor={
+                    "observer_me_id": requester_me_id,
+                    "schema": "dm.source-empty-cursor/v0",
+                    "source_id": selector["source_id"],
+                },
                 closure_mode="selected-source-v1",
                 **request,
             )
@@ -3132,6 +3100,168 @@ class SourceRegistry:
         return (
             cursor is not None and cursor["event"] == page["responder_cursor"]["event"]
         )
+
+    @_serialized_source_operation
+    def take_offered(
+        self, page: Mapping[str, Any], *, operation_id: str, signer: Any
+    ) -> list[dict[str, Any]]:
+        """Land in quarantine what is new in a page of a whole reading.
+
+        What this being had already is recognized here and writes nothing. It
+        gives the outcome of what is new and of what could not be taken.
+        """
+        normalized = self._validate_diff_bundle(page)
+        self._verify_cursor_envelope(
+            normalized["responder_cursor"],
+            expected_source_id=normalized["selector"]["source_id"],
+            expected_observer=normalized["responder_me_id"],
+        )
+        if not normalized["items"]:
+            return []
+        try:
+            cursor = self.latest_cursor(normalized["selector"])
+        except SourceError as error:
+            if error.code != "source_cursor_stale":
+                raise
+            cursor = None
+        if cursor is None:
+            self.create_cursor(normalized["selector"], signer=signer)
+        preview = self.incoming(normalized, whole=True)
+        events = self._events()
+        held = {event["event_id"] for event in events}
+        imports = self._import_lanes(events)
+        new = set()
+        for item, result in zip(normalized["items"], preview["results"], strict=True):
+            lane = imports.get(import_series_id(self.local_me_id, item["series_id"]))
+            if result["outcome"] not in {"incomplete", "rejected"} and (
+                any(event["event_id"] not in held for event in item["events"])
+                or (
+                    result["outcome"] == "already-present"
+                    and (lane is None or self._not_offered(lane))
+                )
+            ):
+                new.add(item["series_id"])
+        outcomes = preview["results"]
+        if new:
+            outcomes = self.pull(
+                operation_id=operation_id,
+                bundle=normalized,
+                preview=preview,
+                signer=signer,
+                whole=True,
+            )["outcomes"]
+        return [
+            row
+            for row in outcomes
+            if row["series_id"] in new or row["outcome"] != "already-present"
+        ]
+
+    @staticmethod
+    def _not_offered(lane: _Lane) -> bool:
+        return (
+            lane.current is not None
+            and lane.current["payload"]["reason_codes"] == NOT_OFFERED
+        )
+
+    @_serialized_source_operation
+    def close_reading(
+        self,
+        selector: Mapping[str, Any],
+        *,
+        member: str,
+        offered: Collection[str],
+        responder_cursor: Mapping[str, Any],
+        signer: Any,
+    ) -> list[dict[str, Any]]:
+        """After a whole reading: what this being took of that member and did not
+        come is no longer offered, and is not in use until it is again.
+
+        It gives all that is so today, each with the last whole reading where it
+        was. Only who has the author's word that the reading was whole calls this.
+        """
+        now = int(self.clock())
+        identifier = selector["source_id"]
+        before = self.last_whole_reading(member, identifier)
+        ended = {
+            row["publication_id"]
+            for row in self._envelope_rows(responder_cursor, "publication")
+            if row["state"] == "tombstoned"
+        }
+        events = self._events()
+        imports = self._import_lanes(events)
+        found = []
+        for series, lane in sorted(self._publication_lanes(events).items()):
+            shared = [
+                event["payload"]
+                for event in lane.events
+                if event["payload"]["classification"] == "tribe-shared"
+            ]
+            decided = imports.get(import_series_id(self.local_me_id, series))
+            if (
+                not shared
+                or series in offered
+                or shared[-1]["publisher_me_id"] != member
+                or shared[-1]["source_id"] != identifier
+                or decided is None
+                or decided.current is None
+            ):
+                continue
+            decision = decided.current
+            if not self._not_offered(decided):
+                if decision["payload"]["decision"] == "rejected":
+                    continue  # this being had refused it already
+                policy_ref = self.cas.put_json(
+                    {
+                        "last_offered_at_ms": before,
+                        "mode": "no-longer-offered",
+                        "responder_cursor_hash": responder_cursor["event"][
+                            "content_hash"
+                        ],
+                        "schema": "daimon-source-import-policy/v0",
+                        "target_memory_category": None,
+                    },
+                    "application/vnd.daimon.source-import-policy.v0+json",
+                )
+                decision = self.append_import_decision(
+                    {
+                        **copy.deepcopy(decision["payload"]),
+                        "decided_at_ms": now,
+                        "decision": "rejected",
+                        "decision_sequence": decision["payload"]["decision_sequence"]
+                        + 1,
+                        "policy_ref": policy_ref,
+                        "previous_decision_event_id": decision["event_id"],
+                        "reason_codes": list(NOT_OFFERED),
+                        "target_memory_category": None,
+                    },
+                    signer=signer,
+                )
+            policy = self.cas.get_json(decision["payload"]["policy_ref"])
+            found.append(
+                {
+                    "publication_id": series,
+                    "source_uri": shared[-1]["source_uri"],
+                    "change": "withdrawn" if series in ended else "not_offered",
+                    "last_offered_at_ms": policy["last_offered_at_ms"],
+                    "noticed_at_ms": decision["payload"]["decided_at_ms"],
+                }
+            )
+        with self.cas._database() as database:
+            database.execute(
+                "INSERT OR REPLACE INTO source_readings VALUES (?, ?, ?)",
+                (member, identifier, now),
+            )
+        return found
+
+    @_serialized_source_operation
+    def last_whole_reading(self, member: str, source_identifier: str) -> int | None:
+        self.cas.initialize()
+        with self.cas._database() as database:
+            row = database.execute(
+                "SELECT read_at_ms FROM source_readings WHERE member=? AND source_id=?",
+                (member, source_identifier),
+            ).fetchone()
+        return None if row is None else int(row["read_at_ms"])
 
     @_serialized_source_operation
     @_authorized_source_disclosure
@@ -3273,7 +3403,8 @@ class SourceRegistry:
                 ):
                     continue
             elif state == "tombstoned":
-                pass
+                if self._for_tribe:
+                    continue  # its row in the cursor says it, without content
             else:
                 continue
             try:
@@ -3750,8 +3881,14 @@ class SourceRegistry:
         return normalized["content_id"] in blobs or self.cas.has(normalized)
 
     @_serialized_source_operation
-    def incoming(self, bundle: Mapping[str, Any]) -> dict[str, Any]:
-        """Preview one bundle without any durable write, fetch, or cursor advance."""
+    def incoming(
+        self, bundle: Mapping[str, Any], *, whole: bool = False
+    ) -> dict[str, Any]:
+        """Preview one bundle without any durable write, fetch, or cursor advance.
+
+        `whole` is only for a page of a reading that names no cursor of this being
+        (`take_offered`): it lands by itself over the cursor of now.
+        """
 
         normalized = self._validate_diff_bundle(bundle)
         if normalized["requester_me_id"] != self.local_me_id:
@@ -3766,14 +3903,18 @@ class SourceRegistry:
         )
         local_cursor = self.latest_cursor(
             normalized["selector"],
-            require_current=normalized["page_index"] == 0,
+            require_current=whole or normalized["page_index"] == 0,
         )
         local_cursor_hash = (
             None if local_cursor is None else local_cursor["event"]["content_hash"]
         )
-        if local_cursor_hash != normalized["requester_cursor_hash"]:
+        if (None if whole else local_cursor_hash) != normalized[
+            "requester_cursor_hash"
+        ]:
             raise SourceError("source_incoming_cursor_stale", retryable=True)
-        prefix = self._committed_page_prefix(normalized, local_cursor_hash)
+        prefix = (
+            [] if whole else self._committed_page_prefix(normalized, local_cursor_hash)
+        )
         if prefix:
             assert local_cursor is not None
             expected_source_events = self._cursor_source_event_ids(local_cursor)
@@ -4261,6 +4402,7 @@ class SourceRegistry:
                     and existing.current is not None
                     and existing.current["payload"]["publication_event_id"]
                     == publication["event_id"]
+                    and not self._not_offered(existing)
                 ):
                     decisions.append(copy.deepcopy(dict(existing.current)))
                     continue
@@ -4303,6 +4445,7 @@ class SourceRegistry:
         bundle: Mapping[str, Any],
         preview: Mapping[str, Any],
         signer: Any,
+        whole: bool = False,
         _fault_after_stage: str | None = None,
     ) -> dict[str, Any]:
         """Crash-resumably land a preview in quarantine, never promotion."""
@@ -4317,7 +4460,7 @@ class SourceRegistry:
         with self._intake_lock():
             journal = self._intake_row(operation)
             if journal is None:
-                fresh = self.incoming(normalized_bundle)
+                fresh = self.incoming(normalized_bundle, whole=whole)
                 if fresh != normalized_preview:
                     raise SourceError("source_pull_preview_stale", retryable=True)
                 # Empty unsigned cursors support preview only. Refuse before
@@ -4416,8 +4559,9 @@ class SourceRegistry:
             # A continuation page is one durable prefix of a frozen diff.  Its
             # starting cursor must remain current so the next content-bound
             # page can still be previewed.  Only the terminal page advances the
-            # receiver cursor over the complete accepted prefix.
-            if normalized_bundle["continuation"] is None:
+            # receiver cursor over the complete accepted prefix. A page of a whole
+            # reading names no starting cursor, and advances it by itself.
+            if whole or normalized_bundle["continuation"] is None:
                 achieved = self.create_cursor(
                     normalized_bundle["selector"],
                     signer=signer,

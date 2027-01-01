@@ -38,7 +38,7 @@ from daimon_matrix.published_reading import (
     REQUEST_SCHEMA,
     PublishedReading,
 )
-from daimon_matrix.sources import SourceError
+from daimon_matrix.sources import SourceError, import_series_id
 from daimon_matrix.tribe_membership import sign_removal
 from daimon_matrix.weave import EventSigner
 from tests.test_dm022_ledger import NOW, signing_descriptor
@@ -85,6 +85,7 @@ class PublishedReadingTests(Fixture):
         ):
             registry.known_ledgers = {registry.local_me_id: registry.ledger}
             registry.disclosure_authorizer = None
+            registry.clock = lambda: self.now
         self.urls: dict[str, str] = {}
         self.directories: dict[str, LaneDirectory] = {}
         self.mailboxes: dict[str, Mailbox] = {}
@@ -203,7 +204,6 @@ class PublishedReadingTests(Fixture):
             "tribe_ref": OUR_TRIBE,
             "expires_at_ms": self.now + REQUEST_LIFE_MS,
             "selector": None,
-            "cursor": None,
             "continuation": None,
             **changes,
         }
@@ -224,7 +224,7 @@ class PublishedReadingTests(Fixture):
         [source] = found["sources"]
         [publication] = source["publications"]
         self.assertEqual(publication["publication_id"], payload["publication_id"])
-        self.assertEqual(publication["change"], "published")
+        self.assertEqual(source["not_offered"], [])
         self.assertEqual(publication["outcome"], "admitted-to-quarantine")
         registry = self.journey.receiver_registry
         status = registry.status(self.journey.selector)
@@ -236,14 +236,22 @@ class PublishedReadingTests(Fixture):
         )
         # Nothing new, nothing told; and nothing of it is in any mailbox.
         self.assertEqual(self.read()["sources"][0]["publications"], [])
+        offered_at, self.now = self.now, self.now + 1000
         self.withdraw(event, payload)
-        [source] = self.read()["sources"]
-        self.assertEqual(
-            [(row["change"], row["publication_id"]) for row in source["publications"]],
-            [("withdrawn", payload["publication_id"])],
-        )
-        status = registry.status(self.journey.selector)
-        self.assertEqual(status["publications"][0]["state"], "tombstoned")
+        ended = {
+            "publication_id": payload["publication_id"],
+            "source_uri": payload["source_uri"],
+            "change": "withdrawn",
+            "last_offered_at_ms": offered_at,
+            "noticed_at_ms": self.now,
+        }
+        for _ in range(2):
+            [source] = self.read()["sources"]
+            self.assertEqual(source["publications"], [])
+            self.assertEqual(source["not_offered"], [ended])
+            self.assertEqual(source["last_whole_reading_ms"], self.now)
+            self.now += 1000
+        self.assertEqual(self.decision(payload)["decision"], "rejected")
         for mailbox in self.mailboxes.values():
             self.assertEqual(mailbox.messages(), [])
 
@@ -271,23 +279,31 @@ class PublishedReadingTests(Fixture):
             (source["state"], source["reason"], len(source["publications"])),
             ("not_read", "more_another_day", 2),
         )
+        self.assertEqual(
+            (source["not_offered"], source["last_whole_reading_ms"]), (None, None)
+        )
         with patch.object(published_reading, "ITEMS", 1):
             [source] = self.read()["sources"]
-        self.assertEqual((source["state"], source["reason"]), ("read", None))
-        status = journey.receiver_registry.status(journey.selector)
-        self.assertEqual(
-            [row["state"] for row in status["publications"]], ["published"] * 3
-        )
+            self.assertEqual((source["state"], source["reason"]), ("read", None))
+            self.assertEqual(len(source["publications"]), 1)
+            status = journey.receiver_registry.status(journey.selector)
+            self.assertEqual(
+                [row["state"] for row in status["publications"]], ["published"] * 3
+            )
+            # And what was had already writes nothing, in however many pages.
+            before = len(journey.receiver_registry._events())
+            self.assertEqual(self.read()["sources"][0]["publications"], [])
+            self.assertEqual(len(journey.receiver_registry._events()), before)
+
+    def decision(self, payload: Any) -> Any:
+        """What the reader decided last about a publication."""
+        registry = self.journey.receiver_registry
+        series = import_series_id(self.newcomer.ref, payload["publication_id"])
+        return registry._import_lanes(registry._events())[series].current["payload"]
 
     def asked_for(self, selector: Any = None) -> dict[str, Any]:
         """A genuine request for one source, as the reader makes it."""
-        selector = selector or self.journey.selector
-        return self.request(
-            selector=selector,
-            cursor=self.journey.receiver_registry.tribe_cursor(
-                selector, peer=self.member.ref, signer=self.journey.receiver.signer
-            ),
-        )
+        return self.request(selector=selector or self.journey.selector)
 
     def claim(self, sequence: int, predecessor: Any, action: str) -> Any:
         event, _, _ = self.journey.claim(
@@ -299,13 +315,52 @@ class PublishedReadingTests(Fixture):
         self.cursor()
         return event
 
-    def test_what_was_withdrawn_before_is_not_told_to_who_never_had_it(self) -> None:
-        self.withdraw(*self.publish())
-        self.assertEqual(self.read()["sources"], [])
-        # Nor by the cursor that would go with an empty page.
-        self.assertEqual(self.answered(self.asked_for()), DENIED)
+    def test_a_withdrawal_is_for_the_tribe_and_carries_no_content(self) -> None:
+        event, payload = self.publish()
+        self.withdraw(event, payload)
         own = self.sides[self.AUTHOR].read(self.member.ref, str(uuid.uuid4()))
-        self.assertEqual(own["withheld"][0]["reason"], "holds_a_withdrawal")
+        self.assertEqual(
+            (own["sources"], own["withheld"]), ([self.journey.selector], [])
+        )
+        # Who never had it can read the source, and there is nothing to bring.
+        [source] = self.read()["sources"]
+        self.assertEqual(
+            (source["state"], source["publications"], source["not_offered"]),
+            ("read", [], []),
+        )
+        self.assertEqual(self.journey.receiver_registry._events(), [])
+        answer = self.answered(self.asked_for())[1]["answer"]
+        self.assertEqual(answer["page"]["items"], [])
+        [row] = answer["page"]["responder_cursor"]["publication_pages"][0]["page"][
+            "rows"
+        ]
+        self.assertEqual(
+            (row["publication_id"], row["state"]),
+            (payload["publication_id"], "tombstoned"),
+        )
+        sent = json.dumps(answer)
+        for told in (payload["source_uri"], payload["content_ref"]["content_id"]):
+            self.assertNotIn(told, sent)
+
+    def test_a_withdrawal_leaves_the_rest_of_its_source_readable(self) -> None:
+        event, payload = self.publish()
+        claim = self.journey.publisher_registry._event(
+            payload["publisher_claim_event_id"]
+        )
+        _, other = self.journey.publish(
+            claim,
+            classification="tribe-shared",
+            source_uri="hmk://dm081-synthetic/chapters/2",
+        )
+        self.cursor()
+        self.read()
+        self.withdraw(event, payload)
+        [source] = self.read()["sources"]
+        self.assertEqual(
+            [row["publication_id"] for row in source["not_offered"]],
+            [payload["publication_id"]],
+        )
+        self.assertEqual(self.decision(other)["decision"], "quarantined")
 
     def test_who_had_it_is_told_though_its_claim_was_taken_back_too(self) -> None:
         event, payload = self.publish()
@@ -318,8 +373,99 @@ class PublishedReadingTests(Fixture):
         [source] = self.read()["sources"]
         self.assertEqual(source["reason"], None)
         self.assertEqual(
-            [row["change"] for row in source["publications"]], ["withdrawn"]
+            [row["change"] for row in source["not_offered"]], ["withdrawn"]
         )
+
+    def test_only_a_whole_reading_says_that_something_is_gone(self) -> None:
+        event, payload = self.publish()
+        self.read()
+        read_at, self.now = self.now, self.now + 1000
+        self.withdraw(event, payload)
+        side = self.sides[self.READER]
+        ask = side._ask
+
+        def says(change: Any) -> Any:
+            def changed(*args: Any, **what: Any) -> Any:
+                answer = ask(*args, **what)
+                if what.get("selector") is not None:
+                    change(answer)
+                return answer
+
+            return patch.object(side, "_ask", changed)
+
+        def denied(answer: Any) -> None:
+            raise published_reading.NotRead("not_readable")
+
+        def another_source(answer: Any) -> None:
+            answer["page"]["request_event_id"] = str(uuid.uuid4())
+
+        cases = {
+            "invalid_answer": lambda answer: answer.update(closes=False),
+            "not_readable": denied,
+        }
+
+        def not_a_page(answer: Any) -> None:
+            del answer["page"]["continuation"]
+
+        more = [("invalid_answer", each) for each in (another_source, not_a_page)]
+        for reason, change in [*cases.items(), *more]:
+            with says(change):
+                [source] = self.read()["sources"]
+            self.assertEqual((source["state"], source["reason"]), ("not_read", reason))
+            self.assertEqual(
+                (source["not_offered"], source["last_whole_reading_ms"]),
+                (None, read_at),
+            )
+            self.assertEqual(self.decision(payload)["decision"], "quarantined")
+        [source] = self.read()["sources"]
+        self.assertEqual(len(source["not_offered"]), 1)
+
+    def test_what_is_no_longer_offered_is_not_used_until_it_is_again(self) -> None:
+        _, payload = self.publish()
+        self.read()
+        registry = self.journey.receiver_registry
+        signer = self.journey.receiver.signer
+        policy = registry.cas.put_json({"mode": "test"}, "application/json")
+        now = self.decision(payload)
+        promoted = {
+            **now,
+            "decision": "promoted",
+            "decision_sequence": 1,
+            "policy_ref": policy,
+            "previous_decision_event_id": next(
+                event["event_id"]
+                for event in registry._events()
+                if event["payload"] == now
+            ),
+            "reason_codes": ["promoted:policy-and-review-satisfied"],
+            "target_memory_category": "external-reference",
+        }
+        registry.append_import_decision(promoted, signer=signer)
+        identifier = payload["publication_id"]
+        self.assertTrue(registry.promotion_projection(identifier)["active"])
+        # The author offers it no more, and says nothing of having withdrawn it.
+        with patch.object(
+            self.journey.publisher_registry, "_disclosure_allowed", return_value=False
+        ):
+            [source] = self.read()["sources"]
+        self.assertEqual(
+            [row["change"] for row in source["not_offered"]], ["not_offered"]
+        )
+        with self.assertRaises(SourceError) as error:
+            registry.promotion_projection(identifier)
+        self.assertEqual(error.exception.code, "source_projection_not_promoted")
+        with self.assertRaises(SourceError) as error:
+            registry.promote(
+                publication_identifier=identifier,
+                policy_ref=policy,
+                evidence_snapshot_ref=policy,
+                signer=signer,
+            )
+        self.assertEqual(error.exception.code, "source_import_not_quarantined")
+        # What comes back comes to quarantine, as the first time.
+        [source] = self.read()["sources"]
+        self.assertEqual((len(source["publications"]), source["not_offered"]), (1, []))
+        self.assertEqual(self.decision(payload)["decision"], "quarantined")
 
     def test_a_claim_without_a_publication_is_not_named(self) -> None:
         _, payload = self.publish()
@@ -399,11 +545,14 @@ class PublishedReadingTests(Fixture):
             {"source_core_hash": name, "source_id": f"dm:source:v0:{name}"}
             for name in names
         ]
-        cursor = patch.object(
-            self.journey.receiver_registry, "tribe_cursor", side_effect=SourceError("x")
-        )
+
+        def ask(*_: Any, selector: Any = None, **__: Any) -> Any:
+            if selector is not None:
+                raise SourceError("x")
+            return {"sources": listed}
+
         reached = set()
-        with cursor, patch.object(side, "_ask", lambda *_, **__: {"sources": listed}):
+        with patch.object(side, "_ask", ask):
             for day in range(40):
                 found = side.read(
                     self.member.ref, str(uuid.uuid5(uuid.NAMESPACE_OID, str(day)))
@@ -439,6 +588,25 @@ class PublishedReadingTests(Fixture):
         self.assertEqual(own["state"], "own")
         self.assertEqual(own["sources"], [self.journey.selector])
         self.assertEqual(own["withheld"], [])
+
+    def test_a_page_that_names_no_cursor_lands_only_by_here(self) -> None:
+        self.publish()
+        self.read()
+        registry = self.journey.receiver_registry
+        page = self.answered(self.asked_for())[1]["answer"]["page"]
+        preview = registry.incoming(page, whole=True)
+        for attempt in (
+            lambda: registry.incoming(page),
+            lambda: registry.pull(
+                operation_id=str(uuid.uuid4()),
+                bundle=page,
+                preview=preview,
+                signer=self.journey.receiver.signer,
+            ),
+        ):
+            with self.assertRaises(SourceError) as error:
+                attempt()
+            self.assertEqual(error.exception.code, "source_incoming_cursor_stale")
 
     # --- who may read, and what
 
@@ -533,6 +701,7 @@ class PublishedReadingTests(Fixture):
 
         def hear(endpoint: str, body: bytes, until: float) -> Any:
             asked.append(json.loads(body)["request"])
+            self.crossed = body
             answer = post(endpoint, body, until)
             between(len(asked))
             return answer
@@ -559,7 +728,7 @@ class PublishedReadingTests(Fixture):
 
         found, asked = self.heard(remove)
         self.assertEqual(found["sources"][0]["reason"], "not_a_member")
-        self.assertEqual([each["cursor"] for each in asked], [None])
+        self.assertEqual(len(asked), 1)
 
     def test_each_page_looks_again_at_whom_it_asks(self) -> None:
         _, payload = self.publish()
@@ -584,17 +753,26 @@ class PublishedReadingTests(Fixture):
         self.assertEqual(found["sources"][0]["reason"], "not_a_member")
         self.assertEqual(len(asked), 2)
 
-    def test_a_reader_in_two_tribes_does_not_tell_what_it_published(self) -> None:
+    def test_of_the_reader_goes_out_who_it_is_and_the_source_it_asks(self) -> None:
         self.publish()
         registry = self.directories[self.READER].membership
         registry.pin([self.other_policy])
         registry.adopt(self.admit(self.newcomer, self.READER, tribe=OTHER_TRIBE))
-        # With nothing of its own there it reads as any other member.
-        self.assertEqual(self.read()["state"], "read")
         self.reader_publishes()
+        self.read()
+        mine = self.journey.receiver_registry._events()
         found, asked = self.heard()
-        self.assertEqual(found["sources"][0]["reason"], "source_holds_more")
-        self.assertEqual([each["cursor"] for each in asked], [None])
+        self.assertEqual(found["state"], "read")
+        sent = self.crossed.decode()
+        for each in asked:
+            self.assertEqual(each.keys(), self.request()["request"].keys())
+            self.assertIsNone(each["continuation"])
+        self.assertEqual(asked[-1]["selector"], self.journey.selector)
+        for event in mine:
+            told = [event["event_id"], event["content_hash"]]
+            told.append(event["payload"].get("publication_id", event["event_id"]))
+            for each in told:
+                self.assertNotIn(each, sent)
 
     def test_what_is_not_for_the_tribe_is_not_offered_nor_named(self) -> None:
         self.publish("public")
@@ -624,28 +802,6 @@ class PublishedReadingTests(Fixture):
             ],
         )
         self.assertEqual(self.read()["sources"], [])
-
-    def test_a_reader_does_not_tell_what_else_it_holds_of_the_source(self) -> None:
-        self.publish()
-        asked: list[Any] = []
-        post = published_reading._post
-
-        def heard(endpoint: str, body: bytes, until: float) -> Any:
-            asked.append(json.loads(body)["request"])
-            return post(endpoint, body, until)
-
-        with (
-            patch.object(
-                self.journey.receiver_registry,
-                "_withheld_for_tribe",
-                return_value="holds_another_classification",
-            ),
-            patch.object(published_reading, "_post", heard),
-        ):
-            found = self.read()
-        self.assertEqual(found["state"], "in_part")
-        self.assertEqual(found["sources"][0]["reason"], "source_holds_more")
-        self.assertEqual([each["cursor"] for each in asked], [None])
 
     # --- a request is not a message, and a message is not a request
 

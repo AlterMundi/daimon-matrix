@@ -6,6 +6,10 @@ mail, no retry, no echo, and nobody is woken. What an author published as
 author gives that by publishing so, and takes it away by withdrawing it
 (specs/source-ancestry.md §8.2). Nothing else is served here.
 
+Of the reader goes out who it is and which source it asks for, and nothing more.
+The author says each time all that it offers, and whether that was all: only then
+what the reader has and did not come is no longer offered.
+
 What arrives is data: it goes through the reader's own `incoming` and `pull`,
 into quarantine, and nothing of it is promoted.
 """
@@ -67,8 +71,17 @@ _REQUEST_FIELDS = {
     "tribe_ref",
     "expires_at_ms",
     "selector",
-    "cursor",
     "continuation",
+}
+
+# What ties a page to the ones before it, and to the source it was made from.
+_CHAIN = {
+    "bundle_hash",
+    "continuation",
+    "page_hash",
+    "page_index",
+    "previous_page_hash",
+    "responder_cursor",
 }
 
 
@@ -90,10 +103,9 @@ def _shape(body: Any) -> bool:
         and isinstance(author["embodiment_id"], str)
         and isinstance(body["tribe_ref"], str)
         and type(body["expires_at_ms"]) is int
-        and (body["selector"] is None) == (body["cursor"] is None)
         and all(
             body[k] is None or isinstance(body[k], dict)
-            for k in ("selector", "cursor", "continuation")
+            for k in ("selector", "continuation")
         )
     )
 
@@ -209,7 +221,7 @@ class PublishedReading:
     def _page(self, body: Mapping[str, Any]) -> dict[str, Any] | None:
         if body["selector"] is None:
             offered = self.registry.tribe_sources()["sources"]
-            return {"sources": offered, "page": None}
+            return {"sources": offered, "page": None, "closes": False}
         try:
             selector = validate_source_selector(body["selector"])
         except SourceError:
@@ -218,12 +230,15 @@ class PublishedReading:
             selector=selector,
             request_event_id=body["request_id"],
             requester_me_id=body["author"]["being_ref"],
-            requester_cursor=body["cursor"],
             max_items=ITEMS,
             max_bytes=ITEM_BYTES,
             continuation=body["continuation"],
         )
-        return None if page is None else {"sources": None, "page": page}
+        if page is None:
+            return None
+        # Nothing of the source is left to say after this page.
+        closes = page["continuation"] is None
+        return {"sources": None, "page": page, "closes": closes}
 
     def _stands(self, found: Mapping[str, Any]) -> bool:
         if found["page"] is not None:
@@ -233,7 +248,7 @@ class PublishedReading:
     # --- the reader's side
 
     def read(self, member: str, operation_id: str) -> dict[str, Any]:
-        """Bring what one member published, or withdrew, since the last time.
+        """Bring what one member offers now, and see what it no longer does.
 
         Of this same being it says what others can read, and what not and why.
         """
@@ -263,7 +278,7 @@ class PublishedReading:
             if not isinstance(listed, list):
                 raise NotRead("invalid_answer")
             wanted = [validate_source_selector(value) for value in listed]
-            # What it had of this member and is not offered to all: a withdrawal.
+            # And what it had of this member, listed today or not.
             wanted += [
                 held for held in self.registry.tribe_held(member) if held not in wanted
             ]
@@ -279,10 +294,19 @@ class PublishedReading:
                     "state": "read",
                     "reason": None,
                     "publications": [],
+                    "not_offered": None,
+                    "last_whole_reading_ms": None,
                 }
                 result["sources"].append(row)
                 try:
-                    self._read_source(member, selector, operation_id, ask, pages, row)
+                    try:
+                        self._read_source(
+                            member, selector, operation_id, ask, pages, row
+                        )
+                    finally:
+                        row["last_whole_reading_ms"] = self.registry.last_whole_reading(
+                            member, selector["source_id"]
+                        )
                 except (NotRead, SourceError) as error:
                     row["state"] = "not_read"
                     row["reason"] = (
@@ -323,65 +347,76 @@ class PublishedReading:
         pages: Any,
         row: dict[str, Any],
     ) -> None:
-        if next(pages, None) is None:
-            raise NotRead("more_another_day")
-        # The cursor says all that this being holds of the source: it goes only
-        # when that member may know all of it.
-        cursor = self.registry.tribe_cursor(
-            selector, peer=member, signer=self._event_signer
-        )
-        request_id = str(
-            uuid.uuid5(uuid.UUID(operation_id), cursor["event"]["content_hash"])
-        )
-        continuation = None
-        while True:
-            page = ask(
-                request_id=request_id,
-                selector=selector,
-                cursor=cursor,
-                continuation=continuation,
-            )["page"]
-            changes = self._changes(page, member, selector, request_id)
-            if changes:
-                preview = self.registry.incoming(page)
-                landed = self.registry.pull(
-                    operation_id=str(
-                        uuid.uuid5(uuid.UUID(operation_id), page["bundle_hash"])
-                    ),
-                    bundle=page,
-                    preview=preview,
-                    signer=self._event_signer,
-                )
-                outcomes = {item["series_id"]: item for item in landed["outcomes"]}
-                for change in changes:
-                    outcome = outcomes[change["publication_id"]]
-                    row["publications"].append(
-                        {
-                            **change,
-                            "outcome": outcome["outcome"],
-                            "reason_codes": outcome["reason_codes"],
-                        }
-                    )
-            continuation = page["continuation"]
-            if continuation is None:
-                return
+        request_id = str(uuid.uuid5(uuid.UUID(operation_id), selector["source_id"]))
+        offered: dict[str, str] = {}
+        last: dict[str, Any] | None = None
+        while last is None or last["continuation"] is not None:
             if next(pages, None) is None:
                 raise NotRead("more_another_day")
+            answer = ask(
+                request_id=request_id,
+                selector=selector,
+                continuation=None if last is None else last["continuation"],
+            )
+            page = answer["page"]
+            here = self._offered(page, member, selector, request_id)
+            if (
+                answer["closes"] is not (page["continuation"] is None)
+                or offered.keys() & here.keys()
+                or (page["page_index"], page["previous_page_hash"])
+                != (
+                    (0, None)
+                    if last is None
+                    else (last["page_index"] + 1, last["page_hash"])
+                )
+                or (
+                    last is not None
+                    and page["responder_cursor"] != last["responder_cursor"]
+                )
+            ):
+                raise NotRead("invalid_answer")
+            for outcome in self.registry.take_offered(
+                page,
+                operation_id=str(
+                    uuid.uuid5(uuid.UUID(operation_id), page["bundle_hash"])
+                ),
+                signer=self._event_signer,
+            ):
+                row["publications"].append(
+                    {
+                        "publication_id": outcome["series_id"],
+                        "source_uri": here[outcome["series_id"]],
+                        "outcome": outcome["outcome"],
+                        "reason_codes": outcome["reason_codes"],
+                    }
+                )
+            offered |= here
+            last = page
+        # The author signed that this was all: what did not come, it took away.
+        row["not_offered"] = self.registry.close_reading(
+            selector,
+            member=member,
+            offered=offered.keys(),
+            responder_cursor=last["responder_cursor"],
+            signer=self._event_signer,
+        )
 
     @staticmethod
-    def _changes(
+    def _offered(
         page: Any, member: str, selector: dict[str, str], request_id: str
-    ) -> list[dict[str, Any]]:
-        """What the page brings, if it answers this and is only of its author."""
+    ) -> dict[str, str]:
+        """The publications of the page and their place, if it answers this and is
+        only of its author."""
         try:
             if (
                 page["schema"] != "dm.source-diff-bundle/v1"
                 or page["responder_me_id"] != member
                 or page["request_event_id"] != request_id
                 or page["selector"] != selector
+                or not page.keys() >= _CHAIN
             ):
                 raise ValueError
-            changes = []
+            found = {}
             for item in page["items"]:
                 lane = [
                     event["payload"]
@@ -389,18 +424,14 @@ class PublishedReading:
                     if event["payload"].get("publication_id") == item["series_id"]
                 ]
                 last = max(lane, key=lambda row: row["publication_sequence"])
-                if item["kind"] != "publication" or last["publisher_me_id"] != member:
+                if (
+                    item["kind"] != "publication"
+                    or last["publisher_me_id"] != member
+                    or last["action"] != "publish"
+                ):
                     raise ValueError
-                changes.append(
-                    {
-                        "publication_id": item["series_id"],
-                        "source_uri": last["source_uri"],
-                        "change": "published"
-                        if last["action"] == "publish"
-                        else "withdrawn",
-                    }
-                )
-            return changes
+                found[item["series_id"]] = last["source_uri"]
+            return found
         except (KeyError, TypeError, ValueError, AttributeError):
             raise NotRead("invalid_answer") from None
 
@@ -411,17 +442,14 @@ class PublishedReading:
         *,
         request_id: str,
         selector: dict[str, str] | None = None,
-        cursor: dict[str, Any] | None = None,
         continuation: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """One request, once. What does not come is for another day.
 
-        To whom it goes, and what it tells of this being, is looked at here: each
-        time that something leaves, and not only when the reading began.
+        To whom it goes is looked at here: each time that something leaves, and
+        not only when the reading began.
         """
         address, endpoint = self._where(member)
-        if cursor is not None and not self.registry.may_tell(cursor, peer=member):
-            raise NotRead("source_holds_more")
         body = {
             "schema": REQUEST_SCHEMA,
             "request_id": request_id,
@@ -431,7 +459,6 @@ class PublishedReading:
             "tribe_ref": self.tribe_ref,
             "expires_at_ms": int(self.clock()) + REQUEST_LIFE_MS,
             "selector": selector,
-            "cursor": cursor,
             "continuation": continuation,
         }
         status, value = _post(
@@ -451,7 +478,7 @@ class PublishedReading:
         if (
             self.directory.address_being(address) != member
             or not isinstance(answer, dict)
-            or set(answer) != {"schema", "request_id", "sources", "page"}
+            or set(answer) != {"schema", "request_id", "sources", "page", "closes"}
             or answer["schema"] != ANSWER_SCHEMA
             or answer["request_id"] != request_id
             or not _verified(

@@ -517,12 +517,17 @@ source and cannot create a claim assessment or publication import decision.
 
 `POST /dm-mailbox/v1/published` on the host of the author's mailbox takes
 `{request, signature}`. The request is `dm.source.read-request/v1`, closed over
-`request_id`, `from`, `to`, `author`, `tribe_ref`, `expires_at_ms`, `selector`,
-`cursor` and `continuation`, and signed like a mailbox envelope by the body that
+`request_id`, `from`, `to`, `author`, `tribe_ref`, `expires_at_ms`, `selector`
+and `continuation`, and signed like a mailbox envelope by the body that
 asks. Its schema is inside what is signed: a message is not accepted as a request
 nor a request as a message. Without a selector it lists the sources that can be
-read; with one, and the reader's signed cursor, it gives one page in the
-`selected-source-v1` form.
+read; with one it gives one page in the `selected-source-v1` form, made for an empty
+cursor, and `closes` says whether nothing of the source is left after it.
+
+- Of the reader goes out who it is and which source it asks for, and nothing more.
+  It asks for the sources listed and for those where it has something of that
+  member. Each reading of a source is whole: the author neither asks nor looks up
+  what the reader has, and the reader recognizes it.
 
 - The asker MUST be a current member, judged by the rule that decides who is sent
   a message, including a published removal not adopted yet. It is judged before
@@ -532,15 +537,16 @@ read; with one, and the reader's signed cursor, it gives one page in the
 - A being that is a member of more than one tribe serves nothing here: a
   publication does not say for which tribe it is.
 - Only the responder's own `tribe-shared` publications are given, with the claim
-  each one rests on. A cursor is signed whole and names all that its author holds
-  of a source, so it travels, in either direction, only when every row of it is for
-  who receives it: a `tribe-shared` publication of an author that belongs to this
-  tribe alone, the claim that backs it, what is that being's own, or the end of something that its own cursor shows it had.
-  Otherwise the source is withheld whole. A withdrawal, then, is told only to who
-  had the publication, who asks for it without finding it in the list.
+  each one rests on. The audience of a withdrawal is the one of what it withdraws:
+  any current member is told that a `tribe-shared` publication was withdrawn, by its
+  row in the responder's cursor (identifier and state), and never with its content.
+- That cursor is signed whole and names all that its author holds of a source, so a
+  page is given only when every row of it is for the tribe: a `tribe-shared`
+  publication, offered or withdrawn, of an author that belongs to this tribe alone,
+  and the claims that it rests or rested on. Otherwise the source is withheld whole.
 - What a page may say and the cursor that goes in it are decided over one snapshot,
   and the page is not given if the source changed since. The reader looks again at
-  whom it asks, and at what its cursor tells, before each request that it sends.
+  whom it asks before each request that it sends.
 - All this is decided when something leaves, with what that host knows then. A
   removal that did not reach the host yet, or that arrives while an answer or a
   request travels, does not stop it: the same limit that a message to the tribe has.
@@ -551,8 +557,17 @@ read; with one, and the reader's signed cursor, it gives one page in the
   one limit, the same on both sides, and an answer that is cut is a failure.
 - The host keeps nothing of a request: no mail, retry, echo or record, and nobody
   is woken. A refused one does not make it read its peers sooner. Readings have their own limit, apart from the intake of messages.
-- The reader does not repeat what failed. What it brings goes through `incoming`
-  and `pull` to quarantine; promotion stays a decision of its own.
+- The reader does not repeat what failed. What is new goes through `incoming` and
+  `pull` to quarantine; promotion stays a decision of its own. Only in this path do
+  they take a page made for an empty cursor while the receiver has one: the page
+  lands by itself over the receiver's cursor of now, which it advances.
+- Only after every page of one reading, the last one with `closes`, does the reader
+  take as no longer offered what it has of that member in that source and did not
+  come. It is a `rejected` import decision with `rejected:no-longer-offered`, so it is
+  neither promoted nor used as current; if it is offered again it returns to
+  quarantine. A reading that was cut, denied or withheld says nothing of what did
+  not come. The result names each one, as `withdrawn` or `not_offered`, with the date
+  of the last whole reading where it was.
 
 The body that publishes is the one that serves the being's mailbox, with its own
 source store. What another body of the being wants published reaches it by `/we`.
@@ -660,7 +675,8 @@ tribal relation, a model score, or successful indexing cannot promote content.
 Required import reason codes include `quarantined:initial-pull`,
 `quarantined:missing-evidence`, `quarantined:contradiction`,
 `quarantined:publication-fork`, `promoted:policy-and-review-satisfied`,
-`rejected:policy`, `rejected:provenance`, and `rejected:unsafe-content`.
+`rejected:policy`, `rejected:provenance`, `rejected:unsafe-content`, and
+`rejected:no-longer-offered` (§8.2.1).
 
 ## 10. Publication adapter mapping
 
