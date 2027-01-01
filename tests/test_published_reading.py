@@ -513,6 +513,89 @@ class PublishedReadingTests(Fixture):
         own = self.sides[self.AUTHOR].read(self.member.ref, str(uuid.uuid4()))
         self.assertEqual(own["reason"], "not_in_one_tribe")
 
+    def reader_publishes(self) -> Any:
+        """The reader has something of its own in the source it asks about."""
+        journey = self.journey
+        roles = ("publisher", "publisher_cas", "publisher_registry")
+        before = {name: getattr(journey, name) for name in roles}
+        for name in roles:
+            other = name.replace("publisher", "receiver")
+            setattr(journey, name, getattr(journey, other))
+        try:
+            return self.publish()
+        finally:
+            for name, value in before.items():
+                setattr(journey, name, value)
+
+    def heard(self, between: Any = lambda count: None) -> tuple[Any, list[Any]]:
+        asked: list[Any] = []
+        post = published_reading._post
+
+        def hear(endpoint: str, body: bytes, until: float) -> Any:
+            asked.append(json.loads(body)["request"])
+            answer = post(endpoint, body, until)
+            between(len(asked))
+            return answer
+
+        with patch.object(published_reading, "_post", hear):
+            return self.read(), asked
+
+    def test_two_that_publish_in_one_source_read_each_other(self) -> None:
+        self.publish()
+        self.reader_publishes()
+        found, asked = self.heard()
+        self.assertEqual(found["state"], "read")
+        self.assertEqual(len(found["sources"][0]["publications"]), 1)
+        self.assertEqual(len(asked), 2)
+
+    def test_nothing_of_the_reader_goes_to_who_was_removed_meanwhile(self) -> None:
+        self.publish()
+        self.reader_publishes()
+
+        def remove(count: int) -> None:
+            self.directories[self.READER].membership.adopt(
+                self.removal(self.member, self.records[self.AUTHOR])
+            )
+
+        found, asked = self.heard(remove)
+        self.assertEqual(found["sources"][0]["reason"], "not_a_member")
+        self.assertEqual([each["cursor"] for each in asked], [None])
+
+    def test_each_page_looks_again_at_whom_it_asks(self) -> None:
+        _, payload = self.publish()
+        claim = self.journey.publisher_registry._event(
+            payload["publisher_claim_event_id"]
+        )
+        self.journey.publish(
+            claim,
+            classification="tribe-shared",
+            source_uri="hmk://dm081-synthetic/chapters/2",
+        )
+        self.cursor()
+
+        def remove(count: int) -> None:
+            if count == 2:
+                self.directories[self.READER].membership.adopt(
+                    self.removal(self.member, self.records[self.AUTHOR])
+                )
+
+        with patch.object(published_reading, "ITEMS", 1):
+            found, asked = self.heard(remove)
+        self.assertEqual(found["sources"][0]["reason"], "not_a_member")
+        self.assertEqual(len(asked), 2)
+
+    def test_a_reader_in_two_tribes_does_not_tell_what_it_published(self) -> None:
+        self.publish()
+        registry = self.directories[self.READER].membership
+        registry.pin([self.other_policy])
+        registry.adopt(self.admit(self.newcomer, self.READER, tribe=OTHER_TRIBE))
+        # With nothing of its own there it reads as any other member.
+        self.assertEqual(self.read()["state"], "read")
+        self.reader_publishes()
+        found, asked = self.heard()
+        self.assertEqual(found["sources"][0]["reason"], "source_holds_more")
+        self.assertEqual([each["cursor"] for each in asked], [None])
+
     def test_what_is_not_for_the_tribe_is_not_offered_nor_named(self) -> None:
         self.publish("public")
         found = self.read()

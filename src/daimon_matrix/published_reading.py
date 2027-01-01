@@ -131,6 +131,7 @@ class PublishedReading:
         # Authorship of what is read comes from the authority the mailbox
         # adopted for each member: the one root of trust for both.
         registry.member_authority = directory.authority_history
+        registry.tribe_author = self._one_tribe
 
     @property
     def tribe_ref(self) -> str:
@@ -192,18 +193,18 @@ class PublishedReading:
         return (
             now <= body["expires_at_ms"] <= now + REQUEST_LIFE_MS + CLOCK_MS
             and body["author"]["being_ref"] != self.author["being_ref"]
-            and self._one_tribe(tribe)
+            and tribe == self.tribe_ref
+            and self._one_tribe(self.author["being_ref"])
             and self.directory.held(body["from"], tribe) is None
         )
 
-    def _one_tribe(self, tribe: str) -> bool:
-        """A publication names no tribe: of two, nobody knows which it is for."""
+    def _one_tribe(self, being_ref: str) -> bool:
+        """A publication names no tribe: of an author in two, nobody knows which
+        it is for."""
         membership = self.directory.membership
-        return (
-            tribe == self.tribe_ref
-            and membership is not None
-            and membership.tribes_of(self.author["being_ref"]) == [tribe]
-        )
+        return membership is not None and membership.tribes_of(being_ref) == [
+            self.tribe_ref
+        ]
 
     def _page(self, body: Mapping[str, Any]) -> dict[str, Any] | None:
         if body["selector"] is None:
@@ -237,7 +238,7 @@ class PublishedReading:
         Of this same being it says what others can read, and what not and why.
         """
         if member == self.author["being_ref"]:
-            served = self._one_tribe(self.tribe_ref)
+            served = self._one_tribe(member)
             return {
                 "schema": RESULT_SCHEMA,
                 "member": member,
@@ -254,10 +255,9 @@ class PublishedReading:
         }
         until = time.monotonic() + READ_SECONDS
         try:
-            address, endpoint = self._where(member)
 
             def ask(**what: Any) -> dict[str, Any]:
-                return self._ask(member, address, endpoint, until, **what)
+                return self._ask(member, until, **what)
 
             listed = ask(request_id=str(uuid.uuid4()))["sources"]
             if not isinstance(listed, list):
@@ -407,8 +407,6 @@ class PublishedReading:
     def _ask(
         self,
         member: str,
-        address: str,
-        endpoint: str,
         until: float,
         *,
         request_id: str,
@@ -416,7 +414,14 @@ class PublishedReading:
         cursor: dict[str, Any] | None = None,
         continuation: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """One request, once. What does not come is for another day."""
+        """One request, once. What does not come is for another day.
+
+        To whom it goes, and what it tells of this being, is looked at here: each
+        time that something leaves, and not only when the reading began.
+        """
+        address, endpoint = self._where(member)
+        if cursor is not None and not self.registry.may_tell(cursor, peer=member):
+            raise NotRead("source_holds_more")
         body = {
             "schema": REQUEST_SCHEMA,
             "request_id": request_id,

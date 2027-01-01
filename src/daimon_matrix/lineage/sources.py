@@ -1685,6 +1685,9 @@ class SourceRegistry:
         # The authority of each member as its host's mailbox adopted it. When
         # there is one it decides, before any configured ledger of that being.
         self.member_authority: Callable[[str], Any] | None = None
+        # Whether what a being published for its tribe is for this one: nobody
+        # says so until a mailbox with its membership serves this registry.
+        self.tribe_author: Callable[[str], bool] = lambda being_ref: False
         # While a page for the tribe is made, under the intake lock.
         self._for_tribe = False
 
@@ -2961,7 +2964,7 @@ class SourceRegistry:
         """Why this signed cursor cannot travel to a member, or None if it can.
 
         It is signed whole and names everything held of its source, so each row
-        has to be for that member: what is published for the tribe with the claim
+        has to be for that member: what is published for this tribe with the claim
         that backs it, what is its own (`peer`), and how what it already had ends
         (`known`, the events that its own cursor names).
         """
@@ -2982,10 +2985,11 @@ class SourceRegistry:
                     return "holds_another_classification"
                 if row["state"] == "forked":
                     return "holds_a_fork"
-                if row["state"] == "tombstoned" and not known & {
-                    event["event_id"] for event in lane.events
-                }:
-                    return "holds_a_withdrawal"
+                if not known & {event["event_id"] for event in lane.events}:
+                    if row["state"] == "tombstoned":
+                        return "holds_a_withdrawal"
+                    if not self.tribe_author(row["publisher_me_id"]):
+                        return "holds_what_may_be_of_another_tribe"
             if row["state"] == "published" and lane.current is not None:
                 backing.add(lane.current["payload"]["publisher_claim_event_id"])
         for row in self._envelope_rows(envelope, "claim"):
@@ -3045,6 +3049,11 @@ class SourceRegistry:
         if self._withheld_for_tribe(found, peer=peer) is not None:
             raise SourceError("source_holds_more")
         return found
+
+    @_serialized_source_operation
+    def may_tell(self, cursor: Mapping[str, Any], *, peer: str) -> bool:
+        """Whether this cursor can still go to a member, now that it leaves."""
+        return self._withheld_for_tribe(cursor, peer=peer) is None
 
     @_serialized_source_operation
     def tribe_sources(self) -> dict[str, Any]:

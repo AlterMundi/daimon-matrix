@@ -534,12 +534,13 @@ read; with one, and the reader's signed cursor, it gives one page in the
 - Only the responder's own `tribe-shared` publications are given, with the claim
   each one rests on. A cursor is signed whole and names all that its author holds
   of a source, so it travels, in either direction, only when every row of it is for
-  who receives it: a `tribe-shared` publication, the claim that backs it, what is
-  that being's own, or the end of something that its own cursor shows it had.
+  who receives it: a `tribe-shared` publication of an author that belongs to this
+  tribe alone, the claim that backs it, what is that being's own, or the end of something that its own cursor shows it had.
   Otherwise the source is withheld whole. A withdrawal, then, is told only to who
   had the publication, who asks for it without finding it in the list.
 - What a page may say and the cursor that goes in it are decided over one snapshot,
-  and the page is not given if the source changed since.
+  and the page is not given if the source changed since. The reader looks again at
+  whom it asks, and at what its cursor tells, before each request that it sends.
 - Who signed each record is verified with the authority that the host's mailbox
   adopted for that member, in every epoch of it. A ledger configured for the same
   being does not decide against it.
