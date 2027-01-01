@@ -541,6 +541,9 @@ read; with one, and the reader's signed cursor, it gives one page in the
 - What a page may say and the cursor that goes in it are decided over one snapshot,
   and the page is not given if the source changed since. The reader looks again at
   whom it asks, and at what its cursor tells, before each request that it sends.
+- All this is decided when something leaves, with what that host knows then. A
+  removal that did not reach the host yet, or that arrives while an answer or a
+  request travels, does not stop it: the same limit that a message to the tribe has.
 - Who signed each record is verified with the authority that the host's mailbox
   adopted for that member, in every epoch of it. A ledger configured for the same
   being does not decide against it.
