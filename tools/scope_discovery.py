@@ -869,7 +869,7 @@ def probe(root, request):
     ):
         raise ValueError("invalid_scope_probe")
     uuid.UUID(request["request_id"])
-    runtime = private_read(root / "runtime.json")
+    runtime = _limits.runtime_bundle(root)
     endpoint = Path(runtime["socket"])
     if not endpoint.is_absolute():
         endpoint = root / endpoint

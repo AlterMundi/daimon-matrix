@@ -80,6 +80,16 @@ class SourceReviewTests(unittest.TestCase):
         review.write(path, value)
         return path.read_bytes()
 
+    def test_a_bundle_is_read_as_large_as_its_runtime_accepts_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "runtime.json"
+            path.write_text(json.dumps({"socket": "s", "pad": "x" * 500_000}))
+            path.chmod(0o600)
+            self.assertEqual(review.runtime_bundle(Path(tmp))["socket"], "s")
+            # What a review writes or takes as configuration keeps its own bound.
+            with self.assertRaisesRegex(ValueError, "review_capacity"):
+                review.private_read(path)
+
     def test_export_preserves_producer_and_selects_only_report_metadata(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
