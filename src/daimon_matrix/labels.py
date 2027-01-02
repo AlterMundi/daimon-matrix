@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
@@ -28,6 +29,7 @@ _BEING_NAME: Final = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 _WORD: Final = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _DISCRIMINATOR: Final = re.compile(r"^[a-z0-9]{2,8}$")
 _EMBODIMENT_ID: Final = re.compile(r"^embodiment:[A-Za-z0-9:._-]{1,180}$")
+_DISPLAY_NAME: Final = re.compile(r"^[^\W_](?:[^\W_]|[ '-](?=[^\W_])){0,39}$")
 _OVERRIDE_FIELDS: Final = frozenset({"discriminator", "harness", "host"})
 
 
@@ -70,7 +72,7 @@ def validate_registry(value: Any) -> dict[str, Any]:
     """Validate one closed owner-local label registry."""
     if not isinstance(value, Mapping):
         raise LabelError("labels_registry_invalid")
-    if set(value) != {"beings", "overrides", "schema"}:
+    if set(value) - {"display_names"} != {"beings", "overrides", "schema"}:
         raise LabelError("labels_registry_invalid")
     if value["schema"] != LABEL_SCHEMA:
         raise LabelError("labels_registry_invalid")
@@ -104,7 +106,38 @@ def validate_registry(value: Any) -> dict[str, Any]:
                 raise LabelError("labels_registry_invalid")
             clean[str(field)] = text
         overrides[embodiment_id] = clean
-    return {"beings": beings, "overrides": overrides, "schema": LABEL_SCHEMA}
+    result = {"beings": beings, "overrides": overrides, "schema": LABEL_SCHEMA}
+    if "display_names" in value:
+        result["display_names"] = _display_names(value["display_names"], beings)
+    return result
+
+
+def _display_names(value: Any, beings: Mapping[str, str]) -> dict[str, str]:
+    """What people read for a being, when it differs from its routing name.
+
+    Free text in any script, never a selector. Two beings of one registry
+    cannot be read as the same one, so a name may not repeat, ignoring case,
+    another being's display or routing name.
+    """
+    if not isinstance(value, Mapping):
+        raise LabelError("labels_registry_invalid")
+    names: dict[str, str] = {}
+    for key, raw in value.items():
+        being_ref = _text(key, "labels_registry_invalid")
+        name = _text(raw, "labels_registry_invalid")
+        if (
+            being_ref not in beings
+            or not _DISPLAY_NAME.match(name)
+            or unicodedata.normalize("NFC", name) != name
+        ):
+            raise LabelError("labels_registry_invalid")
+        names[being_ref] = name
+    for being_ref, name in names.items():
+        others = {row for ref, row in beings.items() if ref != being_ref}
+        others |= {row.casefold() for ref, row in names.items() if ref != being_ref}
+        if name.casefold() in others:
+            raise LabelError("labels_display_name_duplicated")
+    return names
 
 
 def body_ref_parts(body_ref: str) -> tuple[str, str, str]:
@@ -266,6 +299,20 @@ class LabelIndex:
             if stored == ref:
                 return name
         return None
+
+    def display_name_of_ref(self, being_ref: str) -> str | None:
+        """What people read for one being: its display name, else its name."""
+        names: Mapping[str, str] = self._registry.get("display_names", {})
+        name = self.being_name_of_ref(being_ref)
+        return None if name is None else names.get(being_ref, name)
+
+    def display_label(self, target: LabelTarget) -> str:
+        """One body's label as people read it. Not a selector; never route by it."""
+        name = self.being_name_of_ref(target.being_ref)
+        shown = self.display_name_of_ref(target.being_ref)
+        if name is None or shown is None:
+            return target.label
+        return shown + target.label[len(name) :]
 
     def being_ref_of_name(self, being_name: str) -> str:
         name = _text(being_name, "label_unknown")

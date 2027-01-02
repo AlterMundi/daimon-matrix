@@ -57,9 +57,26 @@ repository with owner-only permissions, for example
 }
 ```
 
-`beings` and `overrides` are the only sections; an override carries only
-`harness`, `host` or `discriminator`. Anything else is rejected as
-`labels_registry_invalid`.
+`beings` and `overrides` are required, and an override carries only `harness`,
+`host` or `discriminator`. `display_names` is optional. Anything else is
+rejected as `labels_registry_invalid`.
+
+## The name people read
+
+A name belongs to its being. When it chooses one, each home shows it once it has
+adopted it in its own registry:
+
+```json
+"display_names": {"dm:being:v1:...": "L"}
+```
+
+It is free text in any script, up to 40 characters, used only by echoes and
+views. It never routes: the being is still reached by its label, and typing the
+display name resolves to nobody. It may not repeat, ignoring case, the display or
+routing name of another being in that registry (`labels_display_name_duplicated`).
+Releases from before this section reject a registry that has it: install the
+release first, then write the name. [How a being changes its
+name](runbooks/renaming-a-being.md) has the whole path.
 
 ## Resolution
 
