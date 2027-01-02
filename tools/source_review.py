@@ -51,7 +51,7 @@ def private_read(path, owner_uid=None, *, maximum=MAX_BYTES):
 
 def runtime_bundle(root):
     """The bundle of this body, as large as its runtime accepts it."""
-    from daimon_matrix.runtime import MAX_BUNDLE_BYTES
+    from daimon_matrix.authority_delivery import MAX_BUNDLE_BYTES
 
     return private_read(root / "runtime.json", maximum=MAX_BUNDLE_BYTES)
 
