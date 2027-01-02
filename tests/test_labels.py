@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
 from daimon_matrix.labels import (
     LABEL_SCHEMA,
@@ -80,6 +81,118 @@ class TestRegistry(unittest.TestCase):
         with self.assertRaises(LabelError) as caught:
             validate_registry(registry(beings={BEING: "compaii", OTHER: "compaii"}))
         self.assertEqual(str(caught.exception), "labels_being_name_duplicated")
+
+
+class TestDisplayNames(unittest.TestCase):
+    def index(self, **names: str) -> LabelIndex:
+        return LabelIndex(
+            entries(), registry(display_names={BEING: names["being"]} if names else {})
+        )
+
+    def test_a_renamed_being_is_read_by_its_name_and_reached_by_its_label(self) -> None:
+        from daimon_matrix.messaging import _display_identity, _sender_display
+
+        index = self.index(being="L")
+        origin = {"embodiment_id": CODEX_BODY}
+        self.assertEqual(_display_identity(BEING, index), "L")
+        self.assertEqual(_sender_display(index, origin, BEING), "L · codex@legion")
+        self.assertEqual(_display_identity(OTHER, index), "oliva")
+        # The signed coordinates and the routing label are what they were.
+        self.assertEqual(index.label_of(CODEX_BODY), "compaii.codex@legion")
+        self.assertEqual(len(index.resolve("compaii")), 3)
+        self.assertEqual(index.being_name_of_ref(BEING), "compaii")
+        for shown in ("L", "l", "L · codex@legion", "l.codex@legion"):
+            with self.subTest(shown=shown), self.assertRaises(LabelError):
+                index.resolve(shown)
+
+    def test_without_a_display_name_everything_reads_as_before(self) -> None:
+        for index in (LabelIndex(entries(), registry()), self.index()):
+            self.assertEqual(index.display_name_of_ref(BEING), "compaii")
+            self.assertEqual(
+                index.display_label(index.targets[CODEX_BODY]), "compaii.codex@legion"
+            )
+            self.assertIsNone(index.display_name_of_ref("dm:being:v1:" + "C" * 43))
+
+    def test_names_in_any_script_are_accepted(self) -> None:
+        for name in (
+            "L",
+            "R-2",
+            "Ana María",
+            "Ñandú",
+            "O'Hara",
+            "美咲",
+            "सीता",
+            "กิตติ",
+            "luz",
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    self.index(being=name).display_name_of_ref(BEING), name
+                )
+
+    def test_a_name_cannot_pose_as_another_being_or_as_a_label(self) -> None:
+        for name in (
+            "Oliva",
+            "compaii.codex",
+            "oliva",
+            "a@b",
+            "a/b",
+            "a\nb",
+            " L",
+            "L ",
+            "a  b",
+            "",
+            "x" * 41,
+            "A\u200bB",
+            "A\u202eB",
+            "An\u0303a",
+            "L\n",
+            "x" * 40 + "\n",
+            "oliva\n",
+            "\uff4fliva",
+            "compaii",
+            "\u0e34",
+            "L \u0e34",
+            "\u3164",
+            "L\u3164",
+            "L\ufe0f",
+            "L\u034f",
+            "L\u200d",
+        ):
+            with self.subTest(name=repr(name)), self.assertRaises(LabelError):
+                self.index(being=name)
+        with self.assertRaises(LabelError) as caught:
+            validate_registry(registry(display_names={BEING: "Luz", OTHER: "luz"}))
+        self.assertEqual(str(caught.exception), "labels_display_name_duplicated")
+        with self.assertRaises(LabelError):
+            validate_registry(registry(display_names={"dm:being:v1:" + "C" * 43: "L"}))
+
+    def test_two_names_stay_two_names_up_to_the_echo(self) -> None:
+        from daimon_matrix.mailbox import _echo_name
+        from daimon_matrix.messaging import _sender_display
+        from daimon_matrix.telegram_mirror import _readable_identity
+
+        def read(mine: str, other: str) -> list[str]:
+            index = LabelIndex(
+                entries(), registry(display_names={BEING: mine, OTHER: other})
+            )
+            name_of = _echo_name(index)
+            self.assertEqual([name_of(BEING), name_of(OTHER)], [mine, other])
+            target = index.targets[CODEX_BODY]
+            other_body = replace(target, being_ref=OTHER, label="oliva.codex@legion")
+            origin = {"embodiment_id": CODEX_BODY}
+            return [
+                _readable_identity(_sender_display(index, origin, BEING)),
+                _readable_identity(index.display_label(other_body)),
+            ]
+
+        for mine, other in (("\u0131ra", "ira"), ("luz", "Sol")):
+            with self.subTest(mine=mine):
+                shown = read(mine, other)
+                self.assertTrue(shown[0].startswith(mine + " · "), shown)
+                self.assertTrue(shown[1].startswith(other + " · "), shown)
+        # Without a chosen name the echo writes the initial as it always did.
+        self.assertEqual(_echo_name(LabelIndex(entries(), registry()))(OTHER), "Oliva")
 
 
 class TestDerivation(unittest.TestCase):
@@ -296,6 +409,9 @@ class TestResolution(unittest.TestCase):
             {
                 "being_name_of_ref",
                 "being_ref_of_name",
+                "chosen_name_of_ref",
+                "display_label",
+                "display_name_of_ref",
                 "label_of",
                 "resolve",
                 "targets",

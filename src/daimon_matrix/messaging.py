@@ -106,7 +106,7 @@ def _display_identity(being_ref: str, labels: LabelIndex | None) -> str:
     if labels is None:
         return being_ref
     try:
-        name = labels.being_name_of_ref(being_ref)
+        name = labels.display_name_of_ref(being_ref)
     except LabelError:
         return being_ref
     return being_ref if name is None else name
@@ -133,7 +133,7 @@ def _sender_display(
             try:
                 target = labels.targets.get(embodiment_id)
                 if target is not None and target.being_ref == being_ref:
-                    return target.label
+                    return labels.display_label(target)
             except LabelError:
                 pass
     name = _display_identity(being_ref, labels)

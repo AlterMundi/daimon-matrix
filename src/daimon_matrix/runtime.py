@@ -131,13 +131,13 @@ class VisibilityFactoryContext:
                 being_ref, embodiment_id = identity.split("/", 1)
                 target = self.labels.targets.get(embodiment_id)
                 return (
-                    target.label
+                    self.labels.display_label(target)
                     if target is not None and target.being_ref == being_ref
                     else identity
                 )
             target = self.labels.targets.get(identity)
             if target is not None:
-                return target.label
+                return self.labels.display_label(target)
             matched = []
             for being_ref, authority in self.authorities.items():
                 credential = authority.credentials.get(identity)
@@ -145,12 +145,12 @@ class VisibilityFactoryContext:
                     continue
                 target = self.labels.targets.get(credential["body"]["embodiment_id"])
                 if target is not None and target.being_ref == being_ref:
-                    matched.append(target.label)
+                    matched.append(self.labels.display_label(target))
                 else:
                     return identity
             if matched:
                 return matched[0] if len(matched) == 1 else identity
-            return self.labels.being_name_of_ref(identity) or identity
+            return self.labels.display_name_of_ref(identity) or identity
         except LabelError:
             return identity
 

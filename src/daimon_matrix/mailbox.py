@@ -2687,6 +2687,9 @@ def _echo_name(labels: LabelIndex) -> Callable[[str], str | None]:
     from .telegram_mirror import _readable_identity
 
     def name_of(being_ref: str) -> str | None:
+        chosen = labels.chosen_name_of_ref(being_ref)
+        if chosen is not None:
+            return chosen
         name = labels.being_name_of_ref(being_ref)
         if name is None:
             return None
