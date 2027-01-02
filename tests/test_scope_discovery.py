@@ -490,15 +490,16 @@ def resource_settings():
 
 def device_report():
     return dict(
-        schema="dm.integrator-discovery/v1",
+        schema="dm.integrator-discovery/v2",
         resource_ref="host-device",
         evaluated_at=1,
         integrator=dict(state="observed", observed_at=1),
         perceptors=[
             dict(
                 id="camera",
+                kind="camera",
                 resource_ref="host-device",
-                state="no-use-detected",
+                use="no-use-detected",
                 observed_at=1,
                 fresh=True,
                 coverage_complete=True,
@@ -509,11 +510,14 @@ def device_report():
         actuators=[
             dict(
                 id="panel-view",
+                kind="panel",
+                resource_ref="host-device",
+                effect="local-panel-presentation",
                 commands=[["view", "compact"], ["view", "expanded"]],
                 permission="existing-owner-control-required",
                 executed=False,
-                requested_compact=True,
-                observed_compact=False,
+                requested="compact",
+                observed="expanded",
             )
         ],
         limits=dict(
@@ -521,6 +525,50 @@ def device_report():
         ),
         private_output_path="must-not-leave",
     )
+
+
+def place_report():
+    """A house: places, what is between them, and what arrives from each one."""
+    value = device_report()
+    value.update(
+        places=[
+            dict(id="lab", about="a desk", private="must-not-leave"),
+            dict(id="hall"),
+        ],
+        openings=[dict(between=["lab", "hall"], by="a door")],
+        perceptors=[
+            dict(
+                id=name,
+                kind=kind,
+                resource_ref="host-device",
+                place=place,
+                misses="behind it",
+                arriving=arriving,
+                last_at=last,
+                observed_at=1,
+                fresh=True,
+                coverage_complete=False,
+                media_read=False,
+            )
+            for name, kind, place, arriving, last in (
+                ("lab-ear", "microphone", "lab", True, 1),
+                ("hall-radio", "radio", "hall", False, None),
+            )
+        ],
+        actuators=[
+            dict(
+                id="lab-voice",
+                kind="speaker",
+                resource_ref="host-device",
+                place="lab",
+                effect="speaks aloud there",
+                commands=[["say", "TEXT"]],
+                permission="existing-owner-control-required",
+                executed=False,
+            )
+        ],
+    )
+    return value
 
 
 class ResourceDiscoveryTests(unittest.TestCase):
@@ -556,8 +604,8 @@ class ResourceDiscoveryTests(unittest.TestCase):
         self.assertNotIn("must-not-leave", json.dumps(result))
         self.assertEqual(result["resource_ownership"], "not-established-by-discovery")
         control = result["members"][0]["actuators"][0]
-        self.assertTrue(control["requested_compact"])
-        self.assertFalse(control["observed_compact"])
+        self.assertEqual(control["requested"], "compact")
+        self.assertEqual(control["observed"], "expanded")
         for scope, identifier in [
             ("/perceptors", "camera"),
             ("/actuators", "panel-view"),
@@ -571,14 +619,90 @@ class ResourceDiscoveryTests(unittest.TestCase):
         value = device_report()
         value["integrator"].update(state="stale", observed_at=0)
         value["perceptors"][0].update(
-            state="unknown", fresh=False, coverage_complete=False
+            use="unknown", fresh=False, coverage_complete=False
         )
-        value["actuators"][0].update(requested_compact=None, observed_compact=None)
+        value["actuators"][0].update(requested=None, observed=None)
         result, calls = self.observe(report=value)
         self.assertEqual(len(calls), 2)
         self.assertEqual(result["confirmed_resource_reads"], 1)
         self.assertTrue(result["partial"])
-        self.assertEqual(result["members"][0]["perceptors"][0]["state"], "unknown")
+        self.assertEqual(result["members"][0]["perceptors"][0]["use"], "unknown")
+
+    def test_a_place_tells_where_each_thing_is_with_no_name_known_here(self):
+        result, calls = self.observe(report=place_report())
+        self.assertEqual(
+            [command for command, _ in calls], [["root"], ["device-owner"]]
+        )
+        self.assertFalse(result["partial"])
+        self.assertNotIn("must-not-leave", json.dumps(result))
+        house = result["members"][0]
+        self.assertEqual([row["id"] for row in house["places"]], ["lab", "hall"])
+        self.assertEqual(
+            house["openings"], [{"between": ["lab", "hall"], "by": "a door"}]
+        )
+        ear, radio = house["perceptors"]
+        self.assertEqual(
+            (ear["place"], ear["arriving"], ear["use"]), ("lab", True, None)
+        )
+        self.assertEqual((radio["kind"], radio["arriving"]), ("radio", False))
+        self.assertEqual(house["actuators"][0]["commands"], [["say", "TEXT"]])
+        self.assertFalse(result["controls_executed"])
+
+    def test_another_version_says_which_side_is_behind(self):
+        for version, behind in (("v1", "resource"), ("v3", "reader")):
+            value = device_report()
+            value["schema"] = "dm.integrator-discovery/" + version
+            result, _ = self.observe(report=value)
+            self.assertFalse(result["members"])
+            self.assertEqual(
+                result["unavailable"],
+                [
+                    {
+                        "reason": "contract-version-not-supported",
+                        "offered": "dm.integrator-discovery/" + version,
+                        "supported": "dm.integrator-discovery/v2",
+                        "behind": behind,
+                    }
+                ],
+            )
+
+    def test_the_form_and_the_bounds_of_a_place_are_checked(self):
+        def changed(section, index, **fields):
+            value = place_report()
+            value[section][index].update(fields)
+            return value
+
+        variants = [
+            changed("perceptors", 0, place="elsewhere"),
+            changed("perceptors", 0, arriving="yes"),
+            changed("perceptors", 0, last_at=None),
+            changed("perceptors", 0, last_at=-40),
+            changed("perceptors", 0, fresh=False),
+            changed("perceptors", 0, arriving=None),
+            changed("perceptors", 0, use="arriving"),
+            changed("perceptors", 0, media_read=True),
+            changed("perceptors", 0, covers="x" * 513),
+            changed("perceptors", 0, kind=None),
+            changed("openings", 0, between=["lab", "elsewhere"]),
+            changed("openings", 0, between=["lab", "lab"]),
+            changed("places", 1, id="lab"),
+            changed("actuators", 0, commands=["say"]),
+            changed("actuators", 0, commands=[["say"]] * 17),
+            changed("actuators", 0, commands=[[]]),
+            changed("actuators", 0, permission="granted"),
+            changed("actuators", 0, executed=True),
+            changed("actuators", 0, effect=None),
+            place_report() | {"places": "lab"},
+            place_report() | {"perceptors": [None]},
+        ]
+        for value in variants:
+            with self.subTest(value=value):
+                result, _ = self.observe(report=value)
+                self.assertFalse(result["members"])
+                self.assertEqual(
+                    result["unavailable"],
+                    [{"reason": "resource-projection-unavailable-or-rejected"}],
+                )
 
     def test_native_rejection_prevents_resource_call(self):
         result, calls = self.observe(native=response("foreign", "body", "unused"))
@@ -608,7 +732,7 @@ class ResourceDiscoveryTests(unittest.TestCase):
         value["perceptors"][0]["fresh"] = False
         variants.append(value)
         value = device_report()
-        value["integrator"]["observed_at"] = -10
+        value["integrator"]["observed_at"] = -20
         variants.append(value)
         for value in variants:
             with self.subTest(value=value):
