@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
 from daimon_matrix.labels import (
     LABEL_SCHEMA,
@@ -94,13 +95,13 @@ class TestDisplayNames(unittest.TestCase):
         index = self.index(being="L")
         origin = {"embodiment_id": CODEX_BODY}
         self.assertEqual(_display_identity(BEING, index), "L")
-        self.assertEqual(_sender_display(index, origin, BEING), "L.codex@legion")
+        self.assertEqual(_sender_display(index, origin, BEING), "L · codex@legion")
         self.assertEqual(_display_identity(OTHER, index), "oliva")
         # The signed coordinates and the routing label are what they were.
         self.assertEqual(index.label_of(CODEX_BODY), "compaii.codex@legion")
         self.assertEqual(len(index.resolve("compaii")), 3)
         self.assertEqual(index.being_name_of_ref(BEING), "compaii")
-        for shown in ("L", "l", "L.codex@legion", "l.codex@legion"):
+        for shown in ("L", "l", "L · codex@legion", "l.codex@legion"):
             with self.subTest(shown=shown), self.assertRaises(LabelError):
                 index.resolve(shown)
 
@@ -113,7 +114,7 @@ class TestDisplayNames(unittest.TestCase):
             self.assertIsNone(index.display_name_of_ref("dm:being:v1:" + "C" * 43))
 
     def test_names_in_any_script_are_accepted(self) -> None:
-        for name in ("L", "R-2", "Ana María", "Ñandú", "O'Hara", "美咲"):
+        for name in ("L", "R-2", "Ana María", "Ñandú", "O'Hara", "美咲", "सीता", "กิตติ", "luz"):
             with self.subTest(name=name):
                 self.assertEqual(
                     self.index(being=name).display_name_of_ref(BEING), name
@@ -135,6 +136,18 @@ class TestDisplayNames(unittest.TestCase):
             "A\u200bB",
             "A\u202eB",
             "An\u0303a",
+            "L\n",
+            "x" * 40 + "\n",
+            "oliva\n",
+            "ｏｌｉｖａ",
+            "compaii",
+            "\u0e34",
+            "L \u0e34",
+            "\u3164",
+            "L\u3164",
+            "L\ufe0f",
+            "L\u034f",
+            "L\u200d",
         ):
             with self.subTest(name=repr(name)), self.assertRaises(LabelError):
                 self.index(being=name)
@@ -143,6 +156,35 @@ class TestDisplayNames(unittest.TestCase):
         self.assertEqual(str(caught.exception), "labels_display_name_duplicated")
         with self.assertRaises(LabelError):
             validate_registry(registry(display_names={"dm:being:v1:" + "C" * 43: "L"}))
+
+    def test_two_names_stay_two_names_up_to_the_echo(self) -> None:
+        from daimon_matrix.mailbox import _echo_name
+        from daimon_matrix.messaging import _sender_display
+        from daimon_matrix.telegram_mirror import _readable_identity
+
+        def read(mine: str, other: str) -> list[str]:
+            index = LabelIndex(
+                entries(), registry(display_names={BEING: mine, OTHER: other})
+            )
+            name_of = _echo_name(index)
+            self.assertEqual([name_of(BEING), name_of(OTHER)], [mine, other])
+            target = index.targets[CODEX_BODY]
+            other_body = replace(target, being_ref=OTHER, label="oliva.codex@legion")
+            origin = {"embodiment_id": CODEX_BODY}
+            return [
+                _readable_identity(_sender_display(index, origin, BEING)),
+                _readable_identity(index.display_label(other_body)),
+            ]
+
+        for mine, other in (("ıra", "ira"), ("luz", "Sol")):
+            with self.subTest(mine=mine):
+                shown = read(mine, other)
+                self.assertTrue(shown[0].startswith(mine + " · "), shown)
+                self.assertTrue(shown[1].startswith(other + " · "), shown)
+        # Without a chosen name the echo writes the initial as it always did.
+        self.assertEqual(
+            _echo_name(LabelIndex(entries(), registry()))(OTHER), "Oliva"
+        )
 
 
 class TestDerivation(unittest.TestCase):
@@ -359,6 +401,7 @@ class TestResolution(unittest.TestCase):
             {
                 "being_name_of_ref",
                 "being_ref_of_name",
+                "chosen_name_of_ref",
                 "display_label",
                 "display_name_of_ref",
                 "label_of",

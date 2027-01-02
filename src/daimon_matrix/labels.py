@@ -29,7 +29,17 @@ _BEING_NAME: Final = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 _WORD: Final = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 _DISCRIMINATOR: Final = re.compile(r"^[a-z0-9]{2,8}$")
 _EMBODIMENT_ID: Final = re.compile(r"^embodiment:[A-Za-z0-9:._-]{1,180}$")
-_DISPLAY_NAME: Final = re.compile(r"^[^\W_](?:[^\W_]|[ '-](?=[^\W_])){0,39}$")
+MAX_DISPLAY_NAME: Final = 40
+_NAME_JOINERS: Final = frozenset(" '-")
+# Letters and marks by category that draw nothing: fillers, blanks and selectors.
+_UNSEEN: Final = frozenset(
+    (
+        *(0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x3164, 0xFFA0, 0x13441, 0x13442),
+        *range(0x180B, 0x1810),
+        *range(0xFE00, 0xFE10),
+        *range(0xE0100, 0xE01F0),
+    )
+)
 _OVERRIDE_FIELDS: Final = frozenset({"discriminator", "harness", "host"})
 
 
@@ -112,12 +122,36 @@ def validate_registry(value: Any) -> dict[str, Any]:
     return result
 
 
+def _is_display_name(name: str) -> bool:
+    """Words of any script: letters or digits with their marks, joined by one
+    space, apostrophe or hyphen, and nothing that a reader cannot see."""
+    if len(name) > MAX_DISPLAY_NAME or unicodedata.normalize("NFC", name) != name:
+        return False
+    in_word = False
+    for char in name:
+        kind = unicodedata.category(char)[0]
+        if ord(char) in _UNSEEN:
+            return False
+        if kind in "LN":
+            in_word = True
+        elif not in_word or not (kind == "M" or char in _NAME_JOINERS):
+            return False
+        elif kind != "M":
+            in_word = False
+    return in_word
+
+
+def _same_reading(name: str) -> str:
+    return unicodedata.normalize("NFKC", name).casefold()
+
+
 def _display_names(value: Any, beings: Mapping[str, str]) -> dict[str, str]:
     """What people read for a being, when it differs from its routing name.
 
     Free text in any script, never a selector. Two beings of one registry
     cannot be read as the same one, so a name may not repeat, ignoring case,
-    another being's display or routing name.
+    another being's display or routing name. Repeating its own routing name
+    would say nothing, so that is refused too.
     """
     if not isinstance(value, Mapping):
         raise LabelError("labels_registry_invalid")
@@ -125,17 +159,13 @@ def _display_names(value: Any, beings: Mapping[str, str]) -> dict[str, str]:
     for key, raw in value.items():
         being_ref = _text(key, "labels_registry_invalid")
         name = _text(raw, "labels_registry_invalid")
-        if (
-            being_ref not in beings
-            or not _DISPLAY_NAME.match(name)
-            or unicodedata.normalize("NFC", name) != name
-        ):
+        if beings.get(being_ref) in (None, name) or not _is_display_name(name):
             raise LabelError("labels_registry_invalid")
         names[being_ref] = name
     for being_ref, name in names.items():
         others = {row for ref, row in beings.items() if ref != being_ref}
-        others |= {row.casefold() for ref, row in names.items() if ref != being_ref}
-        if name.casefold() in others:
+        others |= {_same_reading(row) for ref, row in names.items() if ref != being_ref}
+        if _same_reading(name) in others:
             raise LabelError("labels_display_name_duplicated")
     return names
 
@@ -300,19 +330,25 @@ class LabelIndex:
                 return name
         return None
 
-    def display_name_of_ref(self, being_ref: str) -> str | None:
-        """What people read for one being: its display name, else its name."""
+    def chosen_name_of_ref(self, being_ref: str) -> str | None:
+        """The name a being chose, exactly as written, or None without one."""
         names: Mapping[str, str] = self._registry.get("display_names", {})
-        name = self.being_name_of_ref(being_ref)
-        return None if name is None else names.get(being_ref, name)
+        return names.get(being_ref)
+
+    def display_name_of_ref(self, being_ref: str) -> str | None:
+        """What people read for one being: its chosen name, else its name."""
+        return self.chosen_name_of_ref(being_ref) or self.being_name_of_ref(being_ref)
 
     def display_label(self, target: LabelTarget) -> str:
-        """One body's label as people read it. Not a selector; never route by it."""
-        name = self.being_name_of_ref(target.being_ref)
-        shown = self.display_name_of_ref(target.being_ref)
-        if name is None or shown is None:
+        """One body as people read it. Not a selector; never route by it.
+
+        With a chosen name it is already in its readable form, ``L · codex@host``,
+        so that no view writes that name in another way.
+        """
+        chosen = self.chosen_name_of_ref(target.being_ref)
+        if chosen is None:
             return target.label
-        return shown + target.label[len(name) :]
+        return f"{chosen} · {target.label.split('.', 1)[1]}"
 
     def being_ref_of_name(self, being_name: str) -> str:
         name = _text(being_name, "label_unknown")

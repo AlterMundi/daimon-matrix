@@ -70,10 +70,12 @@ adopted it in its own registry:
 "display_names": {"dm:being:v1:...": "L"}
 ```
 
-It is free text in any script, up to 40 characters, used only by echoes and
-views. It never routes: the being is still reached by its label, and typing the
-display name resolves to nobody. It may not repeat, ignoring case, the display or
-routing name of another being in that registry (`labels_display_name_duplicated`).
+It is free text in any script, up to 40 characters: words of letters or digits,
+with one space, apostrophe or hyphen between them and nothing invisible. Echoes
+and views write it exactly so; a body reads `L · codex@host`. It never routes: a
+being is reached by its label, and a display name creates no alias. It may not
+repeat, ignoring case and width, the display or routing name of another being in
+that registry (`labels_display_name_duplicated`), nor its own routing name.
 Releases from before this section reject a registry that has it: install the
 release first, then write the name. [How a being changes its
 name](runbooks/renaming-a-being.md) has the whole path.
