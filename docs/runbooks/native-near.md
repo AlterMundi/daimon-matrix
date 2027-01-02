@@ -173,14 +173,14 @@ Another version answers `contract-version-not-supported` and which side is
 `behind`. It comes with zero models, capture and control effects. The operator
 validates and filters its public observation fields; process names, paths,
 arbitrary extra fields and other native history are never forwarded. The
-existing Integrators helper determines device freshness/coverage; an integrator
-is fresh for ten seconds, and what is told to be arriving had its last datum
-within thirty. The coordinator additionally requires a response evaluation
-within10seconds of receipt (at most1second future clock tolerance), and refuses
-inconsistent fresh/negative observations. An unsynchronized or stale route is
-unavailable/partial, never a healthy negative. What was requested and what is
-observed stay separate. A stale integrator cannot establish complete resource
-coverage.
+existing Integrators helper determines device freshness/coverage; a use is of
+the last four seconds, an integrator is fresh for ten, and what is told to be
+arriving had its last datum within thirty. The coordinator additionally requires
+a response evaluation within10seconds of receipt (at most1second future clock
+tolerance), and refuses inconsistent fresh/negative observations. An
+unsynchronized or stale route is unavailable/partial, never a healthy negative.
+What was requested and what is observed stay separate. A stale integrator cannot
+establish complete resource coverage.
 
 `dm.scope.resources/v1` reports this operator-selected association and its
 limits. `/integrators` returns the filtered hub/device projection; `/perceptors`

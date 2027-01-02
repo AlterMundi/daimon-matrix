@@ -692,6 +692,12 @@ class ResourceDiscoveryTests(unittest.TestCase):
             changed("actuators", 0, permission="granted"),
             changed("actuators", 0, executed=True),
             changed("actuators", 0, effect=None),
+            changed("perceptors", 0, use=[]),
+            changed("perceptors", 0, use={}),
+            changed("perceptors", 1, last_at=70),
+            device_report() | {"perceptors": None},
+            {k: v for k, v in device_report().items() if k != "perceptors"},
+            {k: v for k, v in device_report().items() if k != "actuators"},
             place_report() | {"places": "lab"},
             place_report() | {"perceptors": [None]},
         ]
@@ -703,6 +709,33 @@ class ResourceDiscoveryTests(unittest.TestCase):
                     result["unavailable"],
                     [{"reason": "resource-projection-unavailable-or-rejected"}],
                 )
+
+    def test_use_is_of_now_and_an_arrival_may_be_of_ten_seconds_ago(self):
+        for seconds, used, arrives in ((4, True, True), (5, False, True), (11, 0, 0)):
+            for report, accepted in ((device_report, used), (place_report, arrives)):
+                value = report()
+                value["evaluated_at"] = value["integrator"]["observed_at"] = 100
+                for row in value["perceptors"]:
+                    row["observed_at"] = 100 - seconds
+                    if row.get("arriving"):
+                        row["last_at"] = 100 - seconds
+                with self.subTest(seconds=seconds, report=report):
+                    self.assertEqual(bool(self.project(value)), bool(accepted))
+
+    def project(self, value):
+        try:
+            return near.device_projection(
+                value, "host-device", value["evaluated_at"] * 1000
+            )
+        except ValueError:
+            return None
+
+    def test_an_empty_inventory_is_said_and_not_supposed(self):
+        value = device_report() | {"perceptors": [], "actuators": []}
+        for scope in ("/perceptors", "/actuators"):
+            result, _ = self.observe(report=value, scope=scope)
+            self.assertEqual(result["members"], [])
+            self.assertFalse(result["partial"])
 
     def test_native_rejection_prevents_resource_call(self):
         result, calls = self.observe(native=response("foreign", "body", "unused"))

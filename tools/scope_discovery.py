@@ -36,6 +36,7 @@ ORIGIN = {"body_ref", "embodiment_id", "incarnation_id"}
 DEVICE_SCHEMA = "dm.integrator-discovery/v2"
 DEVICE_USE = {"unknown", "in-use", "absent", "no-use-detected"}
 DEVICE_FRESH_S = 10  # an integrator that writes its state each five seconds is fresh
+DEVICE_USE_FRESH_S = 4  # that a device is or is not used is of now
 DEVICE_ARRIVING_S = 30  # the last datum of what is told to be arriving
 
 
@@ -558,7 +559,7 @@ class ContractVersion(ValueError):
 
 
 def device_rows(value, name, maximum):
-    rows = value.get(name, [])
+    rows = value.get(name)
     if (
         not isinstance(rows, list)
         or len(rows) > maximum
@@ -590,7 +591,7 @@ def described(row, resource_ref, places):
 def device_places(value):
     """The places of a resource, if it has them, and what is between one and another."""
     places, openings = [], []
-    for row in device_rows(value, "places", 64):
+    for row in device_rows({"places": []} | value, "places", 64):
         if not text(row.get("id"), 128) or not (
             row.get("about") is None or text(row["about"], 512)
         ):
@@ -599,7 +600,7 @@ def device_places(value):
     names = [row["id"] for row in places]
     if len(set(names)) != len(names):
         raise ValueError("resource_projection_rejected")
-    for row in device_rows(value, "openings", 256):
+    for row in device_rows({"openings": []} | value, "openings", 256):
         between = row.get("between")
         if (
             not isinstance(between, list)
@@ -649,6 +650,7 @@ def device_projection(value, resource_ref, now_ms):
     def recent(at, seconds):
         return type(at) is int and -1 <= value["evaluated_at"] - at <= seconds
 
+    latest = value["evaluated_at"] + 1
     integrator = value.get("integrator", {})
     if (
         not isinstance(integrator, dict)
@@ -670,8 +672,8 @@ def device_projection(value, resource_ref, now_ms):
         arriving, last, use = (row.get(k) for k in ("arriving", "last_at", "use"))
         if (
             (arriving is not None and type(arriving) is not bool)
-            or (last is not None and (type(last) is not int or last < 0))
-            or (use is not None and use not in DEVICE_USE)
+            or (last is not None and not (type(last) is int and 0 <= last <= latest))
+            or (use is not None and not (isinstance(use, str) and use in DEVICE_USE))
             or (row.get("fresh") is True and arriving is None and use is None)
             or type(row.get("observed_at")) is not int
             or row["observed_at"] < 0
@@ -682,7 +684,10 @@ def device_projection(value, resource_ref, now_ms):
                 row["fresh"]
                 and not (
                     integrator["state"] == "observed"
-                    and recent(row["observed_at"], DEVICE_FRESH_S)
+                    and recent(
+                        row["observed_at"],
+                        DEVICE_FRESH_S if use is None else DEVICE_USE_FRESH_S,
+                    )
                 )
             )
             or (
