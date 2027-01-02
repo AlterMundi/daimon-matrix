@@ -31,7 +31,7 @@ def encode(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 
 
-def private_read(path, owner_uid=None):
+def private_read(path, owner_uid=None, *, maximum=MAX_BYTES):
     owner_uid = os.geteuid() if owner_uid is None else owner_uid
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
@@ -43,10 +43,17 @@ def private_read(path, owner_uid=None):
             or info.st_nlink != 1
         ):
             raise ValueError("private_owner_file_required")
-        raw = stream.read(MAX_BYTES + 1)
-    if len(raw) > MAX_BYTES:
+        raw = stream.read(maximum + 1)
+    if len(raw) > maximum:
         raise ValueError("review_capacity")
     return json.loads(raw)
+
+
+def runtime_bundle(root):
+    """The bundle of this body, as large as its runtime accepts it."""
+    from daimon_matrix.authority_delivery import MAX_BUNDLE_BYTES
+
+    return private_read(root / "runtime.json", maximum=MAX_BUNDLE_BYTES)
 
 
 def write(path, value, owner_uid=None):
@@ -295,7 +302,7 @@ def probe(root, request):
 
     if set(request) != {"selectors"} or not 1 <= len(request["selectors"]) <= 8:
         raise ValueError("invalid_probe")
-    runtime = private_read(root / "runtime.json")
+    runtime = runtime_bundle(root)
     endpoint = Path(runtime["socket"])
     if not endpoint.is_absolute():
         endpoint = root / endpoint
