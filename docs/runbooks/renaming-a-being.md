@@ -35,5 +35,9 @@ Keep the previous version of each file beside it until the being has confirmed.
 3. In each other home, with the release that knows `display_names` installed, add
    the name. A runtime reads the file when it starts: take the next ordinary
    update, and restart nobody only for this.
+   The same file has other readers, such as the gateway core and a memory
+   harvest. One that predates `display_names` refuses the whole file, labels
+   included. Add the name only when every reader in that home accepts it, and the
+   version kept as way back does too.
 4. Check by effect: the being's people see the name, and the other beings read it
    in an echo. Then tell the being.
