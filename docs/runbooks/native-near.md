@@ -155,28 +155,36 @@ SDK_PYTHON OPERATOR/scope_discovery.py --config PRIVATE/config.json \
 
 The optional `resources` list contains at most8 entries, each with exactly
 `resource_ref` (the existing Shared Resources ID) and `command` (a fixed argv
-array for its installed read-only `device_discovery.py --resource ID`, through
-its existing authorized owner route). This is a private operation selection,
+array for its installed read-only projection, such as `device_discovery.py
+--resource ID` or `senses discover ID`, through its existing authorized owner
+route). This is a private operation selection,
 not another resource catalog. Select the route from that resource's maintained
 record and actual access binding; do not copy credentials or infer permission
 from a host label. Missing selection refuses before any I/O. Body admission
 failure prevents the device read. Existing `/near` and `/everyone` queries do
 not consume these optional routes.
 
-The device response must match `dm.integrator-discovery/v1` and the selected
-resource, with zero models, capture and control effects. The operator validates
-and filters its public observation fields; process names, paths, arbitrary extra
-fields and other native history are never forwarded. The existing Integrators
-helper determines device freshness/coverage. The coordinator additionally
-requires a response evaluation within10seconds of receipt (at most1second future
-clock tolerance), and refuses inconsistent fresh/negative observations. An
+The response must match `dm.integrator-discovery/v2` and the selected resource.
+The contract is a form, and no name is known here: perceptors (`use`, and
+`arriving` with `last_at`, are two facts), actuators with the commands that
+their owner declares, and, if the resource has them, its `places`, the
+`openings` between them, and the `place`, `covers` and `misses` of each thing.
+Another version answers `contract-version-not-supported` and which side is
+`behind`. It comes with zero models, capture and control effects. The operator
+validates and filters its public observation fields; process names, paths,
+arbitrary extra fields and other native history are never forwarded. The
+existing Integrators helper determines device freshness/coverage; a use is of
+the last four seconds, an integrator is fresh for ten, and what is told to be
+arriving had its last datum within thirty. The coordinator additionally requires
+a response evaluation within10seconds of receipt (at most1second future clock
+tolerance), and refuses inconsistent fresh/negative observations. An
 unsynchronized or stale route is unavailable/partial, never a healthy negative.
-Requested and observed panel state stay separate. A stale integrator cannot
+What was requested and what is observed stay separate. A stale integrator cannot
 establish complete resource coverage.
 
 `dm.scope.resources/v1` reports this operator-selected association and its
 limits. `/integrators` returns the filtered hub/device projection; `/perceptors`
-and `/actuators` return the corresponding selected facets. Listed panel commands
+and `/actuators` return the corresponding selected facets. Listed commands
 are descriptions, never executed output. They retain
 `existing-owner-control-required`: a successful status read is not a native
 Matrix grant, proof of ownership, permission to acquire media or an instruction

@@ -33,6 +33,11 @@ private_read, write = _limits.private_read, _limits.write
 DOMAIN = "authenticated-control-route-ms"
 SERVER = {"body_ref", "embodiment_id", "incarnation_id", "principal_id"}
 ORIGIN = {"body_ref", "embodiment_id", "incarnation_id"}
+DEVICE_SCHEMA = "dm.integrator-discovery/v2"
+DEVICE_USE = {"unknown", "in-use", "absent", "no-use-detected"}
+DEVICE_FRESH_S = 10  # an integrator that writes its state each five seconds is fresh
+DEVICE_USE_FRESH_S = 4  # that a device is or is not used is of now
+DEVICE_ARRIVING_S = 30  # the last datum of what is told to be arriving
 
 
 def text(value, maximum=1024):
@@ -539,12 +544,93 @@ def everyone(
 DEVICE_SCOPES = {"/integrators", "/perceptors", "/actuators"}
 
 
-def device_projection(value, resource_ref, now_ms):
-    """Read the existing Integrators contract; never forward private extras."""
+class ContractVersion(ValueError):
+    """The resource answers in another version of the contract: which side is behind."""
+
+    def __init__(self, offered):
+        super().__init__("resource_contract_version")
+        self.detail = {
+            "offered": offered,
+            "supported": DEVICE_SCHEMA,
+            "behind": "reader"
+            if int(offered.rpartition("/v")[2]) > int(DEVICE_SCHEMA.rpartition("/v")[2])
+            else "resource",
+        }
+
+
+def device_rows(value, name, maximum):
+    rows = value.get(name)
     if (
-        not isinstance(value, dict)
-        or len(encode(value)) > 65536
-        or value.get("schema") != "dm.integrator-discovery/v1"
+        not isinstance(rows, list)
+        or len(rows) > maximum
+        or any(not isinstance(row, dict) for row in rows)
+    ):
+        raise ValueError("resource_projection_rejected")
+    return rows
+
+
+def described(row, resource_ref, places):
+    """What a perceptor or an actuator is and where: its form, never its name."""
+    if (
+        not text(row.get("id"), 64)
+        or not text(row.get("kind"), 64)
+        or row.get("resource_ref") != resource_ref
+        or any(
+            row.get(k) is not None and not text(row[k], 512)
+            for k in ("covers", "misses")
+        )
+        or (row.get("place") is not None and row["place"] not in places)
+    ):
+        raise ValueError("resource_projection_rejected")
+    return {
+        k: row.get(k)
+        for k in ("id", "kind", "resource_ref", "place", "covers", "misses")
+    }
+
+
+def device_places(value):
+    """The places of a resource, if it has them, and what is between one and another."""
+    places, openings = [], []
+    for row in device_rows({"places": []} | value, "places", 64):
+        if not text(row.get("id"), 128) or not (
+            row.get("about") is None or text(row["about"], 512)
+        ):
+            raise ValueError("resource_projection_rejected")
+        places.append({k: row.get(k) for k in ("id", "about")})
+    names = [row["id"] for row in places]
+    if len(set(names)) != len(names):
+        raise ValueError("resource_projection_rejected")
+    for row in device_rows({"openings": []} | value, "openings", 256):
+        between = row.get("between")
+        if (
+            not isinstance(between, list)
+            or len(between) != 2
+            or any(name not in names for name in between)
+            or between[0] == between[1]
+            or not text(row.get("by"), 512)
+        ):
+            raise ValueError("resource_projection_rejected")
+        openings.append({"between": between, "by": row["by"]})
+    return names, places, openings
+
+
+def device_projection(value, resource_ref, now_ms):
+    """Read the one contract of what perceives; never forward private extras.
+
+    The form and the bounds are checked and no name is: a resource tells what it has
+    from its own map. Commands are shown and never executed here.
+    """
+    if not isinstance(value, dict) or len(encode(value)) > 65536:
+        raise ValueError("resource_projection_rejected")
+    offered = value.get("schema")
+    if (
+        isinstance(offered, str)
+        and offered != DEVICE_SCHEMA
+        and re.fullmatch(r"dm\.integrator-discovery/v[1-9][0-9]{0,3}", offered)
+    ):
+        raise ContractVersion(offered)
+    if (
+        offered != DEVICE_SCHEMA
         or value.get("resource_ref") != resource_ref
         or type(value.get("evaluated_at")) is not int
         or not -1000 <= now_ms - value["evaluated_at"] * 1000 <= 10000
@@ -560,6 +646,11 @@ def device_projection(value, resource_ref, now_ms):
         or "control" in value
     ):
         raise ValueError("resource_projection_not_read_only")
+
+    def recent(at, seconds):
+        return type(at) is int and -1 <= value["evaluated_at"] - at <= seconds
+
+    latest = value["evaluated_at"] + 1
     integrator = value.get("integrator", {})
     if (
         not isinstance(integrator, dict)
@@ -569,54 +660,52 @@ def device_projection(value, resource_ref, now_ms):
         or integrator["observed_at"] < 0
         or (
             integrator["state"] == "observed"
-            and not -1 <= value["evaluated_at"] - integrator["observed_at"] <= 4
+            and not recent(integrator["observed_at"], DEVICE_FRESH_S)
         )
     ):
         raise ValueError("resource_projection_rejected")
-    sensors, controls = value.get("perceptors"), value.get("actuators")
-    if (
-        not isinstance(sensors, list)
-        or len(sensors) > 32
-        or not isinstance(controls, list)
-        or len(controls) > 32
-    ):
-        raise ValueError("resource_projection_rejected")
-    selected_sensors = []
-    for row in sensors:
+    names, places, openings = device_places(value)
+    sensors = []
+    for row in device_rows(value, "perceptors", 32):
+        sensor = described(row, resource_ref, names)
+        # Two facts that are not one: what it gives arrives here, and somebody uses it.
+        arriving, last, use = (row.get(k) for k in ("arriving", "last_at", "use"))
         if (
-            not isinstance(row, dict)
-            or not text(row.get("id"), 64)
-            or row.get("resource_ref") != resource_ref
-            or not isinstance(row.get("state"), str)
-            or row.get("state")
-            not in {"unknown", "in-use", "absent", "no-use-detected"}
+            (arriving is not None and type(arriving) is not bool)
+            or (last is not None and not (type(last) is int and 0 <= last <= latest))
+            or (use is not None and not (isinstance(use, str) and use in DEVICE_USE))
+            or (row.get("fresh") is True and arriving is None and use is None)
             or type(row.get("observed_at")) is not int
+            or row["observed_at"] < 0
             or type(row.get("fresh")) is not bool
             or type(row.get("coverage_complete")) is not bool
             or row.get("media_read") is not False
-        ):
-            raise ValueError("resource_projection_rejected")
-        if (
-            row["observed_at"] < 0
             or (
                 row["fresh"]
-                and not -1 <= value["evaluated_at"] - row["observed_at"] <= 4
+                and not (
+                    integrator["state"] == "observed"
+                    and recent(
+                        row["observed_at"],
+                        DEVICE_FRESH_S if use is None else DEVICE_USE_FRESH_S,
+                    )
+                )
             )
-            or (row["fresh"] and integrator["state"] != "observed")
-            or (row["state"] != "unknown" and not row["fresh"])
             or (
-                row["state"] in {"absent", "no-use-detected"}
-                and not row["coverage_complete"]
+                not row["fresh"]
+                and (arriving is not None or use not in (None, "unknown"))
             )
+            or (arriving and not recent(last, DEVICE_ARRIVING_S))
+            or (use in {"absent", "no-use-detected"} and not row["coverage_complete"])
         ):
             raise ValueError("resource_projection_rejected")
-        selected_sensors.append(
-            {
-                k: row[k]
+        sensors.append(
+            sensor
+            | {
+                k: row.get(k)
                 for k in (
-                    "id",
-                    "resource_ref",
-                    "state",
+                    "arriving",
+                    "last_at",
+                    "use",
                     "observed_at",
                     "fresh",
                     "coverage_complete",
@@ -624,30 +713,38 @@ def device_projection(value, resource_ref, now_ms):
                 )
             }
         )
-    selected_controls = []
-    for row in controls:
+    controls = []
+    for row in device_rows(value, "actuators", 32):
+        control, commands = described(row, resource_ref, names), row.get("commands")
         if (
-            not isinstance(row, dict)
-            or row.get("id") != "panel-view"
-            or row.get("commands") != [["view", "compact"], ["view", "expanded"]]
+            not isinstance(commands, list)
+            or len(commands) > 16
+            or any(
+                not isinstance(command, list)
+                or not 1 <= len(command) <= 16
+                or any(not text(word, 256) for word in command)
+                for command in commands
+            )
+            or not text(row.get("effect"), 512)
             or row.get("permission") != "existing-owner-control-required"
             or row.get("executed") is not False
             or any(
-                row.get(k) is not None and type(row[k]) is not bool
-                for k in ("requested_compact", "observed_compact")
+                row.get(k) is not None and not text(row[k], 256)
+                for k in ("requested", "observed")
             )
         ):
             raise ValueError("resource_projection_rejected")
-        selected_controls.append(
-            {
+        controls.append(
+            control
+            | {
                 k: row.get(k)
                 for k in (
-                    "id",
+                    "effect",
                     "commands",
                     "permission",
                     "executed",
-                    "requested_compact",
-                    "observed_compact",
+                    "requested",
+                    "observed",
                 )
             }
         )
@@ -655,8 +752,10 @@ def device_projection(value, resource_ref, now_ms):
         "resource_ref": resource_ref,
         "evaluated_at": value["evaluated_at"],
         "integrator": {k: integrator[k] for k in ("state", "observed_at")},
-        "perceptors": selected_sensors,
-        "actuators": selected_controls,
+        "places": places,
+        "openings": openings,
+        "perceptors": sensors,
+        "actuators": controls,
     }
 
 
@@ -746,6 +845,10 @@ def resource_discovery(
             partial=device["integrator"]["state"] != "observed",
             resource_state=device["integrator"]["state"],
         )
+    except ContractVersion as error:
+        report["unavailable"] = [
+            {"reason": "contract-version-not-supported", **error.detail}
+        ]
     except (OSError, RuntimeError, ValueError, TimeoutError):
         report["unavailable"] = [
             {"reason": "resource-projection-unavailable-or-rejected"}
