@@ -114,7 +114,17 @@ class TestDisplayNames(unittest.TestCase):
             self.assertIsNone(index.display_name_of_ref("dm:being:v1:" + "C" * 43))
 
     def test_names_in_any_script_are_accepted(self) -> None:
-        for name in ("L", "R-2", "Ana María", "Ñandú", "O'Hara", "美咲", "सीता", "กิตติ", "luz"):
+        for name in (
+            "L",
+            "R-2",
+            "Ana María",
+            "Ñandú",
+            "O'Hara",
+            "美咲",
+            "सीता",
+            "กิตติ",
+            "luz",
+        ):
             with self.subTest(name=name):
                 self.assertEqual(
                     self.index(being=name).display_name_of_ref(BEING), name
@@ -139,7 +149,7 @@ class TestDisplayNames(unittest.TestCase):
             "L\n",
             "x" * 40 + "\n",
             "oliva\n",
-            "ｏｌｉｖａ",
+            "\uff4fliva",
             "compaii",
             "\u0e34",
             "L \u0e34",
@@ -176,15 +186,13 @@ class TestDisplayNames(unittest.TestCase):
                 _readable_identity(index.display_label(other_body)),
             ]
 
-        for mine, other in (("ıra", "ira"), ("luz", "Sol")):
+        for mine, other in (("\u0131ra", "ira"), ("luz", "Sol")):
             with self.subTest(mine=mine):
                 shown = read(mine, other)
                 self.assertTrue(shown[0].startswith(mine + " · "), shown)
                 self.assertTrue(shown[1].startswith(other + " · "), shown)
         # Without a chosen name the echo writes the initial as it always did.
-        self.assertEqual(
-            _echo_name(LabelIndex(entries(), registry()))(OTHER), "Oliva"
-        )
+        self.assertEqual(_echo_name(LabelIndex(entries(), registry()))(OTHER), "Oliva")
 
 
 class TestDerivation(unittest.TestCase):

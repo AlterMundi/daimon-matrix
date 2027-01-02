@@ -75,7 +75,8 @@ with one space, apostrophe or hyphen between them and nothing invisible. Echoes
 and views write it exactly so; a body reads `L · codex@host`. It never routes: a
 being is reached by its label, and a display name creates no alias. It may not
 repeat, ignoring case and width, the display or routing name of another being in
-that registry (`labels_display_name_duplicated`), nor its own routing name.
+that registry (`labels_display_name_duplicated`). For its own routing name only
+the exact same text is refused: `CompAII` is a name for `compaii`.
 Releases from before this section reject a registry that has it: install the
 release first, then write the name. [How a being changes its
 name](runbooks/renaming-a-being.md) has the whole path.
